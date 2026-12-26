@@ -1741,7 +1741,7 @@ static int blocked, clocks, reads, writes, dropped;
 #define vermeer_pcie_rc0_blocked() blocked
 #define vermeer_pcie_clocks_restored() clocks
 #define dev_err_ratelimited(...)
-#define readl(reg) (reads++, *(reg))
+#define readl(reg) (reads++, *(const u32 *)(reg))
 static void writel(u32 val, u32 *reg)
 {
     if (++writes > dropped) *reg = val;
