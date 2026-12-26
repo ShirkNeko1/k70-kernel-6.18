@@ -14,12 +14,31 @@ from camera_compat import (P010_SHA256, SUPERNIGHT_DISABLED, WIDE_FIXED, EIS_SHA
                            SNPE_LIB, fix_hdr_cleanup, fix_offlinepostproc_supernight,
                            offlinepostproc_input, qnn_input, STREAM_CONFIG, stream_input,
                            use_sat_yuv_hdr)
+from overlay_labels import verify_labels
 from config import read, verify_overlay_capacity
 from hdr_recording import (CHI_SELECTOR_LIB, COMPOSER3_HDR_SHA256, MAPPER4_HDR_SHA256, MAPPER4_LIB,
                            MAPPER5_HDR_SHA256, MAPPER5_LIB, chi_selector_input,
                            patch_chi_selector_hdr)
-from overlay import (AOD_FIXED, AOD_SENSOR, CAMERA_EGL_FIXED_SHA256, ASSETS, DV_DECODER, PLAYBACK_LIBS, KALAMA_CODECS, NATIVE_DISPLAY_FIXED_SHA256, charger_monitor,
-                     hdr_playback_codecs, migt_init, perf_ready_action, read_vendor_file, SF_NAME, SF_PQ, SF_STOCK)
+from overlay import (
+    AOD_FIXED,
+    AOD_SENSOR,
+    CAMERA_EGL_FIXED_SHA256,
+    ASSETS,
+    DV_DECODER,
+    PLAYBACK_LIBS,
+    KALAMA_CODECS,
+    NATIVE_DISPLAY_FIXED_SHA256,
+    charger_monitor,
+    hdr_playback_codecs,
+    migt_init,
+    perf_ready_action,
+    read_vendor_file,
+    SF_NAME,
+    SF_PQ,
+    SF_STOCK,
+    KIWI_HAL,
+    kiwi_backend,
+)
 from pack_vendor_boot import RECOVERY_FILES, ENTRY, FDT, LIMIT, PAGE, PROP, boot_dtb, trees, unpack
 from prepare_init_boot import (FIRST_STAGE, VENDOR_MODULE_LISTS, align, check_kernelsu, decompress,
                                ota_fstab, parse_cpio, read_init_boot, require_init, same_ksu_kmi)
@@ -64,6 +83,64 @@ def verify_vendor(base, result, dtb, overlay):
             raise ValueError("Board tree changed beyond the Vermeer property")
 
 
+def verify_wlan(dtb, config):
+    for option in ('CFG80211', 'MAC80211', 'PCIE_QCOM_VERMEER_DRV', 'MHI_BUS', 'QRTR_MHI', 'QCOM_QMI_HELPERS',
+                   'PCI_PWRCTRL_PWRSEQ', 'XIAOMI_VERMEER_PCIE', 'QCOM_AOSS_QMP', 'DMA_CMA',
+                   'BOOT_CONFIG'):
+        if config.get('CONFIG_' + option) != 'y':
+            raise ValueError(f'Missing built-in WLAN dependency {option}')
+    if config.get('CONFIG_ATH12K') in ('y', 'm'):
+        raise ValueError('Unexpected competing WLAN stack')
+    def prop(path, name):
+        node = FDT.fdt_path_offset(dtb, path)
+        length = ctypes.c_int()
+        ptr = FDT.fdt_getprop(dtb, node, name, ctypes.byref(length)) if node >= 0 else None
+        if not ptr or length.value < 0:
+            raise ValueError(f'Missing WLAN property {path!r} {name!r}')
+        return ctypes.string_at(ptr, length.value)
+
+    def check(path, name, value):
+        if prop(path, name) != value:
+            raise ValueError(f'Invalid WLAN property {path!r} {name!r}')
+
+    def handle(path):
+        value = prop(path, b'phandle')
+        if len(value) != 4 or int.from_bytes(value, 'big') in (0, 0xffffffff):
+            raise ValueError(f'Invalid WLAN phandle {path!r}')
+        return value
+
+    qmp = b'/soc/power-management@c300000'
+    pool = b'/reserved-memory/cnss-wlan-region'
+    endpoint = b'/soc/pcie@1c00000/pcie@0/wifi@0'
+    rc = b'/soc/pcie@1c00000'
+    tlmm = handle(b'/soc/pinctrl@f100000')
+    smmu = handle(b'/soc/iommu@15000000')
+    check(rc, b'compatible', b'qcom,pcie-sm8550\0')
+    check(rc, b'linux,pci-domain', bytes(4))
+    check(rc, b'reg-names', b'parf\0dbi\0elbi\0atu\0config\0')
+    check(rc, b'reg', struct.pack('>10Q', 0x1c00000, 0x3000, 0x60000000, 0xf1d,
+                                  0x60000f20, 0xa8, 0x60001000, 0x1000, 0x60100000, 0x100000))
+    check(rc, b'wake-gpios', tlmm + struct.pack('>II', 96, 0))
+    check(rc, b'perst-gpios', tlmm + struct.pack('>II', 94, 1))
+    check(rc, b'iommu-map', struct.pack('>I4sIII4sII', 0, smmu, 0x1400, 1, 0x100, smmu, 0x1401, 1))
+    check(qmp, b'compatible', b'qcom,sm8550-aoss-qmp\0qcom,aoss-qmp\0')
+    check(b'/cnss', b'compatible', b'qcom,cnss-kiwi\0')
+    check(b'/cnss', b'qcom,wlan', b'')
+    check(b'/cnss', b'qcom,same-dt-multi-dev', b'')
+    check(b'/cnss', b'supported-ids', struct.pack('>I', 0x1107))
+    check(b'/cnss', b'qcom,wlan-rc-num', struct.pack('>I', 0))
+    check(b'/cnss', b'power-ctrl-mode', struct.pack('>I', 2))
+    check(b'/cnss', b'qcom,wlan-ramdump-dynamic', struct.pack('>I', 0x780000))
+    check(b'/cnss', b'qcom,qmp', handle(qmp))
+    check(endpoint, b'compatible', b'pci17cb,1107\0')
+    check(endpoint, b'memory-region', handle(pool))
+    check(pool, b'compatible', b'shared-dma-pool\0')
+    check(pool, b'reusable', b'')
+    check(pool, b'size', struct.pack('>Q', 32 << 20))
+    check(pool, b'alignment', struct.pack('>Q', 4 << 20))
+    check(pool, b'alloc-ranges', struct.pack('>QQ', 0, 0xffffffff))
+
+
 def verify_slotselect(data):
     required = {"boot", "vendor_boot", "init_boot", "system", "vendor", "odm",
                 "product", "system_ext", "vendor_dlkm", "system_dlkm", "dtbo"}
@@ -86,6 +163,9 @@ def verify_slotselect(data):
 
 def verify_overlay_compat(overlay, out, vendor_image=None):
     if overlay == out / "gki-ddk-assets/vendor-overlay.erofs":
+        backend = kiwi_backend(vendor_image)
+        if backend and read_vendor_file(overlay, "/lib64/" + KIWI_HAL) != backend:
+            raise ValueError("Kiwi HAL differs from selected ROM")
         snpe = subprocess.check_output(["dump.erofs", "--cat", "--path=/lib64/" + SNPE_LIB, overlay])
         if hashlib.sha256(snpe).hexdigest() != SNPE_FIXED_SHA256:
             raise ValueError("Unexpected Vermeer SNPE runtime library")
@@ -320,6 +400,8 @@ def main():
     dtb, overlay = boot_dtb(args.dtb, bool(args.stock_init)), args.overlay.read_bytes()
     config = read([args.out / ".config"])
     verify_overlay_capacity(config, len(overlay))
+    verify_wlan(dtb, config)
+    verify_labels(args.overlay)
     verify_overlay_compat(args.overlay, args.out, args.vendor_image)
     if (config.get("CONFIG_LOGO", "n") != "n" or config.get("CONFIG_FONT_8x16") != "y" or
             b"VERMEER   /   KERNEL BOOT LOG\0" not in kernel):

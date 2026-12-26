@@ -15,6 +15,8 @@ from tempfile import TemporaryDirectory
 import uuid
 import xml.etree.ElementTree as ET
 
+import wlan
+from overlay_labels import labels, verify_labels
 from camera_compat import (SUPERNIGHT_DISABLED, SUPERNIGHT_MASK, WIDE_FIXED, WIDE_MODES, allow_hdr_video,
                            LIBRARIES, OFFLINEPOSTPROC_LIB, OPENCL_LIB, OS402, QNN_LIB, SNPE_LIB,
                            disable_snpe_spin, fix_hdr_cleanup, fix_offlinepostproc_supernight,
@@ -348,6 +350,26 @@ def configure_os402(root, read, props):
 
 def read_vendor_file(image, path):
     return subprocess.check_output(["dump.erofs", "--cat", "--path=" + path, image])
+
+
+# The legacy callback table is private to the ROM's HIDL service. Only
+# package the byte-identical pair whose arm64 table size was checked.
+KIWI_HAL = "libwifi-kiwi.so"
+KIWI_HAL_SHA = "d5e848f645b9212d5f2533c63996dd7d6c03ee5360b6ed91759b27d69df04a61"
+KIWI_SERVICE_SHA = "a7400d3cc34b8f61af111e125677fc34de59b079c78983b7acc7668419053f8c"
+
+
+def kiwi_backend(image):
+    if not image:
+        return None
+    try:
+        service = read_vendor_file(image, "/bin/hw/android.hardware.wifi@1.0-service")
+        if hashlib.sha256(service).hexdigest() != KIWI_SERVICE_SHA:
+            return None
+        library = read_vendor_file(image, "/lib64/libwifi-hal.so")
+    except subprocess.CalledProcessError:
+        return None
+    return library if hashlib.sha256(library).hexdigest() == KIWI_HAL_SHA else None
 
 
 def preserve_boot_control(root, image):
@@ -728,6 +750,15 @@ def patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix,
         if not hal_target.is_file() or hal_target.is_symlink():
             raise ValueError("Missing lib64/libwifi-hal.so in overlay")
         # Preserve original inode, ownership (1000:1000), mode (0644) and security.selinux xattr.
+        backend = kiwi_backend(vendor_image)
+        if backend:
+            target = hal_target.with_name(KIWI_HAL)
+            if target.exists() or target.is_symlink():
+                raise ValueError(f"Unexpected existing Wi-Fi backend: {target}")
+            subprocess.run(["cp", "-a", hal_target, target], check=True)
+            target.write_bytes(backend)
+        else:
+            print("No matching Kiwi HAL pair, using nl80211 fallback", file=sys.stderr)
         hal_target.write_bytes(hal_bytes)
 
     if bt_shim is not None:
@@ -765,10 +796,24 @@ def patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix,
 
 
 def install_modules(root, sources, module_dir):
+    # The stock modem partition supplies Kiwi firmware. Retire the separate
+    # ath12k payload to keep the overlay within the ram15 budget.
+    shutil.rmtree(root / 'fw/ath12k')
+    directory = root / 'wlan_modules'
+    subprocess.run(['cp', '-a', '--attributes-only', root / 'ipa_modules', directory], check=True)
+    for entry in directory.iterdir():
+        entry.unlink()
+    script, rc = root / 'vendor_modprobe.sh', root / 'init.qcom.rc'
+    loader, services = wlan.configure_loader(script.read_text(), rc.read_text(),
+                                             os.environ.get('WLAN_LOAD', 'ready'))
+    script.write_text(loader)
+    rc.write_text(services)
     for name, source in sources.items():
-        family = source.relative_to(module_dir).parts[0]
-        group = "ipa_modules" if family.startswith("ipa-") else "camera_modules"
+        group = wlan.group(source.relative_to(module_dir))
         target = root / group / name
+        if group == 'wlan_modules':
+            subprocess.run(['cp', '-a', '--attributes-only',
+                            root / 'ipa_modules/ipa_fmwk.ko', target], check=True)
         if not target.is_file():
             raise FileNotFoundError(target)
         stripped = root.parent / "module.ko"
@@ -838,6 +883,7 @@ def main(out, aod, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2
         # fsck.erofs may report success when chown failed.
         if "failed to change ownership" in result.stderr.lower():
             raise RuntimeError("Cannot preserve EROFS ownership")
+        labels(root)
         patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2,
                      vendor_image, allow_userdata_format, rom_layout)
         snpe = root / "lib64" / SNPE_LIB
@@ -915,15 +961,17 @@ def main(out, aod, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2
             subprocess.run(['cp', '-a', root / 'lib64/libSNPE.so', opencl], check=True)
             opencl.write_bytes((out / 'hal' / OPENCL_LIB).read_bytes())
         install_modules(root, sources, out / "vendor-modules")
+        expected_labels = labels(root)
         image = root.parent / dest.name
         # A random filesystem UUID invalidates the kernel .incbin on every run.
         fsid = uuid.uuid5(uuid.NAMESPACE_URL, "android://xiaomi/vermeer/vendor-overlay")
         # Keep the optional system_ext library inside the 32 MiB ramdisk.
         compression = (["-zzstd,level=19", "-C32768"] if (root / SF_NAME).is_file()
-                       else ["-zzstd,level=3"])
+                       else ["-zzstd,level=12", "-C4096"])
         subprocess.run(["mkfs.erofs", *compression, "-T0", f"-U{fsid}", image, root],
                        check=True)
         subprocess.run(["fsck.erofs", image], check=True)
+        verify_labels(image, expected_labels)
         if not dest.exists() or not filecmp.cmp(image, dest, shallow=False):
             image.replace(dest)
 
