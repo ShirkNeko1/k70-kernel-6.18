@@ -23,12 +23,14 @@ make -f build.mk "${args[@]}" verify-boot verify-modules
 3. [overlay.py](scripts/overlay.py) 在临时目录提取基础 EROFS，按 `release_modules` 选择并去除模块调试段，更新 HAL、属性、挂载表和 init 配置，再生成 `OUT_DIR/gki-ddk-assets/vendor-overlay.erofs`。
 4. [verify_modules.py](scripts/verify_modules.py) 从 EROFS 逐个读回 `.ko`，与同一构建使用 `llvm-strip --strip-debug` 处理后的文件逐字节比对。随后检查 `vermagic` 的内核版本、`aarch64`、`modversions` 和导入符号 CRC，拒绝重复提供者或找不到的导入。`verify-boot` 再核对启动镜像携带的 DTB 和覆盖层。
 
-## 八个目录与十五个发布模块
+## 十个构建目录与二十二个发布模块
 
 表中省略 `.ko` 后缀。两份 IPA 快照能分别生成同名模块，打包清单指定每个文件的来源。不要把两个构建目录的产物简单合并。
 
 | 源码目录 | 放入 EROFS 的模块 | 构建依赖 |
 | --- | --- | --- |
+| [network/wlan/platform](modules/network/wlan/platform/) | `wlan_firmware_service`、`cnss_plat_ipc_qmi_svc`、`cnss_utils`、`cnss_prealloc`、`cnss_nl`、`cnss2` | 内核 |
+| [network/wlan/qcacld-3.0](modules/network/wlan/qcacld-3.0/) | `kiwi_v2` | platform |
 | [network/ipa-nov28](modules/network/ipa-nov28/) | `ipa_fmwk`、`ipa_clientsm`、`ipanetm`、`rmnet_ctl`、`rndisipam` | 内核 |
 | [network/ipa-dec04](modules/network/ipa-dec04/) | `gsim`、`ipam`、`rmnet_core` | 内核 |
 | [media/synx](modules/media/synx/) | `qcom_ipc_lite`、`synx-driver` | 内核 |
@@ -41,6 +43,14 @@ make -f build.mk "${args[@]}" verify-boot verify-modules
 IPA 安装到 `/ipa_modules`，相机与多媒体模块安装到 `/camera_modules`。Camera 使用 `CONFIG_ARCH_KALAMA=y`、`BOARD_PLATFORM=kalama`、`CAM_VERMEER_ONLY` 和项目的兼容头。`check-camera` 还会检查 Synx 注册与注销的实际导入。Camera 与 EVA 沿用 `-fstrict-flex-arrays=0` 和局部 sanitizer 兼容参数。不要把外部模块的编译例外扩展到公共内核。
 
 历史 IPA 输入来自 [LineageOS SM8550 modules](https://github.com/LineageOS/android_kernel_xiaomi_sm8550-modules/tree/92a9fde479d3262da080cfd28bab0775b0da500a) 与 [MiCode Vermeer](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/tree/53ef33eacdc4f7ac737451e4cfc91963d59e3956)。相机组源自早期 #267 构建源码，#270 r4 使用该组模块。[历史清单](reference/release-modules.tsv) 保留 6.18.32 的文件、依赖和哈希，当前发布以本轮符号表和 EROFS 回读结果为准。
+
+### Kiwi v2
+
+[小米官方 popsicle-w-oss](https://github.com/MiCode/vendor_qcom_opensource_wlan/tree/36df473046706a5259942e1bf7222108dbbb860f) 提供 platform、qcacld-3.0、qca-wifi-host-cmn、fw-api/fw 和 fw-api/hw/kiwi/v2。保留官方 api、cmn 相对链接，使用 Kbuild，不导入 Bazel 文件。用同一组构建参数执行 `make -f build.mk wlan` 会先构建平台模块。打包后由 `vendor_modprobe.sh vermeer-wlan` 依次加载 `/wlan_modules` 下的七个模块。Android 默认在 `vendor.all.modules.ready=1` 后启动，Skyward 等待固件目录就绪。
+
+模块名映射为 `qca_cld3_kiwi_v2=kiwi_v2`。配置和 MAC 文件为 `wlan/qca_cld/kiwi_v2/WCNSS_qcom_cfg.ini`、`wlan/qca_cld/kiwi_v2/wlan_mac.bin`。CNSS 使用同一 ROM 的 modem 分区，默认请求 `kiwi/bd_n11.elf` 和 `kiwi/regdb_xiaomi.bin`。其他 SKU 需核对校准文件和地区法规。首次插入 cnss2 时传入 `bdf_name=<ELF 文件名> regdb_name=<数据库文件名>`，只填文件名，驱动添加 `kiwi/`。自动加载时在 [wlan.py](scripts/wlan.py) 的加载循环仅对 cnss2 添加参数，重新构建并校验镜像。参数加载后只读。
+
+RC0 使用 SM8550 DesignWare 分离窗口，DBI 从 `0x60000000` 开始，ATU 从 `0x60001000` 开始，配置空间为 `0x60100000` 起的 1 MiB。使用时钟提供者和 OPP，不拼接 dm_core 或虚构 clock-frequency。端点通过 iommu-map 映射到 SID `0x1401`，沿用 DMA API。低地址 32 MiB 可复用 CMA 池用于固件内存，并非 IOVA 窗口。仅有旧式 iommu-group 的设备可回退读取 `qcom,iommu-dma-addr-pool`。
 
 ## ROM 与数据策略
 
@@ -57,7 +67,7 @@ IPA 安装到 `/ipa_modules`，相机与多媒体模块安装到 `/camera_module
 | [Composer3](prebuilts/composer3-service) | 预编译 ARM64 PIE，来自旧 Route-B 覆盖层，保留缩放、60/90/120 Hz 适配，并修正自定义色轮 `0xFFRRGGBB` 色温的无符号判断。仓库没有服务的 C++ 源码，默认文件校验 SHA-256。`COMPOSER3_SERVICE` 可指定兼容的 AIDL Composer3 服务 | 首屏、旋转、三档刷新率、色温预设与色轮调节、熄屏恢复 |
 | [DisplayFeature](prebuilts/displayfeature-service) | 预编译 ARM64 PIE，来自基础覆盖层，同步色彩模式与色温状态，并修正切换色彩风格（`mode=0/1/2`）时忽略负值 `0xFFRRGGBB` 色轮色温的问题。默认文件校验 SHA-256，可通过 `DISPLAYFEATURE_SERVICE` 覆盖 | 色彩风格切换、自定义色轮色温同步与重启恢复 |
 | [N11 面板驱动](../../../drivers/gpu/drm/panel/panel-xiaomi-vermeer-n11.c) | 刷新率切换后按 ≥ 1 帧间隔恢复 Novatek 自动 Gamma 更新（`0xCC=0x00`），并在 `DBV <= 0x62`（98）边界切换 32-pulse 3840 Hz PWM 与 16-pulse EM 周期（含 LHBM 退出恢复） | 高/中/低亮度连续拖动色彩一致性、60/90/120 Hz 切换后低亮度 Gamma 与指纹 LHBM 恢复 |
-| [Wi-Fi HAL](hal/wifi/vermeer_wifi_hal.cpp) | 配合 WCN7850、ath12k 和 nl80211，提供双 STA、AP+STA 及并发组合。`WIFI_HAL_LIB` 可覆盖自动生成的 `libwifi-hal.so` | 双 WLAN、热点、MAC 随机化和待机重连 |
+| [Wi-Fi HAL](hal/wifi/vermeer_wifi_hal.cpp) | 通过 /dev/wlan 控制 Kiwi v2，匹配 ROM 哈希时加载厂商 HAL，否则使用 nl80211 回退。`WIFI_HAL_LIB` 可覆盖自动生成的 `libwifi-hal.so` | 双 WLAN、热点、MAC 随机化和待机重连 |
 | [蓝牙与音频](hal/bluetooth/) | 生成 A2DP 软件编码适配库及 `audio.primary.kalama.so` 包装库，保留原始音频 HAL。使用 `BT_SHIM_LIB`、`BTAUDIO_FIX_LIB` 选择自定义输入 | 音频路由、通话切换、LHDC/LDAC 播放和重连 |
 | [视频适配](hal/video/qc2.cpp) | `libvermeer_qc2.so` 使用当次内核导出的 DMA-BUF UAPI，配合线性 NV12，统一编码器预处理插件路径 | 编解码、首帧和长时间录制 |
 

@@ -4,6 +4,125 @@
 
 这里按 Git 历史从新到旧索引修改过根目录中文指南的提交。日期取自提交作者。排查时先搜索错误原文或组件名，再用提交号查看当时的文档和实现。旧命令、默认值和实机结果只适用于相应版本。
 
+## Vermeer 拔线热复位与 Kiwi RDDM 恢复硬复位（未提交）
+
+- 根因实测：内建 `icc_bcm_voter.vermeer_allow_{sn0,sh0,cn0}_idle=1` 放掉了 SN0/SH0/CN0 的睡眠投票下限，拔 USB 进 s2idle 时触发 SoC 直接热复位（不走 Linux `panic()`，`panic=0`/禁 lockup panic 后仍复现）。移除/置 `0` 后平台侧 Wi-Fi 关闭、`state1` 开启条件下拔线静置超过 12 分钟未重启，`suspend_stats` 成功 9 次完整 s2idle，各核 `state1` 累计增加约 130–155 秒。
+- 当前源码已切换至 `bcm-voter-vermeer`，`board.config` 对应改为 `bcm_voter_vermeer.vermeer_allow_{sn0,sh0,cn0}_idle=0`，内建参数权限为 `0655`（root 运行时可读写）；README 参数表与权限说明已同步。`metis.c` 补上缺失的 `<linux/platform_device.h>` 以修复 `of_find_device_by_node` 编译。
+- Wi-Fi 剩余问题：关联 STA 在 s2idle WoW 退出时收到 `WMI_WOW_HOSTWAKEUP_FROM_SLEEP_CMDID` 后固件 `cmnos_thread_patch.c` 断言崩溃进入 RDDM；此后 SSR 原地 `powerup` 不拉 PERST# 也不切 `pwrseq` 轨道，MHI `POWER_ON` 报 `RAMDUMP DOWNLOAD MODE is not a valid EE for power on`（`err=-5`）导致恢复失败、`phy0` 持续报 `-11` 阻塞后续 s2idle。MHI 核心在 RDDM 下跳过 `MHI RESET`，退出 RDDM 必须硬件复位。
+- 修复：新增 `vermeer_pcie_rc0_reset_kiwi()`（`pcie-qcom.c`），在 `cnss_qca6290_powerup()` 的恢复分支（`vermeer_rc0` 且 `CNSS_DRIVER_RECOVERY`）完成链路 D0 恢复之后、`cnss_pci_start_mhi()` 之前拉控制器 `port->reset` PERST# 做基本复位并恢复 PCI 配置与总线主控；`cnss_qcom_devcd_dump()` 等待用户态转储超时改为非致命继续恢复（`desc`/`data` 仍由 devcoredump `freev` 释放）。
+- 主机验证：`config` 通过，`test_wifi_wow.sh` 通过，完整构建 `build2_rc=0`、`verify-boot`/`verify-modules` 通过。`check-vermeer` 223 项中仅 `test_kiwi.py:test_parf_state_and_l1_restore` 因宿主 GCC 15 编译测试桩 `*(void*)` 报错失败（测未改动的 `vermeer_rc0_restore_l1`）。实机刷入与拔线测试结论待补。
+
+
+## Vermeer BCM 睡眠投票模块化（未提交）
+
+- 将 `ee26385f41a0`、`47c57861d4aa` 和 `911938d12293` 涉及的睡眠下限、空闲参数和 MC0 合成投票判断移入 `bcm-voter-vermeer`。通用 voter 在聚合后和 SLEEP 提交时调用已注册的策略，RPMh 导出 `vermeer_cache_mc_floor`。
+- 内建参数前缀由 `icc_bcm_voter.` 改为 `bcm_voter_vermeer.`。同步迁移 SN0、SH0、CN0 的启动参数，MC0 继续使用默认值 0。
+
+## Vermeer 互连路径和调试开关（未提交）
+
+- 将 `a3fe06ee9bdd` 引入的子节点查询改为标准 `of_icc_get()`。Metis 独立声明 DDR 路径，CPAS 父节点按名称提供 AHB 和三条 AXI 路径，子节点保留端口解析所需的数据。
+- 将 `23bb803adc73` 的测试客户端跳过条件移到 DTS 根属性 `xiaomi,icc-disable-test-client`，保留统计和拓扑。同步日志由 `xiaomi,icc-log-sync-state` 控制。
+
+## Vermeer IPCR 发送超时、故障下电串行化和 MHI 唤醒引用（未提交）
+
+- 对照 ACK 6.18.70 的 QMI 发送和 QRTR 流控路径。发送时持有 WLFW 生命周期读锁和 QMI sock_lock，等不到 RESUME_TX 可能阻塞接收和销毁。Vermeer Kiwi 的 IPCR 信用等待与 WLFW socket 发送缓冲等待各设 1 秒上限。流控超时不清除待确认计数，确认请求发送失败会唤醒等待者。该时限是待实测的策略值，不是整个 QMI 事务的期限。
+- 直接故障通知改用预分配的队列项交给 CNSS event_work。PM 期间暂存，POST 后仍由同一线程处理。异步重启中再次故障走终止清理，避免 recovery_work 与 event_work 并发下电。
+- RC0 单独跟踪 force wake 持有者。DEV_ERR_NOTIFY 后允许配对释放，拒绝新请求。下电在 PM 锁内关闭入口，锁外等待最后一次释放。未排空则保留映射。MHI 发送完成及通道复位都归还上行引用，下电后记录残留 pending_pkts、dev_wake 及 RTPM_ID_MHI 获取和归还次数，不强制清零。
+- 本轮 26 项 Python 静态检查及两项 Git 差异检查通过。未编译或上机，既有有线日志未证实发生上述死锁或计数泄漏。
+
+## Vermeer CNSS 同步事件、WLFW 事务与异步重启（未提交）
+
+- CNSS 事件工作线程拒绝向自身同步投递，避免等待唯一的消费者。上电完成量在投递前重置。固件启动超时采集工作线程栈时在事件锁下取得任务引用，工作线程退出前清空指针。
+- WLFW 的 30 处事务从初始化到等待或取消持有读侧保护。断连重建与最终销毁串行执行，先排空事务，再停止 RX 工作，避免 NET_RESET 在释放期间替换 socket。4 处以毫秒传入的等待统一转换为 jiffies。旧 debug 配置 HZ=250，默认 10000 毫秒原先会被当作 10000 jiffies。该差异不能解释为实机已发生的超时。
+- 统计请求成功取得的 RC0 runtime PM 引用在 FW_DOWN 或 WLFW 断连后仍需归还，重新上电保留未配对计数。get_station 依据本次请求配对 get/put。
+- Kiwi 异步重启期间 PM PREPARE 返回忙，直到 FW_READY 和主机重初始化完成或失败清理结束。复用 60 秒恢复时限，经事件队列按先后处理超时与 FW_READY。超时处理依赖队列继续运行，不能解开已阻塞的工作线程。
+- 只做源码与静态测试，未编译或实机验证。已有待机日志没有给出 CNSS 自等待或 QMI 销毁竞争的直接证据。
+
+## Vermeer IPCR 重建与 CNSS 恢复互斥（未提交）
+
+- 有线待机样本可确认 IPCR 早期恢复失败，未见 QMI 超时或阻塞任务栈。QRTR 单目标流控上限为 10，发送可能在 QMI 应答计时前等待。该计数不等于待发队列长度。
+- 仅 vermeer Kiwi 实际拆除通道时，在端点锁下隔离发送，重置流控并唤醒等待者。跨复位的旧发送返回 ENETDOWN。父设备恢复后才重建通道，接收缓冲补齐前保持离线。保留 M3 通道时不清计数。复位有待确认计数时限频记录 flow pending 和 high_water_flows。
+- CNSS 用 event_lock 串行判定 PM 与恢复处理入口。处理期间拒绝本轮休眠，PM 期间合并同原因故障并请求唤醒，POST 后再提交。通知回调不等待工作完成。只做源码检查，尚未编译或验证实机复位。
+
+## Vermeer WLAN 休眠期间的发送超时（未提交）
+
+- 同一批有线 ADB 采样的 15 次 wlan0 TX 超时都在 WoW 进入与总线恢复成功之间。真机 DIAG 和 LOOPBACK 没有绑定驱动。未发现这些超时触发固件恢复或 panic 的证据。
+- HDD 在 PMO 拒绝休眠时撤销停队，暂停失败则提前退出。STA 和 SoftAP 在 cfg80211 休眠与恢复回调期间跳过 DP 超时处理，覆盖停队早于挂起标记和恢复清标记早于开队的窗口。保留网络核心 watchdog。尚未编译或上机验证。
+
+## Vermeer IPCR 在 M3 中保留 QRTR 通道（未提交）
+
+- OS4.0.2.0.XNKCNXM、6.18.70-android17-6-4k-vermeer-v2 有线 ADB 采样。5 次 RTC 和 1 次电源键唤醒到 IPCR resume_early 失败相隔 10.053–10.173 秒，另有一次 late suspend 中止。共 14 次通道复位失败、7 次早期恢复失败、15 次 WLAN 发送队列 watchdog。运行模块未提供 srcversion，无法逐字节确认与工作树一致。
+- 核对 ACK 6.18.70 net/qrtr/mhi.c、MHI host 和当前 CNSS。M3 时 CNSS 阻断 MHISTATUS，读取失败会被 QRTR 当成需要拆除通道。仅匹配 vermeer RC0 的 CNSS Kiwi，依照受锁保护的 M3 状态或 RC0 隔离状态保留通道，resume_early 配对跳过重建，父设备继续负责退出 M3。未解除 BAR 保护。
+- 只做源码检查，未编译或实机验证修改。该记录定位唤醒延迟，未确认重启原因。
+
+## Vermeer 持续失联时的 s2idle、MHI 故障与 HAL 调度（未提交）
+
+- 核对 6533b7618f7c、当前板级 DTS、ACK 6.18.70 的 PCI PM 和 DesignWare 子总线映射。RC0 的 1 MiB 配置窗口使用 iATU，配置访问受 link_up 检查。下电失败后允许串行事件再尝试一次隔离或恢复。只有 WLAN 主机停止、PERST# 保持并读回、配置和 BAR 阻断、控制器工作及唤醒引用满足检查时，才允许隔离状态下的 s2idle。保留 DMA 映射、主控投票和复位，不报告 WoW/M3。noirq 仅在内存中加载并丢弃探测快照。deep、原生 ECAM 及隔离未确认时仍拒绝该路径。
+- Kiwi RDDM 超时改用缓存状态提交恢复事件。合并同一轮 MHI 故障，事件投递失败归还标记，保留原有单次自动重启限制。已收到 SYS_ERROR 且等不到 RDDM 时按固件致命故障处理。固件出错时通过受检查的 DMA 停止流程强制关闭 MHI。
+- HAL 合并待执行的工作通知，保留 4 ms 批次预算，争锁后在唤醒引用外退避 50–100 微秒，成功出队才计入延迟分布。退避参数仍需实机标定。
+- 本轮通过 15 项 Python 源码检查和有限交错模型及两项 Git 差异检查。未编译、未执行 C 桩或实机验证。隔离时的实际待机功耗、恢复成功率和吞吐变化尚无测量结果。
+
+## Vermeer PERST# 失败重试与 HAL 队列排空（未提交）
+
+- 对照 6533b7618f7c、ACK 6.18.70 MHI 和当前暂存的 RC0 恢复路径。复位失败后记录已读回确认的 PERST#，下一次串行电源事件重新核对隔离、时钟、GPIO 和本地链路状态。已保持复位的端点可继续训练，首次复位仍要求持续 Detect。未确认隔离或链路恢复时不释放 DMA 映射，系统休眠仍可能被拒绝。
+- Kiwi 延迟写与时间同步共享 ECAM 的控制器唤醒引用机制，等待 M0 时不持有 bus_lock。单次等待设为 50 ms，工作线程每批至多一轮队列，完成每项后检查 4 ms 预算。两者为本轮选择的试验参数，未做实机标定。争锁时保留队首并在释放唤醒引用后有限重试，原子交换保证外部锁下的更新不会被旧写入清除。
+- 11 项 Python 源码检查及 1 项双生产者队列模型通过。模型只覆盖成功唤醒下的有限交错，不验证真实硬件、内核调度或锁依赖。按要求未编译。
+
+## Vermeer RC0 失联复位与 Kiwi M0 寄存器写入（未提交）
+
+- 核对 6533b7618f7c 的 HAL 及 ACK 6.18.70 的 mhi_pm_m1_transition。已有唤醒引用时仍可短暂进入 M2。Kiwi 的 SRNG HP/TP 和 DP TX 强制刷新统一排队。工作线程保留 L1 退出请求，在总线锁外同步请求 M0，实际写入时在 MHI 状态读锁下复查，避免在锁内再次申请唤醒。每批最多处理一轮队列。
+- 已隔离的旧实例在后续 CNSS 电源事件中重试停止 DMA。只有主控访问已恢复、端点处于 D0 且根端口多次采样均失联并处于 Detect 时才尝试 PERST#。重新训练后验证配置快照、BME 和 BAR0，再检查 DMA。失败保留隔离，复位后的失败尝试重新拉住 PERST#。没有修改正常休眠的复位策略。
+- 仅运行 8 项 Python 源码检查和差异检查。未编译，未实测 PERST#、吞吐、漫游、待机及唤醒，无法据此判定故障已消失。
+
+## Vermeer ECAM L1 退出保护与 DMA 隔离恢复（未提交）
+
+- kiwi_v2 的 HAL 延迟写和 CNSS 时间同步共享 RC0 退出请求。首个使用者检查链路，最后一个释放保护。工作线程申请失败时保留队列，下一轮 HIF 排空可重新调度。仅剩延迟写超时时返回错误，阻止本轮休眠。
+- 下电先阻止新申请，再在总线锁外等待。DMA 停止失败时保持 BAR 隔离和映射，后续 CNSS 电源事件仅在运行态和链路可验证时重试。确认停止后完成旧实例下电，清除窗口缓存，再允许正常冷启动。同步下电事件返回实际错误。持续失联或下电中途失败仍可能阻塞恢复。
+- 仅进行源码顺序检查，未编译或实机验证，尚不能确认待机复位根因。
+
+## Vermeer HAL 休眠写入和强制下电失败处理（未提交）
+
+- 对照 6533b7618f7c 的 HAL、ECAM 及 ACK 6.18.70 的 MHI 清理顺序。单独解析 kiwi_v2_defconfig 得到 FEATURE_HAL_DELAYED_REG_WRITE=y。Vermeer 独立 MSI 路径在 HIF 排空后以原子计数阻止新直写和工作线程进入，普通恢复时重新调度合并写入。队列按环总数和一个正在完成的槽位向上取整到 2 的幂，先记账再发布。设备状态查询返回负值时不写 BAR。
+- RC0 强制下电前无法确认总线主控关闭或事务排空时，保留 MHI 映射、阻断访问并向上返回错误，阻止继续反初始化或自动重新上电。此时 WLAN 可能持续不可用，系统休眠也可能被拒绝。仅 PCI 驱动解绑时由 RC0 尝试保持 PERST#，不在正常待机和恢复中使用。若复位也失败，跳过显式释放固件与 MHI 一致性缓冲区，解绑仍需停止 MHI 子设备和回调，无法保证通道映射全部保留。
+- 仅执行配置解析、四项 Python 源码顺序测试和差异检查，未编译和实测。尚未验证故障时在途 DMA、共享中断路径和复位信号。
+
+## Vermeer Kiwi 独立 DP 中断与 MHI 强制下电（未提交）
+
+- 复核 6533b7618f7c 引入的 PCIe HIF 与 ACK 6.18.70 MHI。CE 屏蔽不包含独立 DP 向量，IRQF_NO_SUSPEND 允许排空后重新调度 NAPI，HAL 可直接访问 BAR。RC0 多 MSI 且允许链路休眠时，在排空前同步屏蔽已注册 DP 向量，失败回滚，恢复时延后到 HIF 普通阶段解除。保留 WAKE、单 MSI、INTx 和链路常开路径。卸载时先阻止仍注册的独立 DP 向量调度，再停止 NAPI。
+- MHI 强制下电跳过设备复位。RC0 在 PM 锁外同步取消时间同步任务、启动调试和 RDDM 定时器，强制下电前阻断 MHI 寄存器回调，对可达端点在 L1 退出保护下清除总线主控、回读并等待未完成的非发布事务。无法确认时记录错误并继续原有清理。事件 IRQ、tasklet 和状态工作仍由 MHI 核心在下电过程中停止。仅验证源码顺序，未编译或实测，未证明所有 DMA 写入均已完成。
+
+## Vermeer RC0 MHI 访问与关机互斥复查（未提交）
+
+- ACK 6.18.70 的 mhi_pm_m3_transition 先发布 M3，CNSS2 休眠位随后设置。RC0 寄存器回调在受保护唤醒窗口之外同时检查两者，不在回调内重取 pm_lock。系统与运行时总线 PM 入口断言持有 bus_lock。
+- 关机时在 bus_lock 内标记 POWERING_OFF，释放后再调用等待 MHI 工作队列的下电操作。仍处于 CNSS 休眠或链路不可访问时走强制下电，休眠位保留到下电完成。仅静态复核，未编译或实测，尚不能认定为复位根因。
+
+## Redmi K70 Vermeer 原厂 L1 退出路径复核（未提交）
+
+- 以 [Vermeer 原厂 PCIe](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/53ef33eacdc4f7ac737451e4cfc91963d59e3956/drivers/pci/controller/pci-msm.c#L7465-L7572) 和 [Vermeer 原厂 CNSS2](https://github.com/MiCode/vendor_qcom_opensource_wlan/blob/2edfe76d29405039f4e441a5607ecc50b721cbdf/platform/cnss2/pci.c#L1797-L1811) 为准。原厂 DRV 快速恢复临时清根端口 LNKCTL.ASPM_L1，普通 MHI 恢复不走该分支。该差异不能证明硬件在所有唤醒情形下都必须清位。
+- 当前 RC0 由主机负责 LPASS 交接，CNSS2 配对使用普通 MHI 休眠和恢复。先获取 pm_mutex，再申请 L1 退出，端点配置探测后复核 PARF 请求。保留 ACK 的 LNKCTL 与 ASPM 缓存管理。按要求仅做静态检查，未编译或实测。
+
+## SM8550 RC0 唤醒状态与 L1 回滚复核（未提交）
+
+- 对照 [小米 fuxi](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/fuxi-t-oss/drivers/pci/controller/pci-msm.c#L2933-L2944) 和 [socrates](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/socrates-t-oss/drivers/pci/controller/pci-msm.c#L7158-L7217) 的同平台代码。RC0 通过 PARF_LTSSM 偏移 0x1b0 低 6 位检查 L0 或 L0s，并检查训练使能位。端点配置读取前后均检查本地状态。保留 ACK 对 LNKCTL 的管理，没有复刻下游直接改动根端口 ASPM 的操作。仅设置 PARF 请求能否唤醒已进入 L1.2 的端点仍需实机验证。
+- 驱动设置 REQ_NOT_ENTR_L1 时记录归属，清除后回读，最多尝试三次。恢复失败保留待处理标记，在后续唤醒收尾或主机休眠前重试。若持续失败，主机休眠可能返回错误。CLKREQ 回收排除全一读值，失败保持访问阻断。MHI 单次寄存器访问和窗口关闭共用叶锁，panic/NMI 不等待锁。
+- 本轮只检查寄存器定义、源码顺序、测试脚本语法和 Git 差异。新增的状态、故障注入和并发回归用例尚未编译执行，未取得现场 SError 栈。
+
+## Kiwi 从 M3 唤醒时确认 RC0 已回到 L0（未提交）
+
+- 对照 6533b7618f7c 的 CNSS2 路径及 ACK 6.18.70 的 __mhi_pm_resume。MHI 在请求 M0 前先读取 MHISTATUS。单次 PCI 配置读取不能阻止紧接着的 L1 重入，D0 也不能说明 MHI 已退出 M3。
+- 仅对 Vermeer RC0 的 17cb:1107，在恢复期间临时设置 PARF_PM_CTRL 的 REQ_NOT_ENTR_L1 并回读，检查端点配置可达，再轮询本地 LTSSM 等待 L0。20 ms 为轮询上限，未包含 PCI 配置事务及 MHI 等待。失败时不进入 MHI，结束时仅撤销本次设置的位。主机 noirq 和 MHI 唤醒互斥，竞争时不等待。CNSS2 在 M3 期间限制寄存器回调，调试总线命令使用 bus_lock。
+- 本轮按要求未编译、未运行含 C 编译步骤的主机测试。已检查关键源码顺序、符号声明、测试脚本语法和 Git 差异。未取得复位现场，硬件行为和休眠功耗待验证。
+
+## RC0 恢复与 MHI 唤醒检查（未提交）
+
+- 对照 6533b7618f7c 的 RC0 交接流程。交接失败时主机可能没有配对的恢复回调，回滚后需在本地时钟恢复且链路检查通过后才能解除阻断。链路检查同时要求 DLLLA 置位和 LT 清零，避免在训练期间放行。该检查不能证明已经退出 L1SS。
+- CNSS2 在 HIF 清除链路挂起标记和运行时恢复前检查 RC0 阻断、D0、链路与设备断开状态。保留普通恢复阶段的端点配置读取和 MHI 状态等待。设备报告 vermeer-v2 与 s2idle，未取得故障时的链路状态。按要求仅做静态顺序、语法与差异检查，未编译或实测。
+
+## 无线主机测试迁移至 Kiwi（未提交）
+
+- 当前工作树已移除旧 ath12k 和 mac80211 板级扩展，旧测试提取不到目标函数。改用 Kiwi 实际的 PNO 启停和计划转换、扫描终止事件分类、HTT 元数据对齐函数。保留板级路由监控、唤醒包过滤和 PCIe 链路恢复测试，新增 WAKE# 异步恢复和 CNSS2 noirq 访问保护测试。串口检查与当前 ttynull 配置同步。
+- 当前工作树运行 `make -f build.mk check-vermeer` 通过 196 项 Python 测试、8 个脚本、10 个配置片段及 ACK 对照。仅做主机检查，未构建镜像。新提供的启动片段显示固件经 ueventd 加载后 QMI 连通，缺少上一轮 PM 阶段和复位前的休眠记录。
+
 ## 恢复保留 ABL 的 GENI 串口静音参数（未提交）
 
 - **现象与实机证据**：国行 OS4.0.2.0.XNKCNXM、B 槽。`6.18.68-android17-6-4k-vermeer-v2` 运行期间无 ANR；刷入包含 `4511ecdf3199` 的 `aodfix1` 与 `aodfix2` 后均出现屏幕无法点亮、电源键/触控无响应和 ANR 级联（`PowerManagerService`、`SensorService`、`gxzw_touch`、`PointerEventDispatcher0` 及相机看门狗中止）。两版 ANR 均见 `sensors-service.multihal` 卡在 `close_lookup_sock_fd -> synchronize_rcu_expedited` 的 `D` 状态（`aodfix2` 中 `systemui` 另有线程卡在 `expand_files`/`synchronize_rcu_expedited`），`rcu_exp_gp_kthread_worker` 占用 43%–53% CPU；15:23:41 发生重启，`bootreason=reboot`、pstore 为空、`/data/unencrypted/kmsg_panic_1.txt` 与 `/metadata/kmsg_panic_1.txt` 均为 0 字节，未捕获 panic。重启后显示、AOD、屏下指纹与电源键恢复正常。
@@ -26,6 +145,27 @@
 - 国行 OS4.0.2.0.XNKCNXM、内核 `6.18.68-android17-6-4k-vermeer-v2`，全天显示开启且未遮挡。只读检查时 MiuiDozeService 请求 OFF，面板已下电，低功耗命令错误为零。最近一次标准距离订阅正好持续 300 秒，距离报远，NonUi 为 0，最近十次 Aod Wakeup 均为 3。系统闹钟统计中存在 BrightnessOffAlarmTimeout。
 - 实机与本地同版 MIUIAod.apk 哈希一致。MiuiDozeScreenBrightnessController 收到 3 会安排 300000 毫秒后检查并暂停显示，5 选择低亮并取消该定时。覆盖层只转换专用传感器的 3 档。此次没有修改系统设置或应用。
 - `cf370b0c5386` 的客户端收到近距立即写入遮挡，`9e8b919f0eb7` 的面板序列会实际关闭显示。增加近距去抖和可见亮度写失败后的限次重试。用户确认 `aodfix1` 在无遮挡时超过五分钟仍显示。遮挡与移开后恢复另行排查。
+
+## Kiwi 待机交接复查与跨启动日志（未提交）
+
+- 对照 03b58940597c、0fc29e9da988 及 OS4.0.2.0.XNKCNXM 的报告。两个文件槽均已预打开，挂载 pstore 文件系统也已成功。板级 DT 缺少 ramoops 后端所需内存。历史 5.15 的探测错误不能证明本次复位原因。
+- 用 memblock 分配 4 MiB no-map 区域，按分配结果注册 ramoops，末尾独立预留 256 KiB 给阶段字和 panic 尾部。设备休眠期间跳过文件 I/O，保留普通任务直接写入，重启后按长度和 CRC 校验未落盘记录。跨启动保留取决于固件和内存布局。
+- CNSS2 在 HIF 的 suspend_noirq 前再次检查 M3、唤醒和待发包。状态失效时提前中止。RC0 交接、回收、解除访问限制及 CNSS2 恢复各阶段只记录进度，保持原有时钟、链路检查和 PCI 核心配置恢复顺序。
+- kiwipm2 主机验证通过 30 项专项测试、52 个关板对象、启动布局、7 个 WLAN 模块的 1000 个 CRC 和 22 个 EROFS 模块的 2935 个 CRC。System.map 确认板级注册介于 ramoops 和 arm64 资源占用之间。现有暂存的无线改动导致 4 项旧 Python 测试和 test_wifi_wow.sh 失败，在 0fc29e9da988 隔离应用待机和日志改动后 194 项测试及脚本通过。使用输出目录的构建规则启用同步 KASAN。预置 SukiSU 的独立严格检查未通过，内核版本及 66 个符号不匹配。尚无本轮实机结果。
+
+## Kiwi RC0 运行时唤醒与系统休眠交接（未提交）
+
+- 2026-12-26 09:53 的 OS4.0.2.0.XNKCNXM 报告来自 A 槽，启动计数 523，内核后缀 kiwi70r3。重启原因记录为 reboot。重启后系统休眠成功和失败计数均为零，有 45 条 WLAN 运行时唤醒记录。板级转储的历史 panic 属于 5.15，未取得本轮复位前的调用栈，无法确认故障原因。
+- 对照 0fc29e9da988 的 CNSS 接入。RC0 使用板级 WAKE# 取代 CNSS 自带 GPIO 处理后缺少异步恢复请求。仅在端点正在或已经运行时休眠时请求恢复，避免在硬中断睡眠或触碰 BAR。设置 DPM_FLAG_NO_DIRECT_COMPLETE，确保 PCI 核心调用 CNSS 系统休眠流程。若运行时 M3 尚未退出则中止本次系统休眠，避免重复挂起。保留运行时 PM、s2idle 和 GPIO 限时唤醒。
+- kiwipm1 主机测试覆盖运行时电源状态与唤醒策略组合。当前工作树 30 项 Kiwi/WLAN 测试及 52 个关板对象通过。现有无线核心暂存改动在应用本修复前后均有四项 ath12k 测试报错。单独在 1e3e66a40a8a 应用本修复时 188 项主机测试和专项检查通过。待实机验证。
+
+## Vermeer 外部 Kiwi v2 与 RC0 待机交接（未提交）
+
+- 起点为 main `78588754e242`，ACK 6.18.70 `8591b9b10dc0` 和压缩提交 `5286e61c8c8e` 均对应树 `5b5ecc4ae439bc2a49cdcebcc586d317bd661ec8`。核对 `5c76ef9accfd` 的 M3 链路检查。与 new-wifi `a88a74ce39e5` 的控制器、ASPM、probe 和 pwrseq 差异没有移入。无对应复位现场，不能认定唯一根因。
+- 按 MiCode `36df473046706a5259942e1bf7222108dbbb860f` 的 Git blob 校验归档。以该版本为 WLAN 底稿，对照本地 `e370058bb5b4` 中的 CNSS、HDD、漫游、HAL、加载及主机测试适配，保留小米私有功能和 Kiwi v2 所需硬件头，规范导入文件空白。ACK 6.18.68 到 6.18.70 的 cfg80211.h 无差异。用原型匹配的包装函数适配 ops，保留严格 CFI 和命名空间校验。没有厂商 hwid 接口，国行构建按驱动 NUD 通知配置处理，其他地区未验证。
+- 控制器只在 Vermeer SM8550 RC0 联网 M3 的 s2idle 路径交接。端点先停时间同步、经 HIF 和 MHI 休眠，late 阶段在 pm_lock 下检查 M3、唤醒引用和待发包，释放锁后保存配置。保留 D0 时由 PCI 核心恢复配置，不能用链路 UP 代替 MHI 恢复。运行时 PM 在 bus_lock 外取得 QMI 使用引用。板级 pwrseq 独占共享供电。
+- RC0 子设备 noirq 完成后发布访问阻断标记；链路查询在读 DBI 前检查标记，全一状态不能算 DLLLA。LPASS 交接失败时仅在时钟恢复后解除阻断，恢复阶段先取回时钟并确认链路。失败后保留阻断，避免 CNSS、MHI 和下游配置探测误读。此时可能需要重启才能重新使用无线设备。该保护不能覆盖任意异步物理掉链或证明所有并发路径无竞态。
+- 以 OS4.0.2.0.XNKCNXM 构建 release ThinLTO + SukiSU，版本后缀 kiwi70。核对该 OTA 的 modem 分区含国行板文件和法规库。193 项主机测试及专项检查、52 个关板对象、三镜像布局和 172 个 SELinux 标签通过。22 个 EROFS 模块、2934 项 CRC 通过，其中 WLAN 7 个模块、999 项 CRC。AK3 清单与 XZ 解压载荷通过。仓库预编译 SukiSU 为 6.18.65，额外严格检查发现 66 个符号未导出，名称可在 System.map 找到，缺少 CRC 记录。尚未实刷，加载、功耗、漫游和长期稳定性待验证。
 
 ## 修复 alt_pstore /data 槽位在 vold 挂载与 SELinux 下未生效（bugreport-vermeer-2026-12-26-07-40-47）
 
@@ -75,19 +215,6 @@
 - `21fc30bb9a94` 移植后续上游修复。UNMAP 入队时为对象预留 fence 槽，任务 fence 同时附加到被删除映射的对象；VM 的 `last_fence` 合并 VM_BIND 任务，关闭 VM 前等待全部提交和绑定任务；释放任务时最后才放下可能持有 context 和 VM 引用的 submitqueue。Vermeer 的 PRIME 导入对象继续使用 BOOKKEEP，保持原有防等待死锁策略，同时让 MSM 回收器查询 BOOKKEEP 时仍能看见任务尚未完成。
 - 该提交通过 203 项主机测试，新增检查覆盖 UNMAP fence 槽预留、失败传播以及映射和未映射对象的 BOOKKEEP/KERNEL 分类；关闭 `CONFIG_XIAOMI_VERMEER` 后编译 64 个公共对象通过。SukiSU 发布构建生成 Build ID `f17e80761f772bbbfc81e0a4c7cb1608385475e4`，包 SHA-256 为 `d80728ae939490e3516ce73a8e4019c32d141bd3f53f35328d020c26876de0bc`；`verify-boot` 和 `verify-modules` 校验 22 个 EROFS 模块、2921 项符号 CRC 和 168 个 SELinux 标签全部通过。新镜像尚未刷入，需要实机确认 launcher 启动时不再出现 GPU 地址转换故障，并继续观察长时间运行和待机复位。
 - 同次实机启动后续运行超过 1700 秒，`wlan0` 保持 up，系统累计 s2idle 成功 39 次、失败 66 次；其中一次 `wiphy_suspend returns -22` 对应 QCACLD 的 `Connection is in progress, rejecting suspend`，随后恢复界面并重新发起休眠。接电状态下 AOSD、CXSD 和 DDR 低功耗计数仍为零，本提交未改变该功耗限制。
-
-## HDR10+ 录像元数据跨进程共享、Composer3 HDR 能力与 4K 绿屏修复
-
-- 国行 OS4.0.2.0.XNKCNXM，B 槽，`6.18.68-android17-6-4k-vermeer-livephoto2`。用户反馈 HDR10+ 录像的预览框和成片均无 HDR 效果。
-- 实机只读排查确认：失败录像的 `media.metrics` 请求了 `video-encoder-profile=8192`（`HEVCProfileMain10HDR10Plus`），但编码器报告 `parsed-color-standard=1`（BT.709）、`parsed-color-transfer=3`（SDR）、`hdr-format=0`、`hdr10-plus-info=0`；解析成片 MP4 可见 SPS VUI 与 `colr nclx` 均为 `(1, 1, 1)` 且全程无 SEI，而原厂参考录像为 `(9, 16, 9)` 并含 `payloadType=137` 与 `payloadType=4`（ST 2094-40）前缀 SEI。
-- 根因定位：`mapper@4.0-impl-qti-display.so` 将 `QTI_COLOR_METADATA`（`10001`）与 `SMPTE2094_40`（`21`）仅保存在进程本地哈希表中，只向共享 `meta_fd` 写入状态位与转换后的 `DATASPACE`，导致 `media.hwcodec` 读取 `10001` 时回退为合成 BT.709（`dynamicMetaDataValid=0`）；`mapper.vermeer.so` 读取 `SMPTE2094_40`（`21`）无条件返回 `std::nullopt`；`composer3-service` 的 `getHdrCapabilities` 返回空列表，导致 SurfaceFlinger 报告 `hdr10plus=false hdr10=false hlg=false`；且当前运行的 `livephoto2` 未带入可选的 `libsurfaceflinger.so`（`pq_target.S`），主屏合成仍为 8 位 `RGBA_8888`。
-- 本次改动新增 `vendor/xiaomi/vermeer/scripts/hdr_recording.py` 与 `test_hdr_recording.py` 并接入 `overlay.py`、`verify_boot.py`、`images.mk`、`extract_rom.py` 和 `drivers/platform/xiaomi/vermeer/mount.c`：
-  1. 在 `meta_fd` 未用区（`0x160..0xc57` 存放 `'CMD1'` + `ColorMetaData`，`0xc58..0xfff` 存放 `'4094'` + 长度 + `SMPTE2094_40`，均带 `dmb ishst`/`dmb ishld` 屏障与零分配读取避开 `_ZdlPv`）跨进程共享 `10001` 和 `21`；
-  2. 在 `composer3-service` 复用重复 `UNSUPPORTED` 存根空间，保留原亮度值并上报 `{HDR10=2, HLG=3, HDR10_PLUS=4}`（保持 `prebuilts/composer3-service` 原哈希不变）；
-  3. 更新 `vendor/xiaomi/vermeer/scripts/native/pq_target.S`（代码段 `76 → 92` 字节，`libsurfaceflinger.so` 输出 SHA-256 `446824eb…`），在 PQ/HLG 路径保持 10 位 `RGBA_1010102` 的同时清零 `hdrDataspace`，由 RenderEngine 色调映射到 `DISPLAY_P3`；
-  4. **4K HDR10+ 绿屏条纹修复**：`dumpsys media.camera`、`com.qti.chiusecaseselector.so` 与 `com.qti.node.memcpy.so` 确认，4K 进入 `Video4kEIS3PreviewEIS2OfflineWithHdr10plus` 管线（`1080p` 走 `VideoEIS3PreviewEIS2RealTime` 且 `st2094_t35=0`），其 `link[19]`（`IPE1:p9 -> com.qti.node.memcpy:p6`，文件偏移 `0x965e8`）仍为 `UBWCTP10 (12)`，而 `camera.qcom.so` `0x1683090` 的 `UBWCTP10 -> P010` 改写仅用 `strcmp` 匹配 `Video4kEIS3PreviewEIS2Offline` 漏掉了 `WithHdr10plus`，导致 `memcpy` 把 `4/3 B/px` 的 `TP10` 直接拷进编码器 `0x36` 线性 `P010`（`2 B/px`）缓冲区（90° 旋转封面图右 2/3 条纹、左 1/3 全零绿屏）。构建时仅将 `0x965e8` 改为 `P010 (22)`（输入 SHA-256 `ea29dac0…` → 输出 `bbcd6ef7…`），并经 `mount.c` 校验原版哈希、长度（`1654040`）与 SELinux 标签后绑定至 `/odm/lib64/com.qti.chiusecaseselector.so`。
-- **实机临时验证**（同版 `livephoto2`，可逆 bind-mount，未刷写整包）：用户确认 1080p 与 4K HDR10+ 录像成片均恢复正常（预览框按用户要求不再调整）。核验成片：`VID_20261224_194558_HDR10PLUS.mp4` 为 `3840x2160`、`colr nclx (9, 16, 9)`、`4e0104=139`、`t35=136`，封面图清晰无绿屏条纹；`VID_20261224_194608_HDR10PLUS.mp4` 为 `1920x1080`、`colr nclx (9, 16, 9)`、`4e0104=0`、`t35=0`，封面图清晰无回归。已恢复 `msm_vidc_debug=0x10181001` 与 `vendor.gralloc.enable_logs=0`，卸载临时 CamX 日志配置并重启 `vendor.camera-provider`；仍保留已验证的 6 个 HDR10+ 临时挂载直到重启或刷包。
-- **主机检查与发布构建**：`make -f build.mk check-vermeer`（160 项测试通过、1 项因缺少 QEMU 跳过；7 组 C 主机测试与 162 项配置覆盖检查通过）和 `git diff --check` 通过。使用同版 OS4.0.2.0 ROM 输入构建 SukiSU 发布包（`6.18.68-android17-6-4k-vermeer-v2`，Build ID `b660d8ce7b13dda8474738db4dc1d081f6e3c6b1`，ZIP SHA-256 `01d22ad62e81de734f3e6221818036457fec8a7a3839318c56c1a480b224a424`，`vendor-overlay.erofs` `7132` 个 4 KiB 块）；`verify-boot` 与 `verify-modules` 校验 15 个 EROFS 模块、1935 项符号 CRC 及镜像布局通过，核验覆盖层内 `com.qti.chiusecaseselector.so`（`bbcd6ef7…`）与 `libsurfaceflinger.so`（`446824eb…`）哈希一致。新包尚未刷入实机，刷入后开机自动绑定与完整录像/拍照回归待复测。
 
 ## PQ 主屏合成与线性 AB30（未提交）
 
