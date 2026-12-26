@@ -102,12 +102,15 @@ static bool mc_programmed;
 static bool mc_idle_m3;
 static bool mc_fault;
 
-#if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_ATH12K)
+#if defined(CONFIG_XIAOMI_VERMEER) && (defined(CONFIG_ATH12K) || defined(CONFIG_PCIE_QCOM_VERMEER_DRV))
 /* WCN7850 enters idle M3 before noirq and leaves after the idle loop. */
 void vermeer_mc_idle_m3(bool active)
 {
 	WRITE_ONCE(mc_idle_m3, active);
 }
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+EXPORT_SYMBOL_GPL(vermeer_mc_idle_m3);
+#endif
 #endif
 
 #ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
@@ -580,11 +583,12 @@ int rpmh_write_batch(const struct device *dev, enum rpmh_state state,
 }
 EXPORT_SYMBOL_GPL(rpmh_write_batch);
 
-#if IS_BUILTIN(CONFIG_QCOM_RPMH) && IS_BUILTIN(CONFIG_INTERCONNECT_QCOM_BCM_VOTER)
+#if IS_ENABLED(CONFIG_INTERCONNECT_QCOM_BCM_VOTER_VERMEER)
 int vermeer_cache_mc_floor(const struct device *dev, const struct tcs_cmd *cmd, u32 *n)
 {
 	return rpmh_do_batch(dev, RPMH_SLEEP_STATE, cmd, n, true);
 }
+EXPORT_SYMBOL_GPL(vermeer_cache_mc_floor);
 #endif
 
 static int send_single(struct rpmh_ctrlr *ctrlr, enum rpmh_state state,
@@ -626,7 +630,7 @@ int rpmh_flush(struct rpmh_ctrlr *ctrlr)
 	if (!spin_trylock(&ctrlr->cache_lock))
 		return -EBUSY;
 
-#if IS_BUILTIN(CONFIG_QCOM_RPMH) && IS_ENABLED(CONFIG_SUSPEND)
+#if defined(CONFIG_XIAOMI_VERMEER) && IS_BUILTIN(CONFIG_QCOM_RPMH) && IS_ENABLED(CONFIG_SUSPEND)
 	if (ctrlr == k70_apps_ctrlr && vermeer_mc_addr) {
 		drop_floor = mc_window && vermeer_s2idle_entering();
 		if (drop_floor != mc_programmed)

@@ -6,6 +6,8 @@
 #include <linux/miscdevice.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/of_platform.h>
+#include <linux/platform_device.h>
 #include <linux/pm_qos.h>
 #include <linux/sched/signal.h>
 #include <linux/sched/topology.h>
@@ -232,14 +234,19 @@ static DECLARE_DELAYED_WORK(vote_work, expire_vote);
 static int bandwidth_path(void)
 {
 	struct device_node *np __free(device_node) = NULL;
+	struct platform_device *pdev;
 	struct icc_path *path;
 
 	if (ddr)
 		return 0;
-	np = of_find_compatible_node(NULL, NULL, "qcom,sm8550-llcc-bwmon");
-	if (!np || !metis_dev.this_device)
+	np = of_find_compatible_node(NULL, NULL, "xiaomi,vermeer-metis");
+	if (!of_device_is_available(np))
 		return -ENODEV;
-	path = of_icc_get_from_node(metis_dev.this_device, np, NULL);
+	pdev = of_find_device_by_node(np);
+	if (!pdev)
+		return -ENODEV;
+	path = of_icc_get(&pdev->dev, NULL);
+	put_device(&pdev->dev);
 	if (IS_ERR_OR_NULL(path))
 		return path ? PTR_ERR(path) : -ENODEV;
 	ddr = path;

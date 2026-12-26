@@ -28,6 +28,7 @@
 static DEFINE_IDR(icc_idr);
 static LIST_HEAD(icc_providers);
 static int providers_count;
+static bool log_sync_state __ro_after_init;
 static bool synced_state;
 static DEFINE_MUTEX(icc_lock);
 static DEFINE_MUTEX(icc_bw_lock);
@@ -443,16 +444,33 @@ struct icc_path *devm_of_icc_get(struct device *dev, const char *name)
 }
 EXPORT_SYMBOL_GPL(devm_of_icc_get);
 
-static struct icc_path *of_icc_get_index(struct device *dev,
-					 struct device_node *np, int idx)
+/**
+ * of_icc_get_by_index() - get a path handle from a DT node based on index
+ * @dev: device pointer for the consumer device
+ * @idx: interconnect path index
+ *
+ * This function will search for a path between two endpoints and return an
+ * icc_path handle on success. Use icc_put() to release constraints when they
+ * are not needed anymore.
+ * If the interconnect API is disabled, NULL is returned and the consumer
+ * drivers will still build. Drivers are free to handle this specifically,
+ * but they don't have to.
+ *
+ * Return: icc_path pointer on success or ERR_PTR() on error. NULL is returned
+ * when the API is disabled or the "interconnects" DT property is missing.
+ */
+struct icc_path *of_icc_get_by_index(struct device *dev, int idx)
 {
 	struct icc_path *path;
 	struct icc_node_data *src_data, *dst_data;
+	struct device_node *np;
 	struct of_phandle_args src_args, dst_args;
 	int ret;
 
-	if (!dev || !np)
+	if (!dev || !dev->of_node)
 		return ERR_PTR(-ENODEV);
+
+	np = dev->of_node;
 
 	/*
 	 * When the consumer DT node do not have "interconnects" property
@@ -520,11 +538,12 @@ free_icc_data:
 	kfree(dst_data);
 	return path;
 }
+EXPORT_SYMBOL_GPL(of_icc_get_by_index);
 
 /**
- * of_icc_get_by_index() - get a path handle from a DT node based on index
+ * of_icc_get() - get a path handle from a DT node based on name
  * @dev: device pointer for the consumer device
- * @idx: interconnect path index
+ * @name: interconnect path name
  *
  * This function will search for a path between two endpoints and return an
  * icc_path handle on success. Use icc_put() to release constraints when they
@@ -536,28 +555,15 @@ free_icc_data:
  * Return: icc_path pointer on success or ERR_PTR() on error. NULL is returned
  * when the API is disabled or the "interconnects" DT property is missing.
  */
-struct icc_path *of_icc_get_by_index(struct device *dev, int idx)
+struct icc_path *of_icc_get(struct device *dev, const char *name)
 {
-	return of_icc_get_index(dev, dev ? dev->of_node : NULL, idx);
-}
-EXPORT_SYMBOL_GPL(of_icc_get_by_index);
-
-/**
- * of_icc_get_from_node() - Look up a path described on a consumer subnode
- * @dev: device owning the request
- * @np: node containing the interconnect properties
- * @name: path name or NULL for the first path
- *
- * Return: A path to release with icc_put(), NULL for a missing interconnects
- * property, or an error pointer on failure.
- */
-struct icc_path *of_icc_get_from_node(struct device *dev, struct device_node *np,
-				      const char *name)
-{
+	struct device_node *np;
 	int idx = 0;
 
-	if (!dev || !np)
+	if (!dev || !dev->of_node)
 		return ERR_PTR(-ENODEV);
+
+	np = dev->of_node;
 
 	/*
 	 * When the consumer DT node do not have "interconnects" property
@@ -577,28 +583,7 @@ struct icc_path *of_icc_get_from_node(struct device *dev, struct device_node *np
 			return ERR_PTR(idx);
 	}
 
-	return of_icc_get_index(dev, np, idx);
-}
-EXPORT_SYMBOL_GPL(of_icc_get_from_node);
-
-/**
- * of_icc_get() - get a path handle from a DT node based on name
- * @dev: device pointer for the consumer device
- * @name: interconnect path name
- *
- * This function will search for a path between two endpoints and return an
- * icc_path handle on success. Use icc_put() to release constraints when they
- * are not needed anymore.
- * If the interconnect API is disabled, NULL is returned and the consumer
- * drivers will still build. Drivers are free to handle this specifically,
- * but they don't have to.
- *
- * Return: icc_path pointer on success or ERR_PTR() on error. NULL is returned
- * when the API is disabled or the "interconnects" DT property is missing.
- */
-struct icc_path *of_icc_get(struct device *dev, const char *name)
-{
-	return of_icc_get_from_node(dev, dev ? dev->of_node : NULL, name);
+	return of_icc_get_by_index(dev, idx);
 }
 EXPORT_SYMBOL_GPL(of_icc_get);
 
@@ -1218,7 +1203,8 @@ void icc_sync_state(struct device *dev)
 	static int count;
 
 	count++;
-	dev_info(dev, "K70SYNC: icc_sync_state (%d/%d)\n", count, providers_count);
+	if (log_sync_state)
+		dev_info(dev, "K70SYNC: icc_sync_state (%d/%d)\n", count, providers_count);
 
 	if (count < providers_count)
 		return;
@@ -1226,7 +1212,8 @@ void icc_sync_state(struct device *dev)
 	mutex_lock(&icc_lock);
 	mutex_lock(&icc_bw_lock);
 	synced_state = true;
-	dev_info(dev, "K70SYNC: icc_sync_state ALL %d providers synced\n", providers_count);
+	if (log_sync_state)
+		dev_info(dev, "K70SYNC: icc_sync_state ALL %d providers synced\n", providers_count);
 	list_for_each_entry(p, &icc_providers, provider_list) {
 		dev_dbg(p->dev, "interconnect provider is in synced state\n");
 		list_for_each_entry(n, &p->nodes, node_list) {
@@ -1246,6 +1233,7 @@ EXPORT_SYMBOL_GPL(icc_sync_state);
 static int __init icc_init(void)
 {
 	struct device_node *root;
+	bool skip_test_client = false;
 
 	/* Teach lockdep about lock ordering wrt. shrinker: */
 	fs_reclaim_acquire(GFP_KERNEL);
@@ -1255,6 +1243,10 @@ static int __init icc_init(void)
 	root = of_find_node_by_path("/");
 
 	providers_count = of_count_icc_providers(root);
+	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) && root) {
+		log_sync_state = of_property_read_bool(root, "xiaomi,icc-log-sync-state");
+		skip_test_client = of_property_read_bool(root, "xiaomi,icc-disable-test-client");
+	}
 	of_node_put(root);
 
 	icc_debugfs_dir = debugfs_create_dir("interconnect", NULL);
@@ -1263,7 +1255,8 @@ static int __init icc_init(void)
 	debugfs_create_file("interconnect_graph", 0444,
 			    icc_debugfs_dir, NULL, &icc_graph_fops);
 
-	icc_debugfs_client_init(icc_debugfs_dir);
+	if (!skip_test_client)
+		icc_debugfs_client_init(icc_debugfs_dir);
 
 	return 0;
 }

@@ -4,7 +4,6 @@
  */
 #include <linux/debugfs.h>
 #include <linux/interconnect.h>
-#include <linux/of.h>
 #include <linux/platform_device.h>
 
 #include "internal.h"
@@ -141,12 +140,6 @@ int icc_debugfs_client_init(struct dentry *icc_dir)
 {
 	struct dentry *client_dir;
 	int ret;
-
-	/* ACK debugfs strings are read-only. Without writable endpoints,
-	 * this optional test client cannot select a path on Vermeer.
-	 */
-	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) && of_machine_is_compatible("xiaomi,vermeer"))
-		return 0;
 
 	pdev = platform_device_alloc("icc-debugfs-client", PLATFORM_DEVID_NONE);
 

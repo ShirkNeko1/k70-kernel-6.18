@@ -9,6 +9,7 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/rwsem.h>
 
 #include <soc/qcom/rpmh.h>
 #include <soc/qcom/tcs.h>
@@ -19,26 +20,31 @@
 static LIST_HEAD(bcm_voters);
 static DEFINE_MUTEX(bcm_voter_lock);
 
-/* Boot-only: never change a cached BCM vote mid-transition. */
-static bool vermeer_allow_mc0_idle;
-module_param_named(vermeer_allow_mc0_idle, vermeer_allow_mc0_idle, bool, 0444);
-MODULE_PARM_DESC(vermeer_allow_mc0_idle,
-		 "Allow an idle Vermeer MC0 sleep vote to reach zero");
+/* Keep the same hooks across aggregation and the sleeping RPMh writes. */
+static DECLARE_RWSEM(hooks_lock);
+static const struct bcm_voter_hook_ops *hooks;
 
-static bool vermeer_allow_sh0_idle;
-module_param_named(vermeer_allow_sh0_idle, vermeer_allow_sh0_idle, bool, 0444);
-MODULE_PARM_DESC(vermeer_allow_sh0_idle,
-		 "Allow an idle Vermeer SH0 sleep vote to reach zero");
+int bcm_voter_register_hooks(const struct bcm_voter_hook_ops *ops)
+{
+	if (!ops || !ops->adjust_sleep || !ops->use_sleep_cache || !ops->cache_sleep)
+		return -EINVAL;
 
-static bool vermeer_allow_cn0_idle;
-module_param_named(vermeer_allow_cn0_idle, vermeer_allow_cn0_idle, bool, 0444);
-MODULE_PARM_DESC(vermeer_allow_cn0_idle,
-		 "Allow an idle Vermeer CN0 sleep vote to reach zero");
+	guard(rwsem_write)(&hooks_lock);
+	if (hooks)
+		return -EBUSY;
 
-static bool vermeer_allow_sn0_idle;
-module_param_named(vermeer_allow_sn0_idle, vermeer_allow_sn0_idle, bool, 0444);
-MODULE_PARM_DESC(vermeer_allow_sn0_idle,
-		 "Allow an idle Vermeer SN0 sleep vote only with MC0 floor");
+	hooks = ops;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(bcm_voter_register_hooks);
+
+void bcm_voter_unregister_hooks(const struct bcm_voter_hook_ops *ops)
+{
+	guard(rwsem_write)(&hooks_lock);
+	if (hooks == ops)
+		hooks = NULL;
+}
+EXPORT_SYMBOL_GPL(bcm_voter_unregister_hooks);
 
 /**
  * struct bcm_voter - Bus Clock Manager voter
@@ -48,8 +54,6 @@ MODULE_PARM_DESC(vermeer_allow_sn0_idle,
  * @commit_list: list containing bcms to be committed to hardware
  * @ws_list: list containing bcms that have different wake/sleep votes
  * @voter_node: list of bcm voters
- * @mc_floor: MC0 sleep vote was supplied by the board floor
- * @vermeer: apply Vermeer sleep vote floors
  * @tcs_wait: mask for which buckets require TCS completion
  */
 struct bcm_voter {
@@ -59,8 +63,6 @@ struct bcm_voter {
 	struct list_head commit_list;
 	struct list_head ws_list;
 	struct list_head voter_node;
-	bool vermeer;
-	bool mc_floor;
 	u32 tcs_wait;
 };
 
@@ -309,39 +311,16 @@ int qcom_icc_bcm_voter_commit(struct bcm_voter *voter)
 	if (!voter)
 		return 0;
 
+	guard(rwsem_read)(&hooks_lock);
 	mutex_lock(&voter->lock);
 	list_for_each_entry(bcm, &voter->commit_list, list) {
-		if (!bcm->enable_mask) {
+		if (bcm->enable_mask)
+			bcm_aggregate_mask(bcm);
+		else
 			bcm_aggregate(bcm);
-			if (voter->vermeer && !strcmp(bcm->name, "MC0"))
-				voter->mc_floor = bcm->keepalive && !vermeer_allow_mc0_idle &&
-					!bcm->vote_x[QCOM_ICC_BUCKET_SLEEP] &&
-					!bcm->vote_y[QCOM_ICC_BUCKET_SLEEP];
-			/*
-			 * USB is the last sleep request on this path when
-			 * storage is idle. Keep a minimum peak through the
-			 * system NoC, LLCC and DDR after disconnect.
-			 */
-			if (voter->vermeer && bcm->keepalive &&
-			    !bcm->vote_x[QCOM_ICC_BUCKET_SLEEP] &&
-			    !bcm->vote_y[QCOM_ICC_BUCKET_SLEEP] &&
-			    (((!vermeer_allow_sn0_idle || vermeer_allow_mc0_idle) &&
-			      !strcmp(bcm->name, "SN0")) ||
-			     (!vermeer_allow_sh0_idle && !strcmp(bcm->name, "SH0")) ||
-			     (!vermeer_allow_mc0_idle && !strcmp(bcm->name, "MC0"))))
-				bcm->vote_y[QCOM_ICC_BUCKET_SLEEP] = 1;
-			continue;
-		}
 
-		bcm_aggregate_mask(bcm);
-		/*
-		 * Vermeer resets during suspend after ICC sync drops the
-		 * boot votes. Preserve only CN0's previous one-hot sleep
-		 * request (X=0, Y=mask), without pinning DDR bandwidth.
-		 */
-		if (voter->vermeer && !vermeer_allow_cn0_idle &&
-		    !strcmp(bcm->name, "CN0"))
-			bcm->vote_y[QCOM_ICC_BUCKET_SLEEP] = bcm->enable_mask;
+		if (hooks)
+			hooks->adjust_sleep(voter, bcm);
 	}
 
 	/*
@@ -404,11 +383,9 @@ int qcom_icc_bcm_voter_commit(struct bcm_voter *voter)
 
 	tcs_list_gen(voter, QCOM_ICC_BUCKET_SLEEP, cmds, commit_idx);
 
-#if IS_BUILTIN(CONFIG_QCOM_RPMH) && IS_BUILTIN(CONFIG_INTERCONNECT_QCOM_BCM_VOTER)
-	if (voter->mc_floor)
-		ret = vermeer_cache_mc_floor(voter->dev, cmds, commit_idx);
+	if (hooks && hooks->use_sleep_cache(voter))
+		ret = hooks->cache_sleep(voter->dev, cmds, commit_idx);
 	else
-#endif
 		ret = rpmh_write_batch(voter->dev, RPMH_SLEEP_STATE, cmds, commit_idx);
 	if (ret) {
 		pr_err("Error sending SLEEP RPMH requests (%d)\n", ret);
@@ -435,7 +412,6 @@ static int qcom_icc_bcm_voter_probe(struct platform_device *pdev)
 
 	voter->dev = &pdev->dev;
 	voter->np = np;
-	voter->vermeer = of_machine_is_compatible("xiaomi,vermeer");
 
 	if (of_property_read_u32(np, "qcom,tcs-wait", &voter->tcs_wait))
 		voter->tcs_wait = QCOM_ICC_TAG_ACTIVE_ONLY;
