@@ -10,6 +10,14 @@
 	qcom,msm-id = <0x207 0x20000 0x207 0x10000 0x218 0x20000 0x218 0x10000>;
 	qcom,board-id = <0x10008 0x00>;
 
+	xiaomi,icc-log-sync-state;
+	xiaomi,icc-disable-test-client;
+
+	metis {
+		compatible = "xiaomi,vermeer-metis";
+		interconnects = <0x1f 0x00 0x03 0x1f 0x01 0x03>;
+	};
+
 	opp-table-video-vermeer {
 		phandle = <0x70b6>;
 		compatible = "operating-points-v2";
@@ -104,6 +112,18 @@
 				};
 			};
 		};
+	};
+
+	cnss {
+		compatible = "qcom,cnss-kiwi";
+		qcom,wlan;
+		supported-ids = <0x1107>;
+		qcom,wlan-rc-num = <0>;
+		qcom,wlan-ramdump-dynamic = <0x780000>;
+		qcom,qmp = <0x8d>;
+		qcom,same-dt-multi-dev;
+		/* PCI_PWRCTRL_PWRSEQ owns WCN7850 rails and the shared BT PMU. */
+		power-ctrl-mode = <2>;
 	};
 
 	wcn7850-pmu {
@@ -773,6 +793,23 @@
 		#address-cells = <0x02>;
 		#size-cells = <0x02>;
 		ranges;
+
+		/* Allocated by memblock, never reuse a firmware carveout. */
+		vermeer-pstore {
+			size = <0x00 0x400000>;
+			alignment = <0x00 0x200000>;
+			no-map;
+		};
+
+		/* Keep the reusable Kiwi pool below 4 GiB as in the Qualcomm layout. */
+		cnss-wlan-region {
+			compatible = "shared-dma-pool";
+			reusable;
+			size = <0x00 0x2000000>;
+			alignment = <0x00 0x400000>;
+			alloc-ranges = <0x00 0x00 0x00 0xffffffff>;
+			phandle = <0x70b9>;
+		};
 
 		cdsp_eva_region {
 			phandle = <0x70b1>;
@@ -2510,6 +2547,7 @@
 
 				wifi@0 {
 					compatible = "pci17cb,1107";
+					memory-region = <0x70b9>;
 					reg = <0x10000 0x00 0x00 0x00 0x00>;
 					vddrfacmn-supply = <0x102>;
 					vddaon-supply = <0x103>;
@@ -7466,8 +7504,12 @@
 			cam-ahb-bw-KBps = <0x00 0x00 0x00 0x12c00 0x00 0x12c00 0x00 0x249f0 0x00 0x249f0 0x00 0x493e0 0x00 0x493e0 0x00 0x493e0>;
 			cam-ahb-num-cases = <0x08>;
 			rpmh-bcm-info = <0x0c 0x04 0x800 0x00 0x04>;
-			interconnects = <0x39 0x02 0x03 0x3a 0x04 0x03>;
-			interconnect-names = "cam_ahb";
+			/* Keep AHB first. AXI port names below select these paths. */
+			interconnects = <0x39 0x02 0x03 0x3a 0x04 0x03>,
+					<0xac 0x00 0x07 0x1f 0x01 0x07>,
+					<0xac 0x02 0x07 0x1f 0x01 0x07>,
+					<0xac 0x01 0x07 0x1f 0x01 0x07>;
+			interconnect-names = "cam_ahb", "cam_hf_0", "cam_sf_0", "cam_sf_icp";
 			camnoc-axi-clk-bw-margin-perc = <0x14>;
 			camnoc-bus-width = <0x20>;
 			control-camnoc-axi-clk;

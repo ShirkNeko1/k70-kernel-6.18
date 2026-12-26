@@ -9,6 +9,7 @@
 #include <linux/interrupt.h>
 #include <linux/of.h>
 #include <linux/pci.h>
+#include <linux/pm_runtime.h>
 #include <linux/pm_wakeirq.h>
 #include <linux/pm_wakeup.h>
 #include <linux/suspend.h>
@@ -275,6 +276,18 @@ EXPORT_SYMBOL_GPL(vermeer_wifi_setup_wiphy_addrs);
 static irqreturn_t vermeer_wifi_wake(int irq, void *data)
 {
 	struct device *dev = data;
+
+	/*
+	 * WAKE# can be the only indication while MSI is unavailable in D3.
+	 * Queue the resume, never touch the BAR or wait for MHI in hardirq.
+	 * The PM core defers a request racing an in-flight runtime suspend.
+	 */
+	if (dev_pm_test_driver_flags(dev, DPM_FLAG_NO_DIRECT_COMPLETE)) {
+		enum rpm_status state = READ_ONCE(dev->power.runtime_status);
+
+		if (state == RPM_SUSPENDING || state == RPM_SUSPENDED)
+			pm_request_resume(dev);
+	}
 
 	/* Cover a falling edge before noirq and allow RX after resume. */
 	if (device_may_wakeup(dev)) {

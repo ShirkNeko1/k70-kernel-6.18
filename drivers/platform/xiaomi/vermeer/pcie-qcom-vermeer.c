@@ -5,13 +5,14 @@
 #include <linux/delay.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
-#include <linux/pci_regs.h>
+#include <linux/pci.h>
 #include <linux/soc/qcom/vermeer_pcie.h>
 #include <linux/moduleparam.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/rpmsg.h>
 #include <linux/suspend.h>
+#include <linux/vermeer_alt_pstore.h>
 #include <linux/vermeer_diag.h>
 
 #define PARF_LTSSM		0x1b0
@@ -193,12 +194,35 @@ late_initcall(vermeer_drv_init);
  * original OPP, config path, regulators and suppressible CLKREF vote.
  * GCC's PIPE mux returns to its PHY source when PIPE is enabled again.
  */
+static bool restore_failed;
+
+/* IPCR is also used by modems. Only CNSS on the board's RC0 retains
+ * these channels across its M3 transition in the regular suspend phase.
+ */
+bool vermeer_pcie_is_kiwi_cnss(struct device *dev)
+{
+	struct pci_dev *ep;
+
+	if (!dev || !dev_is_pci(dev) || !of_machine_is_compatible("xiaomi,vermeer"))
+		return false;
+	ep = to_pci_dev(dev);
+	return ep->vendor == PCI_VENDOR_ID_QCOM && ep->device == 0x1107 &&
+	       !pci_domain_nr(ep->bus) && !strcmp(dev_driver_string(dev), "cnss_pci");
+}
+EXPORT_SYMBOL_GPL(vermeer_pcie_is_kiwi_cnss);
+
+bool vermeer_pcie_clocks_restored(void)
+{
+	return !READ_ONCE(owner) && !READ_ONCE(restore_failed);
+}
+
 static int drv_reclaim(struct device *dev, void __iomem *parf)
 {
 	int i, ret, err, clock_err = 0;
 	u32 val;
 
 	lockdep_assert_held(&drv_lock);
+	vermeer_pm_mark(VERMEER_PM_RC_WAKE);
 	err = fault ? -ENOTCONN : drv_send(DRV_WAKE);
 	for (i = 0; i < ARRAY_SIZE(votes); i++) {
 		ret = clk_prepare_enable(votes[i]);
@@ -213,18 +237,36 @@ static int drv_reclaim(struct device *dev, void __iomem *parf)
 
 	/* Do not relinquish remote votes with local clocks still missing. */
 	if (clock_err) {
+		WRITE_ONCE(restore_failed, true);
 		owner = NULL;
 		return clock_err;
 	}
 
+	/* Do not turn an inaccessible PARF into a write of reserved bits.
+	 * Verify the override is gone before releasing the remote votes.
+	 */
 	val = readl(parf + PARF_CLKREQ_OVERRIDE);
-	if (val & CLKREQ_ENABLE) {
+	if (val != U32_MAX && (val & CLKREQ_ENABLE)) {
 		writel(val & ~CLKREQ_ENABLE, parf + PARF_CLKREQ_OVERRIDE);
 		writel(val & ~(CLKREQ_ENABLE | CLKREQ_VALUE), parf + PARF_CLKREQ_OVERRIDE);
+		val = readl(parf + PARF_CLKREQ_OVERRIDE);
+	}
+	if (val == U32_MAX || (val & CLKREQ_ENABLE)) {
+		dev_err(dev, "RC0 CLKREQ override not restored: %#x\n", val);
+		WRITE_ONCE(restore_failed, true);
+		owner = NULL;
+		return -EIO;
 	}
 	ret = fault ? -ENOTCONN : drv_send(DRV_DISABLE);
 	owner = NULL;
 	return err ?: ret;
+}
+
+static bool vermeer_in_l1ss(void __iomem *parf)
+{
+	u32 val = readl(parf + PARF_PM_STTS);
+
+	return val != U32_MAX && (val & PARF_IN_L1SS);
 }
 
 int vermeer_pcie_suspend(struct device *dev, void __iomem *parf,
@@ -243,7 +285,7 @@ int vermeer_pcie_suspend(struct device *dev, void __iomem *parf,
 	if (!mode || mode > 2 || fault || owner || !channel || !aux ||
 	    (mode == 2 && !verified) || !vermeer_mc_in_m3() ||
 	    pm_wakeup_pending() ||
-	    !(readl(parf + PARF_PM_STTS) & PARF_IN_L1SS) ||
+	    !vermeer_in_l1ss(parf) ||
 	    (readl(parf + PARF_CLKREQ_OVERRIDE) & CLKREQ_ENABLE))
 		return 0;
 
@@ -258,7 +300,7 @@ int vermeer_pcie_suspend(struct device *dev, void __iomem *parf,
 	ret = drv_send(DRV_ENABLE);
 	if (ret || mode == 1 || !vermeer_mc_in_m3() || pm_wakeup_pending() ||
 	    (readl(parf + PARF_CLKREQ_OVERRIDE) & CLKREQ_ENABLE) ||
-	    !(readl(parf + PARF_PM_STTS) & PARF_IN_L1SS)) {
+	    !vermeer_in_l1ss(parf)) {
 		/* An ACK timeout does not prove the request was not received. */
 		undo = 0;
 		if (!ret || ret == -ETIMEDOUT)
@@ -271,6 +313,7 @@ int vermeer_pcie_suspend(struct device *dev, void __iomem *parf,
 	}
 
 	owner = dev;
+	vermeer_pm_mark(VERMEER_PM_RC_SLEEP);
 	for (i = ARRAY_SIZE(votes) - 1; i >= 0; i--)
 		clk_disable_unprepare(votes[i]);
 	ret = drv_send(DRV_SLEEP);
@@ -300,6 +343,14 @@ int vermeer_pcie_resume(struct device *dev, void __iomem *parf)
 	return ret;
 }
 
+/* DLLLA can remain asserted during retraining. It does not prove L0. */
+static bool vermeer_link_ready(u16 status)
+{
+	return status != U16_MAX &&
+	       (status & (PCI_EXP_LNKSTA_DLLLA | PCI_EXP_LNKSTA_LT)) ==
+	       PCI_EXP_LNKSTA_DLLLA;
+}
+
 /* RC0 clocks are back, but QRTR must not see a half-trained link. */
 int vermeer_pcie_check_link(struct device *dev, void __iomem *parf, void __iomem *status)
 {
@@ -307,8 +358,8 @@ int vermeer_pcie_check_link(struct device *dev, void __iomem *parf, void __iomem
 	u16 val;
 	int ret;
 
-	ret = readw_poll_timeout(status, val, val != U16_MAX &&
-				 (val & PCI_EXP_LNKSTA_DLLLA), 1000, 20000);
+	ret = readw_poll_timeout(status, val, vermeer_link_ready(val),
+				 1000, 20000);
 	if (!ret)
 		return 0;
 
@@ -319,7 +370,7 @@ int vermeer_pcie_check_link(struct device *dev, void __iomem *parf, void __iomem
 	if (val == U16_MAX)
 		return -ENODEV;
 
-	if (val & PCI_EXP_LNKSTA_DLLLA)
+	if (vermeer_link_ready(val))
 		return 0;
 
 	/* Give ongoing training time to finish. Restart a stalled LTSSM
@@ -334,8 +385,8 @@ int vermeer_pcie_check_link(struct device *dev, void __iomem *parf, void __iomem
 		usleep_range(100, 200);
 		writel(ctl | LTSSM_EN, parf + PARF_LTSSM);
 	}
-	ret = readw_poll_timeout(status, val, val != U16_MAX &&
-				 (val & PCI_EXP_LNKSTA_DLLLA), 1000, 100000);
+	ret = readw_poll_timeout(status, val, vermeer_link_ready(val),
+				 1000, 100000);
 	if (ret)
 		dev_err_ratelimited(dev, "WLAN link still down after M3 (status %#x)\n", val);
 	else

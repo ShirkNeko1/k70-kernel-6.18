@@ -137,12 +137,13 @@ config GOODIX_FOD
 
 config XIAOMI_VERMEER_PCIE
 	def_bool y
-	depends on PCIE_QCOM=y && PCI_PWRCTRL_PWRSEQ=y
+	depends on PCIE_QCOM=y && HAVE_PWRCTRL
+	select PCI_PWRCTRL_PWRSEQ
 
 config PCIE_QCOM_VERMEER_DRV
 	bool "Vermeer PCIe0 LPASS handoff"
 	depends on PCIE_QCOM && PM_SLEEP && RPMSG_QCOM_GLINK_SMEM=y
-	depends on ATH12K=y && QCOM_RPMH=y && PHY_QCOM_QMP_PCIE=y
+	depends on (ATH12K=y || (XIAOMI_VERMEER_PCIE && MHI_BUS=y)) && QCOM_RPMH=y && PHY_QCOM_QMP_PCIE=y
 	depends on QCOM_CLK_RPMH=y && SM_TCSRCC_8550=y
 	help
 	  Keep RC0 CLKREF suppressible on Xiaomi Vermeer. Verify the LPASS

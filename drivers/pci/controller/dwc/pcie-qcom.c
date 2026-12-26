@@ -34,6 +34,7 @@
 #include <linux/slab.h>
 #include <linux/types.h>
 #include <linux/units.h>
+#include <linux/vermeer_alt_pstore.h>
 #include <linux/vermeer_diag.h>
 #include <linux/soc/qcom/vermeer_pcie.h>
 
@@ -295,6 +296,12 @@ struct qcom_pcie {
 	struct list_head ports;
 	bool suspended;
 	bool use_pm_opp;
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+	bool vermeer_l1_restore_pending;
+	bool vermeer_resume_incomplete;
+	bool vermeer_perst_held;
+	bool vermeer_isolated_sleep;
+#endif
 #ifdef CONFIG_XIAOMI_VERMEER_PCIE
 	bool host_ready;
 #endif
@@ -1337,10 +1344,32 @@ static int qcom_pcie_post_init_2_9_0(struct qcom_pcie *pcie)
 	return 0;
 }
 
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+/* Only RC0 can hand clocks to LPASS. Children resume even on PM errors. */
+static struct dw_pcie *vermeer_blocked_rc;
+
+bool vermeer_pcie_rc0_blocked(void)
+{
+	return smp_load_acquire(&vermeer_blocked_rc) != NULL;
+}
+EXPORT_SYMBOL_GPL(vermeer_pcie_rc0_blocked);
+#endif
+
 static bool qcom_pcie_link_up(struct dw_pcie *pci)
 {
-	u16 offset = dw_pcie_find_capability(pci, PCI_CAP_ID_EXP);
-	u16 val = readw(pci->dbi_base + offset + PCI_EXP_LNKSTA);
+	u16 offset, val;
+
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+	if (smp_load_acquire(&vermeer_blocked_rc) == pci)
+		return false;
+#endif
+	offset = dw_pcie_find_capability(pci, PCI_CAP_ID_EXP);
+	val = readw(pci->dbi_base + offset + PCI_EXP_LNKSTA);
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+	if (val == U16_MAX && of_machine_is_compatible("xiaomi,vermeer") &&
+	    of_get_pci_domain_nr(pci->dev->of_node) == 0)
+		return false;
+#endif
 
 	return val & PCI_EXP_LNKSTA_DLLLA;
 }
@@ -2055,13 +2084,519 @@ err_pm_runtime_put:
 }
 
 #ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+static bool qcom_pcie_vermeer_rc0(struct device *dev)
+{
+	return of_device_is_compatible(dev->of_node, "qcom,pcie-sm8550") &&
+	       of_get_pci_domain_nr(dev->of_node) == 0 &&
+	       of_machine_is_compatible("xiaomi,vermeer");
+}
+
 static bool qcom_pcie_vermeer_m3(struct device *dev)
 {
 	return pm_suspend_target_state == PM_SUSPEND_TO_IDLE &&
-	       vermeer_mc_in_m3() && of_machine_is_compatible("xiaomi,vermeer") &&
-	       of_device_is_compatible(dev->of_node, "qcom,pcie-sm8550") &&
-	       of_get_pci_domain_nr(dev->of_node) == 0;
+	       vermeer_mc_in_m3() && qcom_pcie_vermeer_rc0(dev);
 }
+
+/* RC0 only. Never wait for MHI (which needs IRQs) from host noirq.
+ * Successful host suspend owns the exclusion until resume completes.
+ */
+enum vermeer_rc0_owner {
+	RC0_IDLE,
+	RC0_HOST_PM,
+	RC0_MHI_WAKE,
+};
+
+static atomic_t vermeer_rc0_owner = ATOMIC_INIT(RC0_IDLE);
+
+static bool vermeer_rc0_claim(enum vermeer_rc0_owner owner)
+{
+	return atomic_cmpxchg_acquire(&vermeer_rc0_owner, RC0_IDLE, owner) == RC0_IDLE;
+}
+
+static void vermeer_rc0_release(enum vermeer_rc0_owner owner)
+{
+	atomic_cmpxchg_release(&vermeer_rc0_owner, owner, RC0_IDLE);
+}
+
+/* SM8550 exposes the training state in PARF_LTSSM[5:0]. The generic
+ * DesignWare DEBUG0 register is not the Qualcomm driver's status source.
+ * L0s is outside L1 and is a valid idle state on this controller.
+ */
+static bool vermeer_rc0_active(u32 raw)
+{
+	u32 state = raw & GENMASK(5, 0);
+
+	return raw != U32_MAX && (raw & LTSSM_EN) &&
+	       (state == DW_PCIE_LTSSM_L0 || state == DW_PCIE_LTSSM_L0S);
+}
+
+static int vermeer_rc0_wait_active(struct qcom_pcie *pcie)
+{
+	u32 raw;
+	int ret;
+
+	ret = readl_poll_timeout(pcie->parf + PARF_LTSSM, raw,
+				 raw == U32_MAX || vermeer_rc0_active(raw),
+				 10, 20000);
+	if (raw == U32_MAX)
+		ret = -EIO;
+	if (ret)
+		dev_err_ratelimited(pcie->pci->dev,
+				    "RC0 MHI wake: PARF_LTSSM=%#x err=%d\n", raw, ret);
+	return ret;
+}
+
+/* Serialized by vermeer_rc0_owner. Only undo a request made by us.
+ * A failed readback must not turn our request into a permanent external
+ * vote on the next wake. Never write back an invalid register image.
+ */
+static int vermeer_rc0_restore_l1(struct qcom_pcie *pcie)
+{
+	void __iomem *ctrl = pcie->parf + PARF_PM_CTRL;
+	u32 val;
+	int i;
+
+	if (!pcie->vermeer_l1_restore_pending)
+		return 0;
+	if (pcie->suspended || pcie->vermeer_resume_incomplete ||
+	    vermeer_pcie_rc0_blocked() ||
+	    !vermeer_pcie_clocks_restored())
+		return -ENOLINK;
+
+	for (i = 0; i < 3; i++) {
+		val = readl(ctrl);
+		if (val == U32_MAX)
+			break;
+		if (val & REQ_NOT_ENTR_L1) {
+			writel(val & ~REQ_NOT_ENTR_L1, ctrl);
+			val = readl(ctrl);
+			if (val == U32_MAX)
+				break;
+		}
+		if (!(val & REQ_NOT_ENTR_L1)) {
+			pcie->vermeer_l1_restore_pending = false;
+			return 0;
+		}
+	}
+	dev_err_ratelimited(pcie->pci->dev,
+			    "RC0 L1 restore pending: PARF_PM_CTRL=%#x\n", val);
+	return -EIO;
+}
+
+void vermeer_pcie_mhi_end(struct vermeer_pcie_wake *wake)
+{
+	struct qcom_pcie *pcie = wake->pcie;
+
+	if (!pcie)
+		return;
+	wake->pcie = NULL;
+	/* MHI may already be in M0. Keep cleanup failure separate from its
+	 * result and retry before the next RC0 PM transition.
+	 */
+	vermeer_rc0_restore_l1(pcie);
+	vermeer_rc0_release(RC0_MHI_WAKE);
+}
+EXPORT_SYMBOL_GPL(vermeer_pcie_mhi_end);
+
+/* Called in sleepable CNSS bus resume. Check the local state before
+ * touching endpoint config space and again before opening the BAR gate.
+ */
+int vermeer_pcie_mhi_begin(struct pci_dev *ep, struct vermeer_pcie_wake *wake)
+{
+	struct pci_host_bridge *bridge = pci_find_host_bridge(ep->bus);
+	struct device *dev = bridge->dev.parent;
+	struct qcom_pcie *pcie;
+	void __iomem *ctrl;
+	int ret = -ENOLINK;
+	u32 val;
+
+	wake->pcie = NULL;
+	if (!dev || !qcom_pcie_vermeer_rc0(dev) ||
+	    ep->vendor != PCI_VENDOR_ID_QCOM || ep->device != 0x1107)
+		return -ENODEV;
+	if (!vermeer_rc0_claim(RC0_MHI_WAKE))
+		return -EBUSY;
+
+	pcie = dev_get_drvdata(dev);
+	if (!pcie || pcie->pci->pp.bridge != bridge || pcie->suspended ||
+	    pcie->vermeer_resume_incomplete || vermeer_pcie_rc0_blocked() ||
+	    !vermeer_pcie_clocks_restored() ||
+	    ep->current_state != PCI_D0 || pci_dev_is_disconnected(ep)) {
+		vermeer_rc0_release(RC0_MHI_WAKE);
+		return -ENOLINK;
+	}
+
+	wake->pcie = pcie;
+	ctrl = pcie->parf + PARF_PM_CTRL;
+	val = readl(ctrl);
+	if (val == U32_MAX)
+		goto fail;
+	if (!(val & REQ_NOT_ENTR_L1)) {
+		pcie->vermeer_l1_restore_pending = true;
+		writel(val | REQ_NOT_ENTR_L1, ctrl);
+		val = readl(ctrl);
+		if (val == U32_MAX || !(val & REQ_NOT_ENTR_L1))
+			goto fail;
+	}
+
+	ret = vermeer_rc0_wait_active(pcie);
+	if (ret)
+		goto fail;
+	if (!pci_device_is_present(ep)) {
+		ret = -ENOLINK;
+		goto fail;
+	}
+	/* A config completion alone cannot guarantee L1 is still inhibited.
+	 * Leave LNKCTL and the saved ASPM policy to the PCI core.
+	 */
+	val = readl(ctrl);
+	if (val == U32_MAX || !(val & REQ_NOT_ENTR_L1)) {
+		ret = -EIO;
+		goto fail;
+	}
+	ret = vermeer_rc0_wait_active(pcie);
+	if (!ret)
+		return 0;
+fail:
+	vermeer_pcie_mhi_end(wake);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(vermeer_pcie_mhi_begin);
+
+/* Only for an already quarantined Kiwi. The caller holds the PCI device
+ * and config locks. Never reset a link in L1, training or live traffic.
+ */
+int vermeer_pcie_recover_link(struct pci_dev *ep, struct pci_saved_state *state)
+{
+	struct pci_host_bridge *bridge = pci_find_host_bridge(ep->bus);
+	struct device *dev = bridge ? bridge->dev.parent : NULL;
+	struct qcom_pcie_port *port;
+	struct qcom_pcie *pcie;
+	void __iomem *status;
+	u16 cap, val;
+	u32 raw, bar;
+	int ret = -ENOLINK;
+
+	if (!dev || !state || !qcom_pcie_vermeer_rc0(dev) ||
+	    ep->vendor != PCI_VENDOR_ID_QCOM || ep->device != 0x1107 ||
+	    ep->current_state != PCI_D0 || pci_channel_offline(ep))
+		return -ENODEV;
+	if (!vermeer_rc0_claim(RC0_MHI_WAKE))
+		return -EBUSY;
+	pcie = dev_get_drvdata(dev);
+	if (!pcie || pcie->pci->pp.bridge != bridge || pcie->suspended ||
+	    pcie->vermeer_resume_incomplete || !vermeer_pcie_clocks_restored() ||
+	    !list_is_singular(&pcie->ports))
+		goto out;
+	port = list_first_entry(&pcie->ports, struct qcom_pcie_port, list);
+	if (!port->reset)
+		goto out;
+	cap = dw_pcie_find_capability(pcie->pci, PCI_CAP_ID_EXP);
+	if (!cap)
+		goto out;
+	status = pcie->pci->dbi_base + cap + PCI_EXP_LNKSTA;
+	/* A failed retrain can leave LTSSM polling while PERST is held.
+	 * Resume only a verified hold from this controller, never a cached
+	 * GPIO value alone. No endpoint access until training completes.
+	 */
+	if (pcie->vermeer_perst_held) {
+		val = readw(status);
+		raw = readl(pcie->parf + PARF_LTSSM);
+		if (smp_load_acquire(&vermeer_blocked_rc) == pcie->pci &&
+		    gpiod_get_value_cansleep(port->reset) == 1 &&
+		    val != U16_MAX && !(val & PCI_EXP_LNKSTA_DLLLA) &&
+		    raw != U32_MAX) {
+			/* Only re-enable training behind our verified reset.
+			 * Do not toggle a live or already enabled LTSSM.
+			 */
+			if (!(raw & LTSSM_EN)) {
+				if (val & PCI_EXP_LNKSTA_LT)
+					goto out;
+				writel(raw | LTSSM_EN, pcie->parf + PARF_LTSSM);
+				raw = readl(pcie->parf + PARF_LTSSM);
+				if (raw == U32_MAX || !(raw & LTSSM_EN))
+					goto out;
+			}
+			dev_info(dev, "RC0 retrying Kiwi training from held PERST\n");
+			goto held;
+		}
+		if (gpiod_get_value_cansleep(port->reset) != 0)
+			goto out;
+		pcie->vermeer_perst_held = false;
+	}
+	/* Require continuous loss, using root-local reads only. */
+	for (int i = 0; i < 5; i++) {
+		val = readw(status);
+		if (val == U16_MAX || (val & (PCI_EXP_LNKSTA_DLLLA | PCI_EXP_LNKSTA_LT)))
+			goto out;
+		raw = readl(pcie->parf + PARF_LTSSM);
+		if (raw == U32_MAX || !(raw & LTSSM_EN))
+			goto out;
+		switch (raw & GENMASK(5, 0)) {
+		case DW_PCIE_LTSSM_DETECT_QUIET:
+		case DW_PCIE_LTSSM_DETECT_ACT:
+		case DW_PCIE_LTSSM_DETECT_WAIT:
+			break;
+		default:
+			goto out;
+		}
+		if (i < 4)
+			msleep(20);
+	}
+
+	smp_store_release(&vermeer_blocked_rc, pcie->pci);
+	dev_warn_ratelimited(dev, "RC0 persistent link loss, asserting Kiwi PERST\n");
+	ret = gpiod_set_value_cansleep(port->reset, 1);
+	if (ret)
+		goto isolate;
+held:
+	msleep(PCIE_T_PVPERL_MS);
+	ret = -EIO;
+	if (gpiod_get_value_cansleep(port->reset) != 1)
+		goto isolate;
+	pcie->vermeer_perst_held = false;
+	if (gpiod_set_value_cansleep(port->reset, 0) ||
+	    gpiod_get_value_cansleep(port->reset) != 0)
+		goto isolate;
+	ret = readw_poll_timeout(status, val, val == U16_MAX ||
+				 (val & (PCI_EXP_LNKSTA_DLLLA | PCI_EXP_LNKSTA_LT)) ==
+				 PCI_EXP_LNKSTA_DLLLA, 1000, 1000000);
+	if (ret || val == U16_MAX)
+		goto isolate;
+	/* Conventional reset configuration recovery time after link up. */
+	msleep(100);
+	val = readw(status);
+	if (val == U16_MAX || (val & (PCI_EXP_LNKSTA_DLLLA | PCI_EXP_LNKSTA_LT)) !=
+	    PCI_EXP_LNKSTA_DLLLA || pci_channel_offline(ep))
+		goto isolate;
+
+	/* A failed noirq link check may have blocked DWC config access. */
+	smp_store_release(&vermeer_blocked_rc, NULL);
+	if (!pci_device_is_present(ep) || pci_load_saved_state(ep, state))
+		goto isolate;
+	if (ep->saved_config_space[PCI_COMMAND / 4] & PCI_COMMAND_MASTER) {
+		ep->state_saved = false;
+		goto isolate;
+	}
+	pci_restore_state(ep);
+	if (pci_read_config_word(ep, PCI_COMMAND, &val) ||
+	    (val & (PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER)) != PCI_COMMAND_MEMORY)
+		goto isolate;
+	if (pci_read_config_dword(ep, PCI_BASE_ADDRESS_0, &bar) ||
+	    (bar & PCI_BASE_ADDRESS_MEM_MASK) != lower_32_bits(pci_bus_address(ep, 0)))
+		goto isolate;
+	if ((bar & PCI_BASE_ADDRESS_MEM_TYPE_MASK) == PCI_BASE_ADDRESS_MEM_TYPE_64 &&
+	    (pci_read_config_dword(ep, PCI_BASE_ADDRESS_1, &bar) ||
+	     bar != upper_32_bits(pci_bus_address(ep, 0))))
+		goto isolate;
+	dev_info(dev, "RC0 Kiwi link restored with bus mastering disabled\n");
+	ret = 0;
+	goto out;
+isolate:
+	dev_err_ratelimited(dev, "RC0 Kiwi PERST recovery failed (%d)\n", ret ?: -EIO);
+	smp_store_release(&vermeer_blocked_rc, pcie->pci);
+	pcie->vermeer_perst_held = !gpiod_set_value_cansleep(port->reset, 1) &&
+				   gpiod_get_value_cansleep(port->reset) == 1;
+	if (!pcie->vermeer_perst_held)
+		dev_err(dev, "RC0 failed to hold PERST after recovery failure\n");
+	ret = ret ?: -EIO;
+out:
+	vermeer_rc0_release(RC0_MHI_WAKE);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(vermeer_pcie_recover_link);
+
+/* Fundamental reset for Kiwi recovery once RDDM data is collected and MHI is
+ * torn down. RDDM ignores MHI RESET and mhi_async_power_up() rejects the RDDM
+ * exec env; a hardware reset returns the chip to PBL so firmware can boot.
+ */
+int vermeer_pcie_rc0_reset_kiwi(struct pci_dev *ep)
+{
+	struct pci_host_bridge *bridge = pci_find_host_bridge(ep->bus);
+	struct device *dev = bridge->dev.parent;
+	struct qcom_pcie *pcie;
+	struct qcom_pcie_port *port;
+	void __iomem *status;
+	int ret = -ENODEV;
+	u16 cap, val, cmd;
+	u32 bar, raw;
+
+	if (!ep || !dev || !qcom_pcie_vermeer_rc0(dev) ||
+	    ep->vendor != PCI_VENDOR_ID_QCOM || ep->device != 0x1107 ||
+	    ep->current_state != PCI_D0 || pci_channel_offline(ep))
+		return -ENODEV;
+	if (!vermeer_rc0_claim(RC0_MHI_WAKE))
+		return -EBUSY;
+	pcie = dev_get_drvdata(dev);
+	if (!pcie || pcie->pci->pp.bridge != bridge || pcie->suspended ||
+	    pcie->vermeer_resume_incomplete || !vermeer_pcie_clocks_restored() ||
+	    !list_is_singular(&pcie->ports))
+		goto out;
+	port = list_first_entry(&pcie->ports, struct qcom_pcie_port, list);
+	if (!port->reset)
+		goto out;
+	cap = dw_pcie_find_capability(pcie->pci, PCI_CAP_ID_EXP);
+	if (!cap)
+		goto out;
+	status = pcie->pci->dbi_base + cap + PCI_EXP_LNKSTA;
+
+	ret = pci_save_state(ep);
+	if (ret)
+		goto out;
+
+	smp_store_release(&vermeer_blocked_rc, pcie->pci);
+	dev_info(dev, "RC0 Kiwi recovery asserting PERST to exit RDDM\n");
+	/* Stop LTSSM cleanly before fundamental reset and keep it stopped
+	 * during the reset hold so it restarts from DETECT_QUIET via a 0->1
+	 * enable transition instead of getting stuck in PRE_DETECT_QUIET.
+	 */
+	raw = readl(pcie->parf + PARF_LTSSM);
+	if (raw == U32_MAX) {
+		ret = -EIO;
+		goto fail;
+	}
+	writel(raw & ~LTSSM_EN, pcie->parf + PARF_LTSSM);
+	raw = readl(pcie->parf + PARF_LTSSM);
+	if (raw == U32_MAX || (raw & LTSSM_EN)) {
+		ret = -EIO;
+		goto fail;
+	}
+	ret = gpiod_set_value_cansleep(port->reset, 1);
+	if (ret)
+		goto fail;
+	msleep(PCIE_T_PVPERL_MS);
+	if (gpiod_get_value_cansleep(port->reset) != 1) {
+		ret = -EIO;
+		goto fail;
+	}
+	if (gpiod_set_value_cansleep(port->reset, 0) ||
+	    gpiod_get_value_cansleep(port->reset) != 0) {
+		ret = -EIO;
+		goto fail;
+	}
+	msleep(20);
+	ret = dw_pcie_start_link(pcie->pci);
+	if (ret) {
+		dev_err(dev, "RC0 Kiwi start_link failed after PERST, err=%d\n", ret);
+		goto fail;
+	}
+	ret = readw_poll_timeout(status, val, val == U16_MAX ||
+				 (val & (PCI_EXP_LNKSTA_DLLLA | PCI_EXP_LNKSTA_LT)) ==
+				 PCI_EXP_LNKSTA_DLLLA, 1000, 2000000);
+	if (ret || val == U16_MAX) {
+		dev_err(dev, "RC0 Kiwi reset link timeout: LNKSTA=%#x PARF_LTSSM=%#x\n",
+			val, readl(pcie->parf + PARF_LTSSM));
+		ret = ret ?: -EIO;
+		goto fail;
+	}
+	/* Conventional reset configuration recovery time after link up. */
+	msleep(100);
+	val = readw(status);
+	if (val == U16_MAX || (val & PCI_EXP_LNKSTA_DLLLA) != PCI_EXP_LNKSTA_DLLLA) {
+		ret = -EIO;
+		goto fail;
+	}
+	ret = vermeer_rc0_wait_active(pcie);
+	if (ret)
+		goto fail;
+
+	pcie->vermeer_perst_held = false;
+	smp_store_release(&vermeer_blocked_rc, NULL);
+	pci_restore_state(ep);
+	if (pci_set_power_state(ep, PCI_D0) ||
+	    pci_read_config_word(ep, PCI_COMMAND, &cmd) ||
+	    (cmd & PCI_COMMAND_MEMORY) != PCI_COMMAND_MEMORY ||
+	    pci_read_config_dword(ep, PCI_BASE_ADDRESS_0, &bar) ||
+	    (bar & PCI_BASE_ADDRESS_MEM_MASK) != lower_32_bits(pci_bus_address(ep, 0))) {
+		ret = -EIO;
+		goto fail_hold;
+	}
+	pci_set_master(ep);
+	dev_info(dev, "RC0 Kiwi fundamental reset complete, link D0 ready\n");
+	ret = 0;
+	goto out;
+
+fail:
+	pcie->vermeer_perst_held = !gpiod_set_value_cansleep(port->reset, 1) &&
+				   gpiod_get_value_cansleep(port->reset) == 1;
+fail_hold:
+	smp_store_release(&vermeer_blocked_rc, pcie->pci);
+	if (!pcie->vermeer_perst_held)
+		dev_err(dev, "RC0 failed to hold PERST after Kiwi reset failure\n");
+	ret = ret ?: -EIO;
+out:
+	vermeer_rc0_release(RC0_MHI_WAKE);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(vermeer_pcie_rc0_reset_kiwi);
+
+/* Only the iATU child mapper checks qcom_pcie_link_up() before every
+ * config access. ECAM, unlike this board's 1 MiB window, cannot rely on
+ * vermeer_blocked_rc. In noirq only the local TLMM GPIO may be sampled.
+ */
+static bool vermeer_rc0_reset_held(struct qcom_pcie *pcie)
+{
+	struct qcom_pcie_port *port;
+
+	if (!pcie || pcie->suspended || pcie->vermeer_resume_incomplete ||
+	    pcie->pci->pp.ecam_enabled || !vermeer_pcie_clocks_restored() ||
+	    smp_load_acquire(&vermeer_blocked_rc) != pcie->pci ||
+	    !READ_ONCE(pcie->vermeer_perst_held) || !list_is_singular(&pcie->ports))
+		return false;
+	port = list_first_entry(&pcie->ports, struct qcom_pcie_port, list);
+	return port->reset && !gpiod_cansleep(port->reset) &&
+	       gpiod_get_value(port->reset) == 1;
+}
+
+bool vermeer_pcie_reset_isolated(struct pci_dev *ep)
+{
+	struct pci_host_bridge *bridge = pci_find_host_bridge(ep->bus);
+	struct device *dev = bridge ? bridge->dev.parent : NULL;
+	struct qcom_pcie *pcie;
+
+	if (!dev || !qcom_pcie_vermeer_rc0(dev) ||
+	    ep->vendor != PCI_VENDOR_ID_QCOM || ep->device != 0x1107)
+		return false;
+	pcie = dev_get_drvdata(dev);
+	return pcie && pcie->pci->pp.bridge == bridge && vermeer_rc0_reset_held(pcie);
+}
+EXPORT_SYMBOL_GPL(vermeer_pcie_reset_isolated);
+
+/* Last resort on driver removal only. The endpoint can no longer be
+ * trusted to obey PCI_COMMAND. Leave PERST# asserted until host re-init.
+ * Do not probe endpoint config or BARs to validate a broken link.
+ */
+int vermeer_pcie_hold_reset_on_remove(struct pci_dev *ep)
+{
+	struct pci_host_bridge *bridge = pci_find_host_bridge(ep->bus);
+	struct device *dev = bridge ? bridge->dev.parent : NULL;
+	struct qcom_pcie_port *port;
+	struct qcom_pcie *pcie;
+	int ret = -ENODEV;
+
+	if (!dev || !qcom_pcie_vermeer_rc0(dev) ||
+	    ep->vendor != PCI_VENDOR_ID_QCOM || ep->device != 0x1107)
+		return -ENODEV;
+	if (!vermeer_rc0_claim(RC0_MHI_WAKE))
+		return -EBUSY;
+	pcie = dev_get_drvdata(dev);
+	if (!pcie || pcie->pci->pp.bridge != bridge || pcie->suspended ||
+	    !list_is_singular(&pcie->ports))
+		goto out;
+	port = list_first_entry(&pcie->ports, struct qcom_pcie_port, list);
+	if (!port->reset)
+		goto out;
+	ret = gpiod_set_value_cansleep(port->reset, 1);
+	if (ret)
+		goto out;
+	msleep(PCIE_T_PVPERL_MS);
+	if (gpiod_get_value_cansleep(port->reset) != 1)
+		ret = -EIO;
+out:
+	vermeer_rc0_release(RC0_MHI_WAKE);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(vermeer_pcie_hold_reset_on_remove);
 
 static int qcom_pcie_vermeer_check_link(struct qcom_pcie *pcie)
 {
@@ -2097,7 +2632,7 @@ static int qcom_pcie_vermeer_suspend(struct qcom_pcie *pcie)
 }
 #endif
 
-static int qcom_pcie_suspend_noirq(struct device *dev)
+static int qcom_pcie_host_suspend_noirq(struct device *dev)
 {
 	struct qcom_pcie *pcie;
 	int ret = 0;
@@ -2105,6 +2640,25 @@ static int qcom_pcie_suspend_noirq(struct device *dev)
 	pcie = dev_get_drvdata(dev);
 	if (!pcie)
 		return 0;
+
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+	/* No M3 handoff or host deinit for a quarantined endpoint. Leave
+	 * the AP votes and config gate unchanged across suspend-to-idle.
+	 */
+	if (pm_suspend_target_state == PM_SUSPEND_TO_IDLE &&
+	    qcom_pcie_vermeer_rc0(dev) && vermeer_rc0_reset_held(pcie)) {
+		pcie->vermeer_isolated_sleep = true;
+		return 0;
+	}
+	if (pcie->vermeer_resume_incomplete ||
+	    smp_load_acquire(&vermeer_blocked_rc) == pcie->pci)
+		return -ENOLINK;
+	if (pcie->vermeer_l1_restore_pending) {
+		ret = vermeer_rc0_restore_l1(pcie);
+		if (ret)
+			return ret;
+	}
+#endif
 
 	/*
 	 * Set minimum bandwidth required to keep data path functional during
@@ -2142,6 +2696,8 @@ static int qcom_pcie_suspend_noirq(struct device *dev)
 			ret = qcom_pcie_vermeer_check_link(pcie);
 			if (!ret)
 				qcom_pcie_icc_opp_update(pcie);
+			else
+				smp_store_release(&vermeer_blocked_rc, pcie->pci);
 			return ret ?: -EBUSY;
 		}
 #endif
@@ -2171,13 +2727,23 @@ static int qcom_pcie_suspend_noirq(struct device *dev)
 			dev_pm_opp_set_opp(pcie->pci->dev, NULL);
 	}
 #ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
-	if (!ret && pm_suspend_target_state == PM_SUSPEND_TO_IDLE)
-		return qcom_pcie_vermeer_suspend(pcie);
+	if (!ret && qcom_pcie_vermeer_m3(dev)) {
+		/* Child noirq is complete. A failed suspend gets no resume. */
+		smp_store_release(&vermeer_blocked_rc, pcie->pci);
+		ret = qcom_pcie_vermeer_suspend(pcie);
+		/* On abort the core resumes children without resuming this
+		 * host. Clock votes alone do not establish link readiness.
+		 * The handoff helper has dropped drv_lock before this check.
+		 */
+		if (ret && vermeer_pcie_clocks_restored() &&
+		    !qcom_pcie_vermeer_check_link(pcie))
+			smp_store_release(&vermeer_blocked_rc, NULL);
+	}
 #endif
 	return ret;
 }
 
-static int qcom_pcie_resume_noirq(struct device *dev)
+static int qcom_pcie_host_resume_noirq(struct device *dev)
 {
 	struct qcom_pcie *pcie;
 	int ret;
@@ -2186,6 +2752,15 @@ static int qcom_pcie_resume_noirq(struct device *dev)
 	if (!pcie)
 		return 0;
 
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+	if (pcie->vermeer_isolated_sleep) {
+		pcie->vermeer_isolated_sleep = false;
+		return vermeer_rc0_reset_held(pcie) ? 0 : -ENOLINK;
+	}
+	/* A failed ICC or clock resume must not lead to local DBI probing. */
+	if (qcom_pcie_vermeer_rc0(dev))
+		pcie->vermeer_resume_incomplete = true;
+#endif
 	if (pm_suspend_target_state != PM_SUSPEND_MEM) {
 		ret = icc_enable(pcie->icc_cpu);
 		if (ret) {
@@ -2207,15 +2782,46 @@ static int qcom_pcie_resume_noirq(struct device *dev)
 	ret = vermeer_pcie_resume(dev, pcie->parf);
 	if (ret)
 		return ret;
-	if (qcom_pcie_vermeer_m3(dev)) {
+	pcie->vermeer_resume_incomplete = false;
+	if (smp_load_acquire(&vermeer_blocked_rc) == pcie->pci) {
 		ret = qcom_pcie_vermeer_check_link(pcie);
 		if (ret)
 			return ret;
+		smp_store_release(&vermeer_blocked_rc, NULL);
+		vermeer_pm_mark(VERMEER_PM_RC_LINK);
 	}
 #endif
 	qcom_pcie_icc_opp_update(pcie);
 
 	return 0;
+}
+
+static int qcom_pcie_suspend_noirq(struct device *dev)
+{
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+	if (qcom_pcie_vermeer_rc0(dev)) {
+		int ret;
+
+		if (!vermeer_rc0_claim(RC0_HOST_PM))
+			return -EBUSY;
+		ret = qcom_pcie_host_suspend_noirq(dev);
+		if (ret)
+			vermeer_rc0_release(RC0_HOST_PM);
+		return ret;
+	}
+#endif
+	return qcom_pcie_host_suspend_noirq(dev);
+}
+
+static int qcom_pcie_resume_noirq(struct device *dev)
+{
+	int ret = qcom_pcie_host_resume_noirq(dev);
+
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+	if (qcom_pcie_vermeer_rc0(dev))
+		vermeer_rc0_release(RC0_HOST_PM);
+#endif
+	return ret;
 }
 
 static const struct of_device_id qcom_pcie_match[] = {
