@@ -116,6 +116,8 @@ static DEFINE_XARRAY_ALLOC(qrtr_ports);
  * struct qrtr_node - endpoint node
  * @ep_lock: lock for endpoint management and callbacks
  * @ep: endpoint
+ * @bounded_tx: transport requires bounded flow control waits
+ * @tx_epoch: odd while the transport has no usable channels
  * @ref: reference count for node
  * @nid: node id
  * @qrtr_tx_flow: xarray of qrtr_tx_flow, keyed by node << 32 | port
@@ -126,6 +128,10 @@ static DEFINE_XARRAY_ALLOC(qrtr_ports);
 struct qrtr_node {
 	struct mutex ep_lock;
 	struct qrtr_endpoint *ep;
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+	unsigned int tx_epoch;
+	bool bounded_tx;
+#endif
 	struct kref ref;
 	unsigned int nid;
 
@@ -238,12 +244,91 @@ static void qrtr_tx_resume(struct qrtr_node *node, struct sk_buff *skb)
 	consume_skb(skb);
 }
 
+static inline unsigned int qrtr_tx_epoch(struct qrtr_node *node)
+{
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+	return READ_ONCE(node->tx_epoch);
+#else
+	return 0;
+#endif
+}
+
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+/* The transport serializes this with unregister. Drain xmit before
+ * tearing down the rings. A lost RESUME_TX must not strand a sender
+ * holding the QMI socket mutex across a channel reset.
+ */
+void qrtr_endpoint_set_offline(struct qrtr_endpoint *ep, bool offline)
+{
+	struct qrtr_node *node = ep->node;
+	struct qrtr_tx_flow *flow;
+	unsigned long index;
+	unsigned int pending = 0, stalled = 0;
+
+	mutex_lock(&node->ep_lock);
+	if ((node->tx_epoch & 1) == offline)
+		goto out;
+	WRITE_ONCE(node->tx_epoch, node->tx_epoch + 1);
+	if (!offline)
+		goto out;
+
+	mutex_lock(&node->qrtr_tx_lock);
+	xa_for_each(&node->qrtr_tx_flow, index, flow) {
+		spin_lock_irq(&flow->resume_tx.lock);
+		pending += flow->pending;
+		if (flow->pending >= QRTR_TX_FLOW_HIGH)
+			stalled++;
+		flow->pending = 0;
+		flow->tx_failed = 0;
+		spin_unlock_irq(&flow->resume_tx.lock);
+		wake_up_interruptible_all(&flow->resume_tx);
+	}
+	mutex_unlock(&node->qrtr_tx_lock);
+out:
+	mutex_unlock(&node->ep_lock);
+	if (pending)
+		pr_info_ratelimited("QRTR IPCR reset: flow pending=%u high_water_flows=%u\n",
+				    pending, stalled);
+}
+EXPORT_SYMBOL_GPL(qrtr_endpoint_set_offline);
+#endif
+
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+/* QMI holds sock_lock across sendmsg, before the reply timeout starts.
+ * Allow transient backpressure but never strand RX or handle release.
+ * The waitqueue lock also protects pending. Drop it before preparing a
+ * timed waiter and recheck credit under the lock before consuming it.
+ */
+static int qrtr_ipcr_wait_locked(struct qrtr_node *node, struct qrtr_tx_flow *flow,
+				  unsigned int epoch)
+{
+	long left = msecs_to_jiffies(1000);
+
+	while (flow->pending >= QRTR_TX_FLOW_HIGH && !flow->tx_failed &&
+	       node->ep && qrtr_tx_epoch(node) == epoch) {
+		if (!left)
+			return -ETIMEDOUT;
+
+		spin_unlock_irq(&flow->resume_tx.lock);
+		left = wait_event_interruptible_timeout(flow->resume_tx,
+				READ_ONCE(flow->pending) < QRTR_TX_FLOW_HIGH ||
+				READ_ONCE(flow->tx_failed) || !READ_ONCE(node->ep) ||
+				qrtr_tx_epoch(node) != epoch, left);
+		spin_lock_irq(&flow->resume_tx.lock);
+		if (left < 0)
+			return left;
+	}
+	return 0;
+}
+#endif
+
 /**
  * qrtr_tx_wait() - flow control for outgoing packets
  * @node:	qrtr_node that the packet is to be send to
  * @dest_node:	node id of the destination
  * @dest_port:	port number of the destination
  * @type:	type of message
+ * @epoch: channel generation observed by the sender
  *
  * The flow control scheme is based around the low and high "watermarks". When
  * the low watermark is passed the confirm_rx flag is set on the outgoing
@@ -254,7 +339,7 @@ static void qrtr_tx_resume(struct qrtr_node *node, struct sk_buff *skb)
  * Return: 1 if confirm_rx should be set, 0 otherwise or errno failure
  */
 static int qrtr_tx_wait(struct qrtr_node *node, int dest_node, int dest_port,
-			int type)
+			int type, unsigned int epoch)
 {
 	unsigned long key = (u64)dest_node << 32 | dest_port;
 	struct qrtr_tx_flow *flow;
@@ -285,12 +370,20 @@ static int qrtr_tx_wait(struct qrtr_node *node, int dest_node, int dest_port,
 		return 1;
 
 	spin_lock_irq(&flow->resume_tx.lock);
-	ret = wait_event_interruptible_locked_irq(flow->resume_tx,
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+	if (node->bounded_tx)
+		ret = qrtr_ipcr_wait_locked(node, flow, epoch);
+	else
+#endif
+		ret = wait_event_interruptible_locked_irq(flow->resume_tx,
+						  qrtr_tx_epoch(node) != epoch ||
 						  flow->pending < QRTR_TX_FLOW_HIGH ||
 						  flow->tx_failed ||
 						  !node->ep);
 	if (ret < 0) {
 		confirm_rx = ret;
+	} else if (qrtr_tx_epoch(node) != epoch) {
+		confirm_rx = -ENETDOWN;
 	} else if (!node->ep) {
 		confirm_rx = -EPIPE;
 	} else if (flow->tx_failed) {
@@ -301,6 +394,8 @@ static int qrtr_tx_wait(struct qrtr_node *node, int dest_node, int dest_port,
 		confirm_rx = flow->pending == QRTR_TX_FLOW_LOW;
 	}
 	spin_unlock_irq(&flow->resume_tx.lock);
+	if (confirm_rx == -ETIMEDOUT)
+		pr_warn_ratelimited("QRTR IPCR: timed out waiting for RESUME_TX\n");
 
 	return confirm_rx;
 }
@@ -310,6 +405,7 @@ static int qrtr_tx_wait(struct qrtr_node *node, int dest_node, int dest_port,
  * @node:	qrtr_node that the packet is to be send to
  * @dest_node:	node id of the destination
  * @dest_port:	port number of the destination
+ * @epoch: channel generation at submission
  *
  * Signal that the transmission of a message with confirm_rx flag failed. The
  * flow's "pending" counter will keep incrementing towards QRTR_TX_FLOW_HIGH,
@@ -319,7 +415,7 @@ static int qrtr_tx_wait(struct qrtr_node *node, int dest_node, int dest_port,
  * cause the next transmission attempt to be sent with the confirm_rx.
  */
 static void qrtr_tx_flow_failed(struct qrtr_node *node, int dest_node,
-				int dest_port)
+				int dest_port, unsigned int epoch)
 {
 	unsigned long key = (u64)dest_node << 32 | dest_port;
 	struct qrtr_tx_flow *flow;
@@ -327,8 +423,13 @@ static void qrtr_tx_flow_failed(struct qrtr_node *node, int dest_node,
 	flow = xa_load(&node->qrtr_tx_flow, key);
 	if (flow) {
 		spin_lock_irq(&flow->resume_tx.lock);
-		flow->tx_failed = 1;
+		if (qrtr_tx_epoch(node) == epoch)
+			flow->tx_failed = 1;
 		spin_unlock_irq(&flow->resume_tx.lock);
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+		if (node->bounded_tx)
+			wake_up_interruptible_all(&flow->resume_tx);
+#endif
 	}
 }
 
@@ -339,9 +440,14 @@ static int qrtr_node_enqueue(struct qrtr_node *node, struct sk_buff *skb,
 {
 	struct qrtr_hdr_v1 *hdr;
 	size_t len = skb->len;
+	unsigned int epoch = qrtr_tx_epoch(node);
 	int rc, confirm_rx;
 
-	confirm_rx = qrtr_tx_wait(node, to->sq_node, to->sq_port, type);
+	if (epoch & 1) {
+		kfree_skb(skb);
+		return -ENETDOWN;
+	}
+	confirm_rx = qrtr_tx_wait(node, to->sq_node, to->sq_port, type, epoch);
 	if (confirm_rx < 0) {
 		kfree_skb(skb);
 		return confirm_rx;
@@ -368,6 +474,11 @@ static int qrtr_node_enqueue(struct qrtr_node *node, struct sk_buff *skb,
 	if (!rc) {
 		mutex_lock(&node->ep_lock);
 		rc = -ENODEV;
+		if (qrtr_tx_epoch(node) != epoch) {
+			mutex_unlock(&node->ep_lock);
+			kfree_skb(skb);
+			return -ENETDOWN;
+		}
 		if (node->ep)
 			rc = node->ep->xmit(node->ep, skb);
 		else
@@ -377,7 +488,7 @@ static int qrtr_node_enqueue(struct qrtr_node *node, struct sk_buff *skb,
 	/* Need to ensure that a subsequent message carries the otherwise lost
 	 * confirm_rx flag if we dropped this one */
 	if (rc && confirm_rx)
-		qrtr_tx_flow_failed(node, to->sq_node, to->sq_port);
+		qrtr_tx_flow_failed(node, to->sq_node, to->sq_port, epoch);
 
 	return rc;
 }
@@ -594,6 +705,9 @@ int qrtr_endpoint_register(struct qrtr_endpoint *ep, unsigned int nid)
 	skb_queue_head_init(&node->rx_queue);
 	node->nid = QRTR_EP_NID_AUTO;
 	node->ep = ep;
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+	node->bounded_tx = ep->bounded_tx;
+#endif
 
 	xa_init(&node->qrtr_tx_flow);
 	mutex_init(&node->qrtr_tx_lock);

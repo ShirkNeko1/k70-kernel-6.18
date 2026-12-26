@@ -12,6 +12,7 @@ struct sk_buff;
 /**
  * struct qrtr_endpoint - endpoint handle
  * @xmit: Callback for outgoing packets
+ * @bounded_tx: bound flow control waits on the Vermeer WLFW transport
  *
  * The socket buffer passed to the xmit function becomes owned by the endpoint
  * driver.  As such, when the driver is done with the buffer, it should
@@ -19,6 +20,9 @@ struct sk_buff;
  */
 struct qrtr_endpoint {
 	int (*xmit)(struct qrtr_endpoint *ep, struct sk_buff *skb);
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+	bool bounded_tx;
+#endif
 	/* private: not for endpoint use */
 	struct qrtr_node *node;
 };
@@ -26,6 +30,10 @@ struct qrtr_endpoint {
 int qrtr_endpoint_register(struct qrtr_endpoint *ep, unsigned int nid);
 
 void qrtr_endpoint_unregister(struct qrtr_endpoint *ep);
+
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+void qrtr_endpoint_set_offline(struct qrtr_endpoint *ep, bool offline);
+#endif
 
 int qrtr_endpoint_post(struct qrtr_endpoint *ep, const void *data, size_t len);
 

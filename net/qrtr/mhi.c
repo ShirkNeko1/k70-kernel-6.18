@@ -7,6 +7,9 @@
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/skbuff.h>
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+#include <linux/soc/qcom/vermeer_pcie.h>
+#endif
 #include <net/sock.h>
 
 #include "qrtr.h"
@@ -15,6 +18,11 @@ struct qrtr_mhi_dev {
 	struct qrtr_endpoint ep;
 	struct mhi_device *mhi_dev;
 	struct device *dev;
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+	bool cnss_rc0;
+	bool channels_retained;
+	bool channels_offline;
+#endif
 };
 
 /* From MHI to QRTR */
@@ -118,6 +126,10 @@ static int qcom_mhi_qrtr_probe(struct mhi_device *mhi_dev,
 		return -ENOMEM;
 
 	qdev->mhi_dev = mhi_dev;
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+	qdev->cnss_rc0 = vermeer_pcie_is_kiwi_cnss(mhi_dev->mhi_cntrl->cntrl_dev);
+	qdev->ep.bounded_tx = qdev->cnss_rc0;
+#endif
 	qdev->dev = &mhi_dev->dev;
 	qdev->ep.xmit = qcom_mhi_qrtr_send;
 
@@ -168,14 +180,47 @@ static int __maybe_unused qcom_mhi_qrtr_pm_suspend_late(struct device *dev)
 	struct mhi_device *mhi_dev = container_of(dev, struct mhi_device, dev);
 	enum mhi_state state;
 
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+	struct qrtr_mhi_dev *qdev = dev_get_drvdata(dev);
+
+	/* CNSS has already entered M3 and closed register access. A failed
+	 * MHISTATUS read returns MHI_STATE_MAX, which would reset both
+	 * channels and wait for M0 before the parent can resume.
+	 */
+	if (qdev && qdev->cnss_rc0) {
+		struct mhi_controller *ctrl = mhi_dev->mhi_cntrl;
+		unsigned long flags;
+
+		if (qdev->channels_offline)
+			return 0;
+
+		read_lock_irqsave(&ctrl->pm_lock, flags);
+		qdev->channels_retained = ctrl->dev_state == MHI_STATE_M3 ||
+					  vermeer_pcie_rc0_blocked();
+		read_unlock_irqrestore(&ctrl->pm_lock, flags);
+		if (qdev->channels_retained)
+			return 0;
+	}
+#endif
 	state = mhi_get_mhi_state(mhi_dev->mhi_cntrl);
 	/*
 	 * If the device is in suspend state, then no need for the
 	 * client driver to unprepare the channels.
 	 */
-	if (state == MHI_STATE_M3)
+	if (state == MHI_STATE_M3) {
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+		if (qdev && qdev->cnss_rc0)
+			qdev->channels_retained = true;
+#endif
 		return 0;
+	}
 
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+	if (qdev && qdev->cnss_rc0) {
+		qrtr_endpoint_set_offline(&qdev->ep, true);
+		qdev->channels_offline = true;
+	}
+#endif
 	mhi_unprepare_from_transfer(mhi_dev);
 
 	return 0;
@@ -187,6 +232,19 @@ static int __maybe_unused qcom_mhi_qrtr_pm_resume_early(struct device *dev)
 	enum mhi_state state;
 	int rc;
 
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+	struct qrtr_mhi_dev *qdev = dev_get_drvdata(dev);
+
+	/* Pair with suspend_late even on a late/noirq suspend abort.
+	 * Parent CNSS resumes MHI in the subsequent regular resume phase.
+	 */
+	if (qdev && qdev->channels_offline)
+		return 0; /* Rebuild only after the parent has resumed. */
+	if (qdev && qdev->channels_retained) {
+		qdev->channels_retained = false;
+		return 0;
+	}
+#endif
 	state = mhi_get_mhi_state(mhi_dev->mhi_cntrl);
 	/*
 	 * If the device is in suspend state, we won't unprepare channels
@@ -205,7 +263,44 @@ static int __maybe_unused qcom_mhi_qrtr_pm_resume_early(struct device *dev)
 	return qcom_mhi_qrtr_queue_dl_buffers(mhi_dev);
 }
 
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+static int __maybe_unused qcom_mhi_qrtr_pm_resume(struct device *dev)
+{
+	struct qrtr_mhi_dev *qdev = dev_get_drvdata(dev);
+	struct mhi_controller *ctrl;
+	unsigned long flags;
+	enum mhi_state state;
+	int rc;
+
+	if (!qdev || !qdev->channels_offline)
+		return 0;
+
+	ctrl = qdev->mhi_dev->mhi_cntrl;
+	read_lock_irqsave(&ctrl->pm_lock, flags);
+	state = ctrl->dev_state;
+	read_unlock_irqrestore(&ctrl->pm_lock, flags);
+	if (vermeer_pcie_rc0_blocked() ||
+	    (state != MHI_STATE_M0 && state != MHI_STATE_M1 && state != MHI_STATE_M2))
+		return -EHOSTDOWN;
+
+	rc = mhi_prepare_for_transfer(qdev->mhi_dev);
+	if (rc)
+		return rc;
+	rc = qcom_mhi_qrtr_queue_dl_buffers(qdev->mhi_dev);
+	if (rc) {
+		mhi_unprepare_from_transfer(qdev->mhi_dev);
+		return rc;
+	}
+	qdev->channels_offline = false;
+	qrtr_endpoint_set_offline(&qdev->ep, false);
+	return 0;
+}
+#endif
+
 static const struct dev_pm_ops qcom_mhi_qrtr_pm_ops = {
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+	SET_SYSTEM_SLEEP_PM_OPS(NULL, qcom_mhi_qrtr_pm_resume)
+#endif
 	SET_LATE_SYSTEM_SLEEP_PM_OPS(qcom_mhi_qrtr_pm_suspend_late,
 				     qcom_mhi_qrtr_pm_resume_early)
 };
