@@ -7,6 +7,8 @@ fragments := $(addprefix $(config_dir)/vermeer/,board.config soc.config power.co
 config := $(out)/.config
 configure := $(root)/scripts/config --file $(config)
 
+kasan_args := $(if $(filter 1,$(VERMEER_KASAN)),kasan=on kasan.mode=sync,kasan=off)
+
 LTO ?= thin
 ifneq ($(LTO),thin)
 ifneq ($(LTO),none)
@@ -23,7 +25,7 @@ ifeq ($(GKI_DDK_COMPAT),1)
 	@$(configure) -e KASAN -e KASAN_HW_TAGS -e CFI_ICALL_NORMALIZE_INTEGERS \
 		--set-val LOG_BUF_SHIFT $(LOG_BUF_SHIFT) --set-str LOCALVERSION "$(DDK_LOCALVERSION)"
 	@cmdline=$$(sed -n 's/^CONFIG_CMDLINE="\(.*\)"$$/\1/p' "$(config)"); \
-		case "$$cmdline" in *kasan=off*) ;; *) $(configure) --set-str CMDLINE "$$cmdline kasan=off";; esac
+		$(configure) --set-str CMDLINE "$$cmdline $(kasan_args)"
 endif
 ifneq ($(rom_layout),)
 	@sed -i '/^CONFIG_CMDLINE=/s/ androidboot.fstab_suffix=vermeer / /' "$(config)"
@@ -35,6 +37,7 @@ endif
 	+$(kbuild) -s olddefconfig
 	@python3 "$(board)/scripts/config.py" verify "$(config)" "$(out)/vermeer.requested" $(fragments)
 ifeq ($(GKI_DDK_COMPAT),1)
+	@grep -E '^CONFIG_CMDLINE=' "$(config)" | grep -Fq ' $(kasan_args)"'
 	@grep -qx 'CONFIG_KASAN_HW_TAGS=y' "$(config)"
 	@grep -qx 'CONFIG_CFI_ICALL_NORMALIZE_INTEGERS=y' "$(config)"
 	@grep -qx 'CONFIG_LOG_BUF_SHIFT=$(LOG_BUF_SHIFT)' "$(config)"

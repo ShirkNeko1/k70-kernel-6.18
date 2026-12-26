@@ -116,6 +116,51 @@ int main(void)
     write_result(&a, MIN_DBV, false, 6030);
     a = (struct ambient){ .session = 3 };
     assert(next_timeout(&a, 6030) == -1 && !expire(&a, 7000));
+
+    /* A late hand cover: ALS still works, but the on-change distance
+     * sensor last reported far at subscription. Ask for a fresh sample.
+     */
+    a.sent = update(&a, LIGHT, 62, 0);
+    assert(!update(&a, PROXIMITY, 5, 1));
+    assert(!update(&a, LIGHT, 60, 15000));
+    assert(!a.rearm);
+    assert(!update(&a, LIGHT, 26, 15100) && a.rearm);
+    assert(!update(&a, PROXIMITY, 0, 15200) && !a.rearm);
+    update(&a, LIGHT, 10, 15300);
+    assert(expire(&a, 15700) == COVERED);
+    write_result(&a, COVERED, true, 15700);
+    /* Neither a noisy sample nor a partial rebound exposes the clock. */
+    assert(!update(&a, LIGHT, 25, 15800));
+    assert(!a.uncover_at);
+    assert(!update(&a, LIGHT, 62, 16000));
+    assert(!update(&a, LIGHT, 12, 16100));
+    assert(!expire(&a, 16400) && a.near);
+    /* Missing far: recover without another event, then retry failed I/O. */
+    assert(!update(&a, LIGHT, 61, 18000));
+    assert(next_timeout(&a, 18000) == 350);
+    assert(!expire(&a, 18349));
+    assert(expire(&a, 18350) == light_dbv(61) && !a.near);
+    write_result(&a, a.dbv, false, 18350);
+    assert(expire(&a, 18600) == light_dbv(61));
+    write_result(&a, a.dbv, true, 18600);
+    assert(next_timeout(&a, 18600) == -1);
+
+    /* Turning the room lights off alone never hides AOD. */
+    assert(!update(&a, LIGHT, 62, 19000));
+    assert(!update(&a, LIGHT, 0, 19100) && a.rearm);
+    a.rearm = false;
+    update(&a, LIGHT, 0, 19400);
+    assert(!a.rearm && !a.near && !a.cover_at);
+    assert(!expire(&a, 319400));
+    /* A near before the first light reading has no rebound baseline yet. */
+    a = (struct ambient){ .session = 5 };
+    assert(!update(&a, PROXIMITY, 0, 0));
+    a.sent = update(&a, LIGHT, 12, 40);
+    assert(!a.uncover_at && expire(&a, 500) == COVERED);
+    write_result(&a, COVERED, true, 500);
+    update(&a, LIGHT, 60, 550);
+    assert(a.uncover_at && update(&a, PROXIMITY, 5, 560) == light_dbv(60));
+    assert(!a.uncover_at && !expire(&a, 1000));
     return 0;
 }
 """

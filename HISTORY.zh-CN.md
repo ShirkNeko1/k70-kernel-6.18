@@ -12,6 +12,15 @@
 - **验证（主机侧，未刷机）**：`make -f build.mk check-vermeer` 与 `git diff --check` 通过（162 项 Python 单测通过、1 项跳过，8 个 shell 契约测试、175 项配置覆盖及 ACK 基线 `5286e61c8c8e87c6ba1116c7b70bfe55185b71e4` 与 20 个共享路径）。使用同版 OS4.0.2.0 ROM 输入在独立目录 `out/confix1-debug-sukisu` 构建默认调试版 SukiSU 包（`6.18.70-android17-6-4k-vermeer-confix1`，日志无 warning/error；构建包含工作树中既有的未提交 `aod.c`/`config.mk` 修改）。`verify-boot verify-modules` 通过（15 个 EROFS 模块、1935 项符号 CRC，沿用 `--skip-ksu-symbol-check`）；`.config` 含 `CONFIG_SERIAL_QCOM_GENI_CONSOLE=y`、`CONFIG_XIAOMI_VERMEER_ALT_PSTORE=y`、`CONFIG_KASAN_HW_TAGS=y` 及 `kasan=on kasan.mode=sync`；`vmlinux` 不再含 `ABL GENI console mute arguments`，保留 `ABL KASAN boot arguments`、`qcom_geni_serial.con_enabled`、`vermeer_alt_pstore_mount` 和 `vermeer_alt_pstore_panic`。产物 `AnyKernel3-vermeer-debug-sukisu.zip`（47,611,291 B，SHA-256 `4008852d29e47d8c2c8169b7b86b75e993a7e772da2912e22b61a8ec5dde70d1`），`boot.img` `f021643f715ab2c0e33ae8ba5156219af851630145a8ecf39cbb0631f7f2709d`，`vendor_boot.img` `129f7cd517126508965479145c2246e13d237e19035c59eeced18746697286d2`，`init_boot-sukisu.img` `7c8e6a73654ed38224d5a06c4b49954f3f30666570874f037f9a7af50832284f`。
 - **未覆盖风险**：尚未刷入或实机验证；刷入后需确认 `/sys/module/qcom_geni_serial/parameters/con_enabled` 为 `N`、运行期无 `Vermeer: ignored ... GENI console mute` 日志，且待机与开关屏不再出现上述 RCU/ANR 卡死。运行期 `K70PRE` 等调试日志及 `init` 对缺失服务的报错仍会进入内核日志环与 `logd`，本轮未改。
 
+## 6.18.70 构建参数与内置 KASAN 状态（未提交）
+
+- 核对 `4511ecdf3199` 和 `f92081e2dfb0` 的配置脚本时发现，DDK 构建固定追加 `kasan=off`。本轮指定 `VERMEER_KASAN=1` 后，`vermeer.requested` 和 `.config` 仍为关闭。现按开关生成启动参数，并检查最终值。
+
+## N11 遮挡后距离状态停滞（未提交）
+
+- OS4.0.2.0.XNKCNXM、6.18.68 `aodfix1`（`cdedf5c3861b`，6.18.70 对应 `f92081e2dfb0`） 实机仍在 DOZE_SUSPEND，距离订阅存在，最后一次距离事件为近，光感已回到约 70 lux，面板仍为 `applied=3` 且 `errors=0`。另一轮时钟显示超过 15 秒后，光感从约 60 lux 降至约 10 lux 再恢复，未见对应的近距事件。无法据此确定固件是否存在固定十秒超时。
+- 光照骤降时重新请求距离初值，光照持续回升时解除滞留的遮挡。主机模拟验证状态机，距离初值、暗处和休眠表现待实机确认。
+
 ## N11 全天显示五分钟后暂停（6.18.68 验证版本 `cdedf5c3861b`）
 
 - 国行 OS4.0.2.0.XNKCNXM、内核 `6.18.68-android17-6-4k-vermeer-v2`，全天显示开启且未遮挡。只读检查时 MiuiDozeService 请求 OFF，面板已下电，低功耗命令错误为零。最近一次标准距离订阅正好持续 300 秒，距离报远，NonUi 为 0，最近十次 Aod Wakeup 均为 3。系统闹钟统计中存在 BrightnessOffAlarmTimeout。

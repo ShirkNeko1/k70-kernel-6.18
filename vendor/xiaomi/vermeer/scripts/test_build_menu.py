@@ -67,6 +67,20 @@ class BuildMenuTest(unittest.TestCase):
             self.assertIn('VERMEER_DEBUG_SU=0', plain)
             self.assertIn(f'OUT_DIR={ROOT}/out/{mode}', plain)
 
+    def test_kasan_cmdline(self):
+        # Run the real merge and scripts/config without a ROM or cross compiler.
+        for enabled, expected in [('1', ['kasan=on', 'kasan.mode=sync']),
+                                  ('0', ['kasan=off'])]:
+            with self.subTest(enabled=enabled), tempfile.TemporaryDirectory() as tmp:
+                subprocess.run(['make', '-f', 'build.mk', '-o', 'prepare-config',
+                                'config', 'kbuild=true', 'OUT_DIR=' + tmp,
+                                'VERMEER_KASAN=' + enabled], cwd=ROOT, check=True)
+                lines = (Path(tmp) / 'vermeer.requested').read_text().splitlines()
+                cmd = next(line for line in lines if line.startswith('CONFIG_CMDLINE='))
+                args = cmd.split('"')[1].split()
+                self.assertEqual([a for a in args if a.startswith(('kasan=', 'kasan.'))],
+                                 expected)
+
     def test_split_package_selection(self):
         # Skip expensive prerequisites while exercising the actual Make recipes.
         for setting, expected in ((None, [False, True]), ('0', [False]), ('1', [True])):

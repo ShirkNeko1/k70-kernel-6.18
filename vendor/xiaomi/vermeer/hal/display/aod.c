@@ -11,6 +11,7 @@ enum { LIGHT = 5, PROXIMITY = 8 };
 enum { COVERED = 3, MIN_DBV = 0x155, MAX_DBV = 0xfff, WINDOW_MS = 250 };
 
 enum { COVER_MS = 500, RETRY_MS = 250, MAX_RETRIES = 3 };
+enum { REFERENCE_MS = 1500, REARM_MS = 2000, UNCOVER_MS = 350 };
 
 struct ambient {
 	unsigned int session, sent, dbv;
@@ -19,6 +20,9 @@ struct ambient {
 	unsigned int count;
 	int64_t deadline, cover_at, retry_at;
 	unsigned int retries;
+	float reference, minimum;
+	int64_t reference_at, rearm_after, uncover_at;
+	bool rearm;
 };
 
 /* Board tuning, not a stock lux table. Keep the two DTBO endpoints. */
@@ -63,11 +67,48 @@ static unsigned int flush_light(struct ambient *a, int64_t now)
 	return target(a);
 }
 
+/* The Xiaomi on-change sensor can stop reporting either edge while still
+ * registered. A sudden drop in ALS requests a new proximity sample. Darkness
+ * alone must never blank a clock, even with the lights switched off.
+ */
+static void check_light(struct ambient *a, float lux, int64_t now)
+{
+	if (!a->near && !a->cover_at) {
+		if (a->reference >= 2 && lux * 2 <= a->reference &&
+		    now >= a->rearm_after) {
+			a->rearm = true;
+			a->rearm_after = now + REARM_MS;
+		}
+		if (!a->dbv || lux >= a->reference ||
+		    now - a->reference_at >= REFERENCE_MS) {
+			a->reference = lux;
+			a->reference_at = now;
+		}
+		a->minimum = lux;
+		return;
+	}
+
+	/* A missing far event must not latch Display Off. Require a sustained
+	 * rebound from the covered minimum back towards the pre-cover light.
+	 */
+	if (!a->dbv || lux < a->minimum)
+		a->minimum = lux;
+	if (lux >= a->minimum + 2 && lux >= a->minimum * 2 &&
+	    lux >= a->reference * 0.6f) {
+		if (!a->uncover_at)
+			a->uncover_at = now + UNCOVER_MS;
+	} else {
+		a->uncover_at = 0;
+	}
+}
+
 static unsigned int update(struct ambient *a, int type, float value, int64_t now)
 {
 	if (!(value >= 0))
 		return 0;
 	if (type == PROXIMITY) {
+		a->rearm = false;
+		a->uncover_at = 0;
 		/* Proximity is on-change. A repeated near must not restart the timer. */
 		if (value < 1) {
 			if (!a->near && !a->cover_at)
@@ -80,6 +121,7 @@ static unsigned int update(struct ambient *a, int type, float value, int64_t now
 	}
 	if (type != LIGHT)
 		return 0;
+	check_light(a, value, now);
 	if (a->near || !a->dbv) {
 		a->dbv = light_dbv(value);
 		a->count = 0;
@@ -112,7 +154,13 @@ static unsigned int expire(struct ambient *a, int64_t now)
 {
 	unsigned int level = flush_light(a, now);
 
-	if (a->cover_at && now >= a->cover_at) {
+	if (a->uncover_at && now >= a->uncover_at) {
+		a->uncover_at = 0;
+		a->cover_at = 0;
+		a->near = false;
+		level = target(a);
+	}
+	if (a->cover_at && now >= a->cover_at && !a->uncover_at) {
 		a->cover_at = 0;
 		a->near = true;
 		level = target(a);
@@ -128,8 +176,10 @@ static int next_timeout(const struct ambient *a, int64_t now)
 {
 	int64_t next = a->count ? a->deadline : 0;
 
-	if (a->cover_at && (!next || a->cover_at < next))
+	if (a->cover_at && !a->uncover_at && (!next || a->cover_at < next))
 		next = a->cover_at;
+	if (a->uncover_at && (!next || a->uncover_at < next))
+		next = a->uncover_at;
 	if (a->retry_at && (!next || a->retry_at < next))
 		next = a->retry_at;
 	return !next ? -1 : next > now ? next - now : 0;
@@ -274,6 +324,13 @@ static void *control(void *unused)
 				    ASensorEventQueue_registerSensor(queue, prox, 200000, 0))
 					break;
 			}
+		}
+		/* Drain the batch first. A proximity event in it cancels rearm. */
+		if (state.rearm && !stopping && generation == state.session) {
+			state.rearm = false;
+			if (ASensorEventQueue_disableSensor(queue, prox) ||
+			    ASensorEventQueue_registerSensor(queue, prox, 200000, 0))
+				break;
 		}
 		apply_level(expire(&state, now_ms()));
 		int timeout = next_timeout(&state, now_ms());
