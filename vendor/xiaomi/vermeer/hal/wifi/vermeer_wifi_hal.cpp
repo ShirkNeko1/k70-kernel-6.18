@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 /*
- * Vermeer (Redmi K70, WCN7850 / ath12k) nl80211 Wi-Fi Vendor HAL
+ * Vermeer (Redmi K70, WCN7850 / qcacld-kiwi-v2) nl80211 Wi-Fi Vendor HAL
  *
  * Implements the Android legacy Wi-Fi vendor HAL and DriverTool ABI for
- * mainline ath12k on SM8550, including Dual Wi-Fi (STA+STA DBS/HBS) radio
+ * QCACLD Kiwi v2 on SM8550, including Dual Wi-Fi (STA+STA DBS/HBS) radio
  * combinations matrix and concurrency capabilities.
  */
 
@@ -12,6 +12,11 @@
 
 extern "C" {
 
+void *dlopen(const char *, int);
+void *dlsym(void *, const char *);
+int dlclose(void *);
+char *dlerror(void);
+int pthread_once(int *, void (*)(void));
 unsigned int if_nametoindex(const char *ifname);
 int property_set(const char *key, const char *value);
 int usleep(unsigned int usec);
@@ -27,6 +32,7 @@ int socket(int domain, int type, int protocol);
 int setsockopt(int sockfd, int level, int optname, const void *optval, uint32_t optlen);
 int bind(int sockfd, const void *addr, uint32_t addrlen);
 int *__errno(void);
+int open(const char *path, int flags, ...);
 int close(int fd);
 int pipe2(int pipefd[2], int flags);
 int64_t write(int fd, const void *buf, size_t count);
@@ -696,8 +702,24 @@ int HalInitialize(void **handle) {
     return kWifiSuccess;
 }
 
+// QCACLD stays loaded across toggles. Notify its idle and regulatory
+// handlers even when the primary netdev survived the previous OFF.
+int SetDriverState(const char *state) {
+    constexpr int kWriteOnly = 1;
+    int fd = open("/dev/wlan", kWriteOnly | kOCloexec | kONonblock);
+    if (fd < 0)
+        return -(*__errno());
+    const size_t len = strlen(state);
+    int64_t n = write(fd, state, len);
+    int rc = n < 0 ? -(*__errno()) : (static_cast<size_t>(n) == len ? 0 : -5);
+    close(fd);
+    return rc;
+}
+
 int HalWaitForDriverReady() {
-    for (int i = 0; i < 20; i++) {
+    // Android init loads CNSS and QCACLD asynchronously. Allow up to five
+    // seconds for firmware startup without reporting a missing interface ready.
+    for (int i = 0; i < 100; i++) {
         if (if_nametoindex("wlan0") != 0) {
             property_set("wlan.driver.status", "ok");
             return kWifiSuccess;
@@ -945,7 +967,7 @@ int HalGetLoggerFeatureSet(void * /*iface*/, unsigned int *support) {
 int HalGetDriverVersion(void * /*handle*/, char *buffer, int buffer_size) {
     if (!buffer || buffer_size <= 0)
         return kWifiErrorInvalidArgs;
-    snprintf(buffer, static_cast<size_t>(buffer_size), "ath12k-" VERMEER_KERNEL_VERSION);
+    snprintf(buffer, static_cast<size_t>(buffer_size), "qcacld-kiwi-v2-" VERMEER_KERNEL_VERSION);
     return kWifiSuccess;
 }
 
@@ -1142,6 +1164,47 @@ int HalGetSupportedRadioCombinationsMatrix(void *handle, uint32_t max_size,
     return kWifiSuccess;
 }
 
+// OS4 HIDL 1.6. Use one implementation for the entire lifetime of all
+// opaque Wi-Fi handles. DriverTool and /dev/wlan stay in this library.
+using InitTable = int (*)(void **);
+static InitTable vendor_init;
+static int vendor_once;  // bionic pthread_once_t, PTHREAD_ONCE_INIT = 0
+
+static void LoadKiwiHal() {
+    constexpr int kRtldNow = 2;
+    void *lib = dlopen("/vendor/lib64/libwifi-kiwi.so", kRtldNow);
+    if (!lib) {
+        __android_log_print(kLogInfo, kLogTag, "Kiwi HAL unavailable: %s", dlerror());
+        return;
+    }
+    vendor_init = reinterpret_cast<InitTable>(dlsym(lib, "init_wifi_vendor_hal_func_table"));
+    if (!vendor_init) {
+        __android_log_print(kLogError, kLogTag, "Kiwi HAL entry missing: %s", dlerror());
+        dlclose(lib);
+    }
+    // Retain the successful dlopen reference for callbacks and event threads.
+}
+
+static bool InstallKiwiTable(void **table, InitTable init) {
+    void *candidate[kWifiHalFnSlots] = {};
+    if (!init || init(candidate) != kWifiSuccess)
+        return false;
+
+    // Core lifecycle, iface enumeration, GSCAN, link stats, ND and APF.
+    constexpr size_t required[] = {0x000, 0x008, 0x010, 0x018, 0x050, 0x058,
+                                   0x070, 0x078, 0x0a8, 0x0b0, 0x0b8, 0x0c0,
+                                   0x1e0, 0x2b0, 0x2b8, 0x2c0};
+    for (size_t offset : required) {
+        if (!candidate[offset / sizeof(void *)]) {
+            __android_log_print(kLogError, kLogTag, "Kiwi HAL missing slot %zu", offset);
+            return false;
+        }
+    }
+    for (size_t i = 0; i < kWifiHalFnSlots; ++i)
+        table[i] = candidate[i] ? candidate[i] : reinterpret_cast<void *>(&HalStubNotSupported);
+    return true;
+}
+
 }  // namespace
 
 extern "C" {
@@ -1154,24 +1217,43 @@ int is_wifi_driver_loaded() {
 }
 
 int wifi_load_driver() {
-    for (int i = 0; i < 20; i++) {
-        if (if_nametoindex("wlan0") != 0) {
-            property_set("wlan.driver.status", "ok");
-            unsigned int idx = if_nametoindex("wlan0");
+    constexpr int kEnoent = 2, kEagain = 11;
+    int rc = -kEnoent;
+    bool notified = false;
+    __android_log_print(kLogInfo, kLogTag, "wifi_load_driver: requesting ON");
+    for (int i = 0; i < 100; ++i) {
+        if (!notified) {
+            rc = SetDriverState("ON");
+            if (rc && rc != -kEnoent && rc != -kEagain && rc != -kEintr)
+                break;
+            notified = rc == 0;
+            if (notified)
+                __android_log_print(kLogInfo, kLogTag,
+                                    "wifi_load_driver: ON accepted on attempt %d", i + 1);
+        }
+        if (notified && is_wifi_driver_loaded()) {
             __android_log_print(kLogInfo, kLogTag,
-                                "wifi_load_driver: ath12k wlan0 ready (ifindex=%u)", idx);
+                                "wifi_load_driver: wlan0 ready on attempt %d", i + 1);
             return 0;
         }
         usleep(50000);
     }
-    __android_log_print(kLogError, kLogTag, "wifi_load_driver: wlan0 not found");
+    if (notified) {
+        __android_log_print(kLogError, kLogTag,
+                            "wifi_load_driver: timed out waiting for wlan0 after ON");
+        SetDriverState("OFF");
+    } else {
+        __android_log_print(kLogError, kLogTag, "wifi_load_driver: /dev/wlan ON rc=%d", rc);
+    }
+    property_set("wlan.driver.status", "failed");
     return -1;
 }
 
 int wifi_unload_driver() {
-    __android_log_print(kLogInfo, kLogTag,
-                        "wifi_unload_driver: keeping built-in ath12k loaded");
-    return 0;
+    int rc = SetDriverState("OFF");
+    if (rc)
+        __android_log_print(kLogError, kLogTag, "wifi_unload_driver: /dev/wlan OFF rc=%d", rc);
+    return rc ? -1 : 0;
 }
 
 int wifi_reinstall_driver() {
@@ -1189,6 +1271,13 @@ int wifi_change_fw_path(const char * /*fwpath*/) {
 int init_wifi_vendor_hal_func_table(void **fn_table) {
     if (!fn_table)
         return kWifiErrorUnknown;
+
+    pthread_once(&vendor_once, LoadKiwiHal);
+    if (vendor_init != &init_wifi_vendor_hal_func_table &&
+        InstallKiwiTable(fn_table, vendor_init)) {
+        __android_log_print(kLogInfo, kLogTag, "Kiwi vendor HAL table installed");
+        return kWifiSuccess;
+    }
 
     void *stub = reinterpret_cast<void *>(&HalStubNotSupported);
     for (size_t i = 0; i < kWifiHalFnSlots; i++)
@@ -1238,7 +1327,7 @@ int init_wifi_vendor_hal_func_table(void **fn_table) {
     set_slot(0x3b0, &HalGetSupportedRadioCombinationsMatrix);
 
     __android_log_print(kLogInfo, kLogTag,
-                        "init_wifi_vendor_hal_func_table: vermeer ath12k nl80211 HAL initialized (DBS/HBS Dual-STA)");
+                        "init_wifi_vendor_hal_func_table: vermeer qcacld-kiwi-v2 nl80211 HAL initialized (DBS/HBS Dual-STA)");
     return kWifiSuccess;
 }
 
@@ -1273,9 +1362,7 @@ bool DriverTool::LoadDriver() {
 }
 
 bool DriverTool::UnloadDriver() {
-    __android_log_print(kLogInfo, kLogTag,
-                        "wifi_unload_driver: keeping built-in ath12k loaded");
-    return true;
+    return wifi_unload_driver() == 0;
 }
 
 bool DriverTool::IsDriverLoaded() {
