@@ -1,96 +1,78 @@
 # SPDX-License-Identifier: GPL-2.0-only
-"""Exercise WCN7850 payload alignment using the driver functions."""
-from pathlib import Path
-import subprocess
-import tempfile
+"""Check Kiwi HTT metadata alignment, payload and failure handling."""
 import unittest
 
-ATH = Path(__file__).resolve().parents[4] / "drivers/net/wireless/ath/ath12k"
+from test_kiwi import WLAN, run_c
 
 
 class WifiTxTest(unittest.TestCase):
     def test_align_preserves_skb(self):
-        source = (ATH / "dp_tx.c").read_text()
-        align = source[source.index("static void ath12k_dp_tx_move_payload("):
-                       source.index("int ath12k_dp_tx(")]
-        code = r"""
+        src = (WLAN / 'qca-wifi-host-cmn/dp/wifi3.0/dp_tx.c').read_text()
+        start = src.index('static uint8_t dp_tx_prepare_htt_metadata(')
+        htt = (WLAN / 'fw-api/fw/htt.h').read_text()
+        i = htt.index('struct htt_h2t_rx_buffer_addr_info {')
+        desc = htt[i:htt.index('} POSTPACK;', i) + len('} POSTPACK;')]
+        run_c(r"""
 #include <assert.h>
-#include <stdbool.h>
-#include <errno.h>
 #include <stdint.h>
 #include <string.h>
-typedef uint32_t u32;
-struct params { u32 iova_mask; };
-struct ath12k_base { struct params *hw_params; bool tx_align_in_place; };
-struct sk_buff {
-    unsigned char *data, *head, *end;
-    unsigned len, cb;
-};
-static unsigned char storage[1024] __attribute__((aligned(128)));
-static unsigned char expanded[1024] __attribute__((aligned(128)));
-static unsigned char payload[257];
-static bool fail;
-static unsigned int grows;
-#define skb_headroom(s) ((s)->data - (s)->head)
-#define skb_tailroom(s) ((s)->end - (s)->data - (s)->len)
-#define skb_push(s, n) do { (s)->data -= (n); (s)->len += (n); } while (0)
-#define skb_trim(s, n) ((s)->len = (n))
-#define skb_put(s, n) ((s)->len += (n))
-#define skb_pull(s, n) do { (s)->data += (n); (s)->len -= (n); } while (0)
-#define skb_realloc_headroom(s, n) (assert(0), (struct sk_buff *)0)
-#define dev_kfree_skb_any(s) assert(0)
-static int skb_cow(struct sk_buff *s, unsigned int n)
+#define PREPACK
+#define POSTPACK __attribute__((packed))
+#define A_UINT32 uint32_t
+""" + desc + r"""
+struct dp_vdev { int mesh_vdev, opmode; };
+struct dp_tx_msdu_info_s { uint32_t meta_data[16]; int is_tx_sniffer, exception_fw; };
+typedef struct packet { uint8_t bytes[128]; int offset; } *qdf_nbuf_t;
+enum { wlan_op_mode_ocb = 1 };
+#define HTT_TX_MSDU_EXT2_DESC_FLAG_VALID_KEY_FLAGS_GET(v) ((v) & (1 << 9))
+#define qdf_unlikely(v) (v)
+#define qdf_nbuf_headroom(b) ((b)->offset)
+#define qdf_mem_copy memcpy
+#define qdf_print(...)
+#define dp_tx_err(...)
+static int reallocs, pushes, fail;
+static qdf_nbuf_t qdf_nbuf_realloc_headroom_no_free(qdf_nbuf_t b, int n)
 {
-    assert(n == 127);
-    grows++;
-    if (fail)
-        return -ENOMEM;
-    memcpy(expanded + 167, s->data, s->len);
-    s->head = expanded;
-    s->data = expanded + 167;
-    s->end = expanded + sizeof(expanded);
-    return 0;
+    reallocs++;
+    if (fail == 1) return NULL;
+    memmove(b->bytes + n, b->bytes + b->offset, 16);
+    b->offset = n;
+    return b;
 }
-""" + align + r"""
+static uint8_t *qdf_nbuf_push_head(qdf_nbuf_t b, int n)
+{
+    pushes++;
+    assert(b->offset >= n);
+    if (fail == 2) return NULL;
+    b->offset -= n;
+    return b->bytes + b->offset;
+}
+""" + src[start:src.index('\n}', start)+2] + r"""
 int main(void)
 {
-    struct params params = {127};
-    struct ath12k_base ab = {&params, true};
-
-    for (unsigned i = 0; i < sizeof(payload); i++)
-        payload[i] = i;
-    for (int offset = 1; offset < 128; offset++) {
-        for (int path = 0; path < 4; path++) {
-            unsigned char *start = storage + 128 + offset;
-            struct sk_buff skb = {
-                .data = start, .head = path == 0 ? storage : start,
-                .end = start + sizeof(payload) + (path == 1 ? 128 : 0),
-                .len = sizeof(payload), .cb = 0xa55a,
-            };
-            struct sk_buff *p = &skb;
-
-            memcpy(start, payload, sizeof(payload));
-            grows = 0;
-            fail = path == 3;
-            int ret = ath12k_dp_tx_align_payload(&ab, &p);
-            assert(ret == (fail ? -ENOMEM : 0));
-            assert(grows == (path >= 2));
-            assert(p == &skb && p->cb == 0xa55a);
-            assert(p->len == sizeof(payload));
-            assert(!memcmp(p->data, payload, sizeof(payload)));
-            if (fail) {
-                assert(p->data == start);
-                fail = false;
-                assert(!ath12k_dp_tx_align_payload(&ab, &p));
-                assert(p == &skb && !memcmp(p->data, payload, sizeof(payload)));
+    struct dp_vdev v = {};
+    struct dp_tx_msdu_info_s m = { .exception_fw = 1 };
+    const int size = sizeof(struct htt_tx_msdu_desc_ext2_t);
+    const int aligned = (size + 7) & ~7;
+    const char payload[16] = "kiwi tx payload";
+    assert(size <= sizeof(m.meta_data) && aligned <= 64);
+    memset(m.meta_data, 0x41, sizeof(m.meta_data));
+    for (fail = 0; fail < 3; ++fail) {
+        for (int room = 0; room <= 64; room += 8) {
+            struct packet b = { .offset = room };
+            memcpy(b.bytes + room, payload, sizeof(payload));
+            reallocs = pushes = 0;
+            int len = dp_tx_prepare_htt_metadata(&v, &b, &m);
+            assert(reallocs == (room < aligned));
+            assert(pushes == !(reallocs && fail == 1));
+            if (fail == 2 || (reallocs && fail == 1)) {
+                assert(!len);
+            } else {
+                assert(len == aligned && !(b.offset % 8));
+                assert(!memcmp(b.bytes + b.offset, m.meta_data, size));
             }
-            assert(!((uintptr_t)p->data & 127));
+            assert(!memcmp(b.bytes + b.offset + len, payload, sizeof(payload)));
         }
     }
 }
-"""
-        with tempfile.TemporaryDirectory() as tmp:
-            exe = Path(tmp) / "wifi-tx"
-            subprocess.run(["cc", "-Wall", "-Werror", "-x", "c", "-", "-o", exe],
-                           input=code, text=True, check=True)
-            subprocess.run([exe], check=True, timeout=5)
+""")
