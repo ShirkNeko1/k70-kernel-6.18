@@ -52,7 +52,8 @@ static bool __init vermeer_abl_performance_governor(const char *arg, size_t len)
  */
 static void __init vermeer_filter_bootargs(char *args)
 {
-	unsigned int filtered = 0, kasan_filtered = 0;
+	static const char loglevel[] __initconst = "loglevel=";
+	unsigned int filtered = 0, kasan_filtered = 0, loglevel_filtered = 0;
 	bool governor_filtered = false;
 
 	while (*args) {
@@ -93,6 +94,17 @@ static void __init vermeer_filter_bootargs(char *args)
 			 */
 			memset(start, ' ', len);
 			kasan_filtered++;
+		} else if (len >= sizeof(loglevel) - 1 &&
+			   parameqn(start, loglevel, sizeof(loglevel) - 1)) {
+			/*
+			 * ABL passes loglevel=6. Writing every normal log line to
+			 * the synchronous 115200 ttyMSM0 console blocks resume and
+			 * display commits after wake. Keep the UART for panic/oops
+			 * output (panic raises console_verbose()) while using the
+			 * critical-only default during normal operation.
+			 */
+			memset(start, ' ', len);
+			loglevel_filtered++;
 		}
 	}
 
@@ -104,6 +116,9 @@ static void __init vermeer_filter_bootargs(char *args)
 	if (kasan_filtered)
 		pr_info("Vermeer: ignored %u ABL KASAN boot arguments\n",
 			kasan_filtered);
+	if (loglevel_filtered)
+		pr_info("Vermeer: ignored %u ABL console loglevel arguments\n",
+			 loglevel_filtered);
 }
 
 /* ABL assigns queue capabilities and IRQs at boot. Never transplant handles
