@@ -150,4 +150,3 @@ QDF_STATUS wmi_extract_dcc_stats(struct wmi_unified *wmi_hdl,
 
 	return QDF_STATUS_E_FAILURE;
 }
-

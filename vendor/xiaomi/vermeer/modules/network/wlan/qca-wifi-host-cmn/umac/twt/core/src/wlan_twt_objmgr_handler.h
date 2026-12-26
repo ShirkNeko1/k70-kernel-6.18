@@ -79,4 +79,3 @@ wlan_twt_peer_obj_create_handler(struct wlan_objmgr_peer *peer, void *arg);
  */
 QDF_STATUS
 wlan_twt_peer_obj_destroy_handler(struct wlan_objmgr_peer *peer, void *arg);
-

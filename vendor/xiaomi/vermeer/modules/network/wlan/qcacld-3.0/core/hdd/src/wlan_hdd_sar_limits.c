@@ -1328,4 +1328,3 @@ void wlan_hdd_sar_timers_deinit(struct hdd_context *hdd_ctx)
 	hdd_exit();
 }
 #endif
-

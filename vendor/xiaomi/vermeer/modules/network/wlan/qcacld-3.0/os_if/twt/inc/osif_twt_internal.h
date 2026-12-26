@@ -139,4 +139,3 @@ void osif_twt_teardown_in_ps_disable(struct wlan_objmgr_psoc *psoc,
 }
 #endif
 #endif /* _OSIF_TWT_INTERNAL_H_ */
-

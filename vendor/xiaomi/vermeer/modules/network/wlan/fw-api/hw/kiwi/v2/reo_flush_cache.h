@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _REO_FLUSH_CACHE_H_
 #define _REO_FLUSH_CACHE_H_
@@ -32,42 +32,42 @@
 struct reo_flush_cache {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
              struct   uniform_reo_cmd_header                                    cmd_header;
-             uint32_t flush_addr_31_0                                         : 32;  
-             uint32_t flush_addr_39_32                                        :  8,  
-                      forward_all_mpdus_in_queue                              :  1,  
-                      release_cache_block_index                               :  1,  
-                      cache_block_resource_index                              :  2,  
-                      flush_without_invalidate                                :  1,  
-                      block_cache_usage_after_flush                           :  1,  
-                      flush_entire_cache                                      :  1,  
-                      flush_queue_1k_desc                                     :  1,  
-                      reserved_2b                                             : 16;  
-             uint32_t reserved_3a                                             : 32;  
-             uint32_t reserved_4a                                             : 32;  
-             uint32_t reserved_5a                                             : 32;  
-             uint32_t reserved_6a                                             : 32;  
-             uint32_t reserved_7a                                             : 32;  
-             uint32_t reserved_8a                                             : 32;  
-             uint32_t tlv64_padding                                           : 32;  
+             uint32_t flush_addr_31_0                                         : 32;
+             uint32_t flush_addr_39_32                                        :  8,
+                      forward_all_mpdus_in_queue                              :  1,
+                      release_cache_block_index                               :  1,
+                      cache_block_resource_index                              :  2,
+                      flush_without_invalidate                                :  1,
+                      block_cache_usage_after_flush                           :  1,
+                      flush_entire_cache                                      :  1,
+                      flush_queue_1k_desc                                     :  1,
+                      reserved_2b                                             : 16;
+             uint32_t reserved_3a                                             : 32;
+             uint32_t reserved_4a                                             : 32;
+             uint32_t reserved_5a                                             : 32;
+             uint32_t reserved_6a                                             : 32;
+             uint32_t reserved_7a                                             : 32;
+             uint32_t reserved_8a                                             : 32;
+             uint32_t tlv64_padding                                           : 32;
 #else
              struct   uniform_reo_cmd_header                                    cmd_header;
-             uint32_t flush_addr_31_0                                         : 32;  
-             uint32_t reserved_2b                                             : 16,  
-                      flush_queue_1k_desc                                     :  1,  
-                      flush_entire_cache                                      :  1,  
-                      block_cache_usage_after_flush                           :  1,  
-                      flush_without_invalidate                                :  1,  
-                      cache_block_resource_index                              :  2,  
-                      release_cache_block_index                               :  1,  
-                      forward_all_mpdus_in_queue                              :  1,  
-                      flush_addr_39_32                                        :  8;  
-             uint32_t reserved_3a                                             : 32;  
-             uint32_t reserved_4a                                             : 32;  
-             uint32_t reserved_5a                                             : 32;  
-             uint32_t reserved_6a                                             : 32;  
-             uint32_t reserved_7a                                             : 32;  
-             uint32_t reserved_8a                                             : 32;  
-             uint32_t tlv64_padding                                           : 32;  
+             uint32_t flush_addr_31_0                                         : 32;
+             uint32_t reserved_2b                                             : 16,
+                      flush_queue_1k_desc                                     :  1,
+                      flush_entire_cache                                      :  1,
+                      block_cache_usage_after_flush                           :  1,
+                      flush_without_invalidate                                :  1,
+                      cache_block_resource_index                              :  2,
+                      release_cache_block_index                               :  1,
+                      forward_all_mpdus_in_queue                              :  1,
+                      flush_addr_39_32                                        :  8;
+             uint32_t reserved_3a                                             : 32;
+             uint32_t reserved_4a                                             : 32;
+             uint32_t reserved_5a                                             : 32;
+             uint32_t reserved_6a                                             : 32;
+             uint32_t reserved_7a                                             : 32;
+             uint32_t reserved_8a                                             : 32;
+             uint32_t tlv64_padding                                           : 32;
 #endif
 };
 

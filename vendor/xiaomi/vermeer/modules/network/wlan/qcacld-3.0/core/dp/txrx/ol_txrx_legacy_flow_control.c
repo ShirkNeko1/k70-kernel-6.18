@@ -697,4 +697,3 @@ void ol_tx_flow_ct_unpause_os_q(ol_txrx_pdev_handle pdev)
 		}
 	}
 }
-

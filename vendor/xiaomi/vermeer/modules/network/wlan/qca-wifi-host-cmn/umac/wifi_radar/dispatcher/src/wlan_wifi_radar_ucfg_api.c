@@ -203,4 +203,3 @@ int ucfg_wifi_radar_command(struct wlan_objmgr_pdev *pdev,
 
 	return tgt_wifi_radar_command(pdev, params);
 }
-

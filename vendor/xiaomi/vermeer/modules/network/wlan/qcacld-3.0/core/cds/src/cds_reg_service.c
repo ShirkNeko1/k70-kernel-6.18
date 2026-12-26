@@ -161,4 +161,3 @@ uint32_t cds_get_vendor_reg_flags(struct wlan_objmgr_pdev *pdev,
 
 	return flags;
 }
-

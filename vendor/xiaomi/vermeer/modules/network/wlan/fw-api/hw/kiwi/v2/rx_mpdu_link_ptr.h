@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _RX_MPDU_LINK_PTR_H_
 #define _RX_MPDU_LINK_PTR_H_

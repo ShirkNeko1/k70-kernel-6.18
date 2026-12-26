@@ -132,4 +132,3 @@ target_if_twt_disable_comp_event_handler(ol_scn_t scn,
 end:
 	return qdf_status_to_os_return(status);
 }
-

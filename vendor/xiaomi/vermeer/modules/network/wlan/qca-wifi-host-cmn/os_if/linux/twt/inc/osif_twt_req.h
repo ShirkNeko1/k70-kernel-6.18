@@ -98,4 +98,3 @@ int osif_twt_responder_disable(struct wlan_objmgr_psoc *psoc,
 }
 #endif
 #endif /* _OSIF_TWT_REQ_H_ */
-

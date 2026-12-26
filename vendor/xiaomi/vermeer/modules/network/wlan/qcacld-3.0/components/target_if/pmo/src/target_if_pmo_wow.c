@@ -163,4 +163,3 @@ QDF_STATUS target_if_pmo_del_wow_patterns_to_fw(struct wlan_objmgr_vdev *vdev,
 
 	return status;
 }
-

@@ -6921,4 +6921,3 @@ mlo_get_curr_link_combination(struct wlan_objmgr_vdev *vdev)
 	return curr_link_comb;
 }
 #endif
-

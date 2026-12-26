@@ -51,4 +51,3 @@ uint32_t qdf_delayed_work_unit_test(void)
 
 	return 0;
 }
-

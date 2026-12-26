@@ -1711,4 +1711,3 @@ QDF_STATUS osif_twt_get_stats_response(struct wlan_objmgr_vdev *vdev,
 	ret = wlan_cfg80211_vendor_cmd_reply(reply_skb);
 	return qdf_status_from_os_return(ret);
 }
-

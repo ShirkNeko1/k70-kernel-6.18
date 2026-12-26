@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _RX_PPDU_START_H_
 #define _RX_PPDU_START_H_
@@ -30,23 +30,23 @@
 
 struct rx_ppdu_start {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t phy_ppdu_id                                             : 16,  
-                      preamble_time_to_rxframe                                :  8,  
-                      reserved_0a                                             :  8;  
-             uint32_t sw_phy_meta_data                                        : 32;  
-             uint32_t ppdu_start_timestamp_31_0                               : 32;  
-             uint32_t ppdu_start_timestamp_63_32                              : 32;  
-             uint32_t rxframe_assert_timestamp                                : 32;  
-             uint32_t tlv64_padding                                           : 32;  
+             uint32_t phy_ppdu_id                                             : 16,
+                      preamble_time_to_rxframe                                :  8,
+                      reserved_0a                                             :  8;
+             uint32_t sw_phy_meta_data                                        : 32;
+             uint32_t ppdu_start_timestamp_31_0                               : 32;
+             uint32_t ppdu_start_timestamp_63_32                              : 32;
+             uint32_t rxframe_assert_timestamp                                : 32;
+             uint32_t tlv64_padding                                           : 32;
 #else
-             uint32_t reserved_0a                                             :  8,  
-                      preamble_time_to_rxframe                                :  8,  
-                      phy_ppdu_id                                             : 16;  
-             uint32_t sw_phy_meta_data                                        : 32;  
-             uint32_t ppdu_start_timestamp_31_0                               : 32;  
-             uint32_t ppdu_start_timestamp_63_32                              : 32;  
-             uint32_t rxframe_assert_timestamp                                : 32;  
-             uint32_t tlv64_padding                                           : 32;  
+             uint32_t reserved_0a                                             :  8,
+                      preamble_time_to_rxframe                                :  8,
+                      phy_ppdu_id                                             : 16;
+             uint32_t sw_phy_meta_data                                        : 32;
+             uint32_t ppdu_start_timestamp_31_0                               : 32;
+             uint32_t ppdu_start_timestamp_63_32                              : 32;
+             uint32_t rxframe_assert_timestamp                                : 32;
+             uint32_t tlv64_padding                                           : 32;
 #endif
 };
 

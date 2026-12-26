@@ -34,4 +34,3 @@ static inline uint32_t dsc_unit_test(void)
 #endif /* WLAN_DSC_TEST */
 
 #endif /* __WLAN_DSC_TEST */
-

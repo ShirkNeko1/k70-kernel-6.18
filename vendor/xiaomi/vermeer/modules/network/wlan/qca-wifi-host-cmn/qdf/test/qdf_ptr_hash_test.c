@@ -194,4 +194,3 @@ uint32_t qdf_ptr_hash_unit_test(void)
 
 	return errors;
 }
-

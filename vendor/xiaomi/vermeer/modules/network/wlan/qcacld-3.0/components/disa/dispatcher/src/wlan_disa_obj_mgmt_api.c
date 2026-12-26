@@ -206,4 +206,3 @@ QDF_STATUS disa_psoc_disable(struct wlan_objmgr_psoc *psoc)
 	return tgt_disa_unregister_ev_handlers(psoc);
 
 }
-

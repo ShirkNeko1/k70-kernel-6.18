@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _PHYRX_HE_SIG_A_MU_DL_H_
 #define _PHYRX_HE_SIG_A_MU_DL_H_

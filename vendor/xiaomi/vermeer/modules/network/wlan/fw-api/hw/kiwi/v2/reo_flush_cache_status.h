@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _REO_FLUSH_CACHE_STATUS_H_
 #define _REO_FLUSH_CACHE_STATUS_H_
@@ -32,76 +32,76 @@
 struct reo_flush_cache_status {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
              struct   uniform_reo_status_header                                 status_header;
-             uint32_t error_detected                                          :  1,  
-                      block_error_details                                     :  2,  
-                      reserved_2a                                             :  5,  
-                      cache_controller_flush_status_hit                       :  1,  
-                      cache_controller_flush_status_desc_type                 :  3,  
-                      cache_controller_flush_status_client_id                 :  4,  
-                      cache_controller_flush_status_error                     :  2,  
-                      cache_controller_flush_count                            :  8,  
-                      flush_queue_1k_desc                                     :  1,  
-                      reserved_2b                                             :  5;  
-             uint32_t reserved_3a                                             : 32;  
-             uint32_t reserved_4a                                             : 32;  
-             uint32_t reserved_5a                                             : 32;  
-             uint32_t reserved_6a                                             : 32;  
-             uint32_t reserved_7a                                             : 32;  
-             uint32_t reserved_8a                                             : 32;  
-             uint32_t reserved_9a                                             : 32;  
-             uint32_t reserved_10a                                            : 32;  
-             uint32_t reserved_11a                                            : 32;  
-             uint32_t reserved_12a                                            : 32;  
-             uint32_t reserved_13a                                            : 32;  
-             uint32_t reserved_14a                                            : 32;  
-             uint32_t reserved_15a                                            : 32;  
-             uint32_t reserved_16a                                            : 32;  
-             uint32_t reserved_17a                                            : 32;  
-             uint32_t reserved_18a                                            : 32;  
-             uint32_t reserved_19a                                            : 32;  
-             uint32_t reserved_20a                                            : 32;  
-             uint32_t reserved_21a                                            : 32;  
-             uint32_t reserved_22a                                            : 32;  
-             uint32_t reserved_23a                                            : 32;  
-             uint32_t reserved_24a                                            : 32;  
-             uint32_t reserved_25a                                            : 28,  
-                      looping_count                                           :  4;  
+             uint32_t error_detected                                          :  1,
+                      block_error_details                                     :  2,
+                      reserved_2a                                             :  5,
+                      cache_controller_flush_status_hit                       :  1,
+                      cache_controller_flush_status_desc_type                 :  3,
+                      cache_controller_flush_status_client_id                 :  4,
+                      cache_controller_flush_status_error                     :  2,
+                      cache_controller_flush_count                            :  8,
+                      flush_queue_1k_desc                                     :  1,
+                      reserved_2b                                             :  5;
+             uint32_t reserved_3a                                             : 32;
+             uint32_t reserved_4a                                             : 32;
+             uint32_t reserved_5a                                             : 32;
+             uint32_t reserved_6a                                             : 32;
+             uint32_t reserved_7a                                             : 32;
+             uint32_t reserved_8a                                             : 32;
+             uint32_t reserved_9a                                             : 32;
+             uint32_t reserved_10a                                            : 32;
+             uint32_t reserved_11a                                            : 32;
+             uint32_t reserved_12a                                            : 32;
+             uint32_t reserved_13a                                            : 32;
+             uint32_t reserved_14a                                            : 32;
+             uint32_t reserved_15a                                            : 32;
+             uint32_t reserved_16a                                            : 32;
+             uint32_t reserved_17a                                            : 32;
+             uint32_t reserved_18a                                            : 32;
+             uint32_t reserved_19a                                            : 32;
+             uint32_t reserved_20a                                            : 32;
+             uint32_t reserved_21a                                            : 32;
+             uint32_t reserved_22a                                            : 32;
+             uint32_t reserved_23a                                            : 32;
+             uint32_t reserved_24a                                            : 32;
+             uint32_t reserved_25a                                            : 28,
+                      looping_count                                           :  4;
 #else
              struct   uniform_reo_status_header                                 status_header;
-             uint32_t reserved_2b                                             :  5,  
-                      flush_queue_1k_desc                                     :  1,  
-                      cache_controller_flush_count                            :  8,  
-                      cache_controller_flush_status_error                     :  2,  
-                      cache_controller_flush_status_client_id                 :  4,  
-                      cache_controller_flush_status_desc_type                 :  3,  
-                      cache_controller_flush_status_hit                       :  1,  
-                      reserved_2a                                             :  5,  
-                      block_error_details                                     :  2,  
-                      error_detected                                          :  1;  
-             uint32_t reserved_3a                                             : 32;  
-             uint32_t reserved_4a                                             : 32;  
-             uint32_t reserved_5a                                             : 32;  
-             uint32_t reserved_6a                                             : 32;  
-             uint32_t reserved_7a                                             : 32;  
-             uint32_t reserved_8a                                             : 32;  
-             uint32_t reserved_9a                                             : 32;  
-             uint32_t reserved_10a                                            : 32;  
-             uint32_t reserved_11a                                            : 32;  
-             uint32_t reserved_12a                                            : 32;  
-             uint32_t reserved_13a                                            : 32;  
-             uint32_t reserved_14a                                            : 32;  
-             uint32_t reserved_15a                                            : 32;  
-             uint32_t reserved_16a                                            : 32;  
-             uint32_t reserved_17a                                            : 32;  
-             uint32_t reserved_18a                                            : 32;  
-             uint32_t reserved_19a                                            : 32;  
-             uint32_t reserved_20a                                            : 32;  
-             uint32_t reserved_21a                                            : 32;  
-             uint32_t reserved_22a                                            : 32;  
-             uint32_t reserved_23a                                            : 32;  
-             uint32_t reserved_24a                                            : 32;  
-             uint32_t looping_count                                           :  4,  
-                      reserved_25a                                            : 28;  
+             uint32_t reserved_2b                                             :  5,
+                      flush_queue_1k_desc                                     :  1,
+                      cache_controller_flush_count                            :  8,
+                      cache_controller_flush_status_error                     :  2,
+                      cache_controller_flush_status_client_id                 :  4,
+                      cache_controller_flush_status_desc_type                 :  3,
+                      cache_controller_flush_status_hit                       :  1,
+                      reserved_2a                                             :  5,
+                      block_error_details                                     :  2,
+                      error_detected                                          :  1;
+             uint32_t reserved_3a                                             : 32;
+             uint32_t reserved_4a                                             : 32;
+             uint32_t reserved_5a                                             : 32;
+             uint32_t reserved_6a                                             : 32;
+             uint32_t reserved_7a                                             : 32;
+             uint32_t reserved_8a                                             : 32;
+             uint32_t reserved_9a                                             : 32;
+             uint32_t reserved_10a                                            : 32;
+             uint32_t reserved_11a                                            : 32;
+             uint32_t reserved_12a                                            : 32;
+             uint32_t reserved_13a                                            : 32;
+             uint32_t reserved_14a                                            : 32;
+             uint32_t reserved_15a                                            : 32;
+             uint32_t reserved_16a                                            : 32;
+             uint32_t reserved_17a                                            : 32;
+             uint32_t reserved_18a                                            : 32;
+             uint32_t reserved_19a                                            : 32;
+             uint32_t reserved_20a                                            : 32;
+             uint32_t reserved_21a                                            : 32;
+             uint32_t reserved_22a                                            : 32;
+             uint32_t reserved_23a                                            : 32;
+             uint32_t reserved_24a                                            : 32;
+             uint32_t looping_count                                           :  4,
+                      reserved_25a                                            : 28;
 #endif
 };
 

@@ -71,4 +71,3 @@ void hdd_place_marker(struct hdd_adapter *adapter,
 
 	place_marker(marker);
 }
-

@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _TCL_DATA_CMD_H_
 #define _TCL_DATA_CMD_H_
@@ -30,76 +30,76 @@
 struct tcl_data_cmd {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
              struct   buffer_addr_info                                          buf_addr_info;
-             uint32_t tcl_cmd_type                                            :  1,  
-                      buf_or_ext_desc_type                                    :  1,  
-                      bank_id                                                 :  6,  
-                      tx_notify_frame                                         :  3,  
-                      header_length_read_sel                                  :  1,  
-                      buffer_timestamp                                        : 19,  
-                      buffer_timestamp_valid                                  :  1;  
-             uint32_t reserved_3a                                             : 16,  
-                      tcl_cmd_number                                          : 16;  
-             uint32_t data_length                                             : 16,  
-                      ipv4_checksum_en                                        :  1,  
-                      udp_over_ipv4_checksum_en                               :  1,  
-                      udp_over_ipv6_checksum_en                               :  1,  
-                      tcp_over_ipv4_checksum_en                               :  1,  
-                      tcp_over_ipv6_checksum_en                               :  1,  
-                      to_fw                                                   :  1,  
-                      reserved_4a                                             :  1,  
-                      packet_offset                                           :  9;  
-             uint32_t hlos_tid_overwrite                                      :  1,  
-                      flow_override_enable                                    :  1,  
-                      who_classify_info_sel                                   :  2,  
-                      hlos_tid                                                :  4,  
-                      flow_override                                           :  1,  
-                      pmac_id                                                 :  2,  
-                      msdu_color                                              :  2,  
-                      reserved_5a                                             : 11,  
-                      vdev_id                                                 :  8;  
-             uint32_t search_index                                            : 20,  
-                      cache_set_num                                           :  4,  
-                      index_lookup_override                                   :  1,  
-                      reserved_6a                                             :  7;  
-             uint32_t reserved_7a                                             : 20,  
-                      ring_id                                                 :  8,  
-                      looping_count                                           :  4;  
+             uint32_t tcl_cmd_type                                            :  1,
+                      buf_or_ext_desc_type                                    :  1,
+                      bank_id                                                 :  6,
+                      tx_notify_frame                                         :  3,
+                      header_length_read_sel                                  :  1,
+                      buffer_timestamp                                        : 19,
+                      buffer_timestamp_valid                                  :  1;
+             uint32_t reserved_3a                                             : 16,
+                      tcl_cmd_number                                          : 16;
+             uint32_t data_length                                             : 16,
+                      ipv4_checksum_en                                        :  1,
+                      udp_over_ipv4_checksum_en                               :  1,
+                      udp_over_ipv6_checksum_en                               :  1,
+                      tcp_over_ipv4_checksum_en                               :  1,
+                      tcp_over_ipv6_checksum_en                               :  1,
+                      to_fw                                                   :  1,
+                      reserved_4a                                             :  1,
+                      packet_offset                                           :  9;
+             uint32_t hlos_tid_overwrite                                      :  1,
+                      flow_override_enable                                    :  1,
+                      who_classify_info_sel                                   :  2,
+                      hlos_tid                                                :  4,
+                      flow_override                                           :  1,
+                      pmac_id                                                 :  2,
+                      msdu_color                                              :  2,
+                      reserved_5a                                             : 11,
+                      vdev_id                                                 :  8;
+             uint32_t search_index                                            : 20,
+                      cache_set_num                                           :  4,
+                      index_lookup_override                                   :  1,
+                      reserved_6a                                             :  7;
+             uint32_t reserved_7a                                             : 20,
+                      ring_id                                                 :  8,
+                      looping_count                                           :  4;
 #else
              struct   buffer_addr_info                                          buf_addr_info;
-             uint32_t buffer_timestamp_valid                                  :  1,  
-                      buffer_timestamp                                        : 19,  
-                      header_length_read_sel                                  :  1,  
-                      tx_notify_frame                                         :  3,  
-                      bank_id                                                 :  6,  
-                      buf_or_ext_desc_type                                    :  1,  
-                      tcl_cmd_type                                            :  1;  
-             uint32_t tcl_cmd_number                                          : 16,  
-                      reserved_3a                                             : 16;  
-             uint32_t packet_offset                                           :  9,  
-                      reserved_4a                                             :  1,  
-                      to_fw                                                   :  1,  
-                      tcp_over_ipv6_checksum_en                               :  1,  
-                      tcp_over_ipv4_checksum_en                               :  1,  
-                      udp_over_ipv6_checksum_en                               :  1,  
-                      udp_over_ipv4_checksum_en                               :  1,  
-                      ipv4_checksum_en                                        :  1,  
-                      data_length                                             : 16;  
-             uint32_t vdev_id                                                 :  8,  
-                      reserved_5a                                             : 11,  
-                      msdu_color                                              :  2,  
-                      pmac_id                                                 :  2,  
-                      flow_override                                           :  1,  
-                      hlos_tid                                                :  4,  
-                      who_classify_info_sel                                   :  2,  
-                      flow_override_enable                                    :  1,  
-                      hlos_tid_overwrite                                      :  1;  
-             uint32_t reserved_6a                                             :  7,  
-                      index_lookup_override                                   :  1,  
-                      cache_set_num                                           :  4,  
-                      search_index                                            : 20;  
-             uint32_t looping_count                                           :  4,  
-                      ring_id                                                 :  8,  
-                      reserved_7a                                             : 20;  
+             uint32_t buffer_timestamp_valid                                  :  1,
+                      buffer_timestamp                                        : 19,
+                      header_length_read_sel                                  :  1,
+                      tx_notify_frame                                         :  3,
+                      bank_id                                                 :  6,
+                      buf_or_ext_desc_type                                    :  1,
+                      tcl_cmd_type                                            :  1;
+             uint32_t tcl_cmd_number                                          : 16,
+                      reserved_3a                                             : 16;
+             uint32_t packet_offset                                           :  9,
+                      reserved_4a                                             :  1,
+                      to_fw                                                   :  1,
+                      tcp_over_ipv6_checksum_en                               :  1,
+                      tcp_over_ipv4_checksum_en                               :  1,
+                      udp_over_ipv6_checksum_en                               :  1,
+                      udp_over_ipv4_checksum_en                               :  1,
+                      ipv4_checksum_en                                        :  1,
+                      data_length                                             : 16;
+             uint32_t vdev_id                                                 :  8,
+                      reserved_5a                                             : 11,
+                      msdu_color                                              :  2,
+                      pmac_id                                                 :  2,
+                      flow_override                                           :  1,
+                      hlos_tid                                                :  4,
+                      who_classify_info_sel                                   :  2,
+                      flow_override_enable                                    :  1,
+                      hlos_tid_overwrite                                      :  1;
+             uint32_t reserved_6a                                             :  7,
+                      index_lookup_override                                   :  1,
+                      cache_set_num                                           :  4,
+                      search_index                                            : 20;
+             uint32_t looping_count                                           :  4,
+                      ring_id                                                 :  8,
+                      reserved_7a                                             : 20;
 #endif
 };
 

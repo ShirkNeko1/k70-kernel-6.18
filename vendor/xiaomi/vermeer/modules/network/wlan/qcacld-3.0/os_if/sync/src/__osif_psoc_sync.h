@@ -49,4 +49,3 @@ QDF_STATUS osif_psoc_sync_dsc_vdev_create(struct device *dev,
 					  struct dsc_vdev **out_dsc_vdev);
 
 #endif /* ____OSIF_PSOC_SYNC_H */
-

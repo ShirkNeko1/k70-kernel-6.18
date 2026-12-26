@@ -235,4 +235,3 @@ void wmi_gpio_attach_tlv(wmi_unified_t wmi_handle)
 	ops->send_gpio_config_cmd = send_gpio_config_cmd_tlv;
 	ops->send_gpio_output_cmd = send_gpio_output_cmd_tlv;
 }
-

@@ -1609,4 +1609,3 @@ QDF_STATUS init_deinit_register_tgt_psoc_ev_handlers(
 
 	return retval;
 }
-

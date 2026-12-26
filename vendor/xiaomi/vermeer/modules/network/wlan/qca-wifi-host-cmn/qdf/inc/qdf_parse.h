@@ -103,4 +103,3 @@ QDF_STATUS qdf_ini_section_parse(const char *ini_path, void *context,
 bool qdf_valid_ini_check(const char *path);
 
 #endif /* __QDF_PARSE_H */
-

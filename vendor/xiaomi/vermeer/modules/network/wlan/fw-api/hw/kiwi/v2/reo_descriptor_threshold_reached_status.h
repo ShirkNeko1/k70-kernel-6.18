@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _REO_DESCRIPTOR_THRESHOLD_REACHED_STATUS_H_
 #define _REO_DESCRIPTOR_THRESHOLD_REACHED_STATUS_H_
@@ -32,68 +32,68 @@
 struct reo_descriptor_threshold_reached_status {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
              struct   uniform_reo_status_header                                 status_header;
-             uint32_t threshold_index                                         :  2,  
-                      reserved_2                                              : 30;  
-             uint32_t link_descriptor_counter0                                : 24,  
-                      reserved_3                                              :  8;  
-             uint32_t link_descriptor_counter1                                : 24,  
-                      reserved_4                                              :  8;  
-             uint32_t link_descriptor_counter2                                : 24,  
-                      reserved_5                                              :  8;  
-             uint32_t link_descriptor_counter_sum                             : 26,  
-                      reserved_6                                              :  6;  
-             uint32_t reserved_7                                              : 32;  
-             uint32_t reserved_8                                              : 32;  
-             uint32_t reserved_9a                                             : 32;  
-             uint32_t reserved_10a                                            : 32;  
-             uint32_t reserved_11a                                            : 32;  
-             uint32_t reserved_12a                                            : 32;  
-             uint32_t reserved_13a                                            : 32;  
-             uint32_t reserved_14a                                            : 32;  
-             uint32_t reserved_15a                                            : 32;  
-             uint32_t reserved_16a                                            : 32;  
-             uint32_t reserved_17a                                            : 32;  
-             uint32_t reserved_18a                                            : 32;  
-             uint32_t reserved_19a                                            : 32;  
-             uint32_t reserved_20a                                            : 32;  
-             uint32_t reserved_21a                                            : 32;  
-             uint32_t reserved_22a                                            : 32;  
-             uint32_t reserved_23a                                            : 32;  
-             uint32_t reserved_24a                                            : 32;  
-             uint32_t reserved_25a                                            : 28,  
-                      looping_count                                           :  4;  
+             uint32_t threshold_index                                         :  2,
+                      reserved_2                                              : 30;
+             uint32_t link_descriptor_counter0                                : 24,
+                      reserved_3                                              :  8;
+             uint32_t link_descriptor_counter1                                : 24,
+                      reserved_4                                              :  8;
+             uint32_t link_descriptor_counter2                                : 24,
+                      reserved_5                                              :  8;
+             uint32_t link_descriptor_counter_sum                             : 26,
+                      reserved_6                                              :  6;
+             uint32_t reserved_7                                              : 32;
+             uint32_t reserved_8                                              : 32;
+             uint32_t reserved_9a                                             : 32;
+             uint32_t reserved_10a                                            : 32;
+             uint32_t reserved_11a                                            : 32;
+             uint32_t reserved_12a                                            : 32;
+             uint32_t reserved_13a                                            : 32;
+             uint32_t reserved_14a                                            : 32;
+             uint32_t reserved_15a                                            : 32;
+             uint32_t reserved_16a                                            : 32;
+             uint32_t reserved_17a                                            : 32;
+             uint32_t reserved_18a                                            : 32;
+             uint32_t reserved_19a                                            : 32;
+             uint32_t reserved_20a                                            : 32;
+             uint32_t reserved_21a                                            : 32;
+             uint32_t reserved_22a                                            : 32;
+             uint32_t reserved_23a                                            : 32;
+             uint32_t reserved_24a                                            : 32;
+             uint32_t reserved_25a                                            : 28,
+                      looping_count                                           :  4;
 #else
              struct   uniform_reo_status_header                                 status_header;
-             uint32_t reserved_2                                              : 30,  
-                      threshold_index                                         :  2;  
-             uint32_t reserved_3                                              :  8,  
-                      link_descriptor_counter0                                : 24;  
-             uint32_t reserved_4                                              :  8,  
-                      link_descriptor_counter1                                : 24;  
-             uint32_t reserved_5                                              :  8,  
-                      link_descriptor_counter2                                : 24;  
-             uint32_t reserved_6                                              :  6,  
-                      link_descriptor_counter_sum                             : 26;  
-             uint32_t reserved_7                                              : 32;  
-             uint32_t reserved_8                                              : 32;  
-             uint32_t reserved_9a                                             : 32;  
-             uint32_t reserved_10a                                            : 32;  
-             uint32_t reserved_11a                                            : 32;  
-             uint32_t reserved_12a                                            : 32;  
-             uint32_t reserved_13a                                            : 32;  
-             uint32_t reserved_14a                                            : 32;  
-             uint32_t reserved_15a                                            : 32;  
-             uint32_t reserved_16a                                            : 32;  
-             uint32_t reserved_17a                                            : 32;  
-             uint32_t reserved_18a                                            : 32;  
-             uint32_t reserved_19a                                            : 32;  
-             uint32_t reserved_20a                                            : 32;  
-             uint32_t reserved_21a                                            : 32;  
-             uint32_t reserved_22a                                            : 32;  
-             uint32_t reserved_23a                                            : 32;  
-             uint32_t reserved_24a                                            : 32;  
-             uint32_t looping_count                                           :  4,  
-                      reserved_25a                                            : 28;  
+             uint32_t reserved_2                                              : 30,
+                      threshold_index                                         :  2;
+             uint32_t reserved_3                                              :  8,
+                      link_descriptor_counter0                                : 24;
+             uint32_t reserved_4                                              :  8,
+                      link_descriptor_counter1                                : 24;
+             uint32_t reserved_5                                              :  8,
+                      link_descriptor_counter2                                : 24;
+             uint32_t reserved_6                                              :  6,
+                      link_descriptor_counter_sum                             : 26;
+             uint32_t reserved_7                                              : 32;
+             uint32_t reserved_8                                              : 32;
+             uint32_t reserved_9a                                             : 32;
+             uint32_t reserved_10a                                            : 32;
+             uint32_t reserved_11a                                            : 32;
+             uint32_t reserved_12a                                            : 32;
+             uint32_t reserved_13a                                            : 32;
+             uint32_t reserved_14a                                            : 32;
+             uint32_t reserved_15a                                            : 32;
+             uint32_t reserved_16a                                            : 32;
+             uint32_t reserved_17a                                            : 32;
+             uint32_t reserved_18a                                            : 32;
+             uint32_t reserved_19a                                            : 32;
+             uint32_t reserved_20a                                            : 32;
+             uint32_t reserved_21a                                            : 32;
+             uint32_t reserved_22a                                            : 32;
+             uint32_t reserved_23a                                            : 32;
+             uint32_t reserved_24a                                            : 32;
+             uint32_t looping_count                                           :  4,
+                      reserved_25a                                            : 28;
 #endif
 };
 

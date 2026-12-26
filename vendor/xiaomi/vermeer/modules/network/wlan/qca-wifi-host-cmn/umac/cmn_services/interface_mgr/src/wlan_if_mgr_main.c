@@ -86,4 +86,3 @@ wlan_if_mgr_psoc_destroyed_notification(struct wlan_objmgr_psoc *psoc,
 
 	return status;
 }
-

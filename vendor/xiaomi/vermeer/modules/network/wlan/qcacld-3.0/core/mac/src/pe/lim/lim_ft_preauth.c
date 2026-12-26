@@ -812,4 +812,3 @@ void lim_preauth_scan_event_handler(struct mac_context *mac_ctx,
 		break;
 	}
 }
-

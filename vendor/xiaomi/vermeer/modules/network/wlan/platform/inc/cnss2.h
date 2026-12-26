@@ -296,6 +296,10 @@ extern int cnss_pci_is_drv_connected(struct device *dev);
 extern int cnss_pci_force_wake_request_sync(struct device *dev, int timeout);
 extern int cnss_pci_force_wake_request(struct device *dev);
 extern int cnss_pci_is_device_awake(struct device *dev);
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+bool cnss_vermeer_lock_m0(struct device *dev);
+void cnss_vermeer_unlock_m0(struct device *dev);
+#endif
 extern int cnss_pci_force_wake_release(struct device *dev);
 extern int cnss_get_user_msi_assignment(struct device *dev, char *user_name,
 					int *num_vectors,

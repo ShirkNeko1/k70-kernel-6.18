@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _HE_SIG_A_SU_INFO_H_
 #define _HE_SIG_A_SU_INFO_H_
@@ -28,61 +28,61 @@
 
 struct he_sig_a_su_info {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t format_indication                                       :  1,  
-                      beam_change                                             :  1,  
-                      dl_ul_flag                                              :  1,  
-                      transmit_mcs                                            :  4,  
-                      dcm                                                     :  1,  
-                      bss_color_id                                            :  6,  
-                      reserved_0a                                             :  1,  
-                      spatial_reuse                                           :  4,  
-                      transmit_bw                                             :  2,  
-                      cp_ltf_size                                             :  2,  
-                      nsts                                                    :  3,  
-                      reserved_0b                                             :  6;  
-             uint32_t txop_duration                                           :  7,  
-                      coding                                                  :  1,  
-                      ldpc_extra_symbol                                       :  1,  
-                      stbc                                                    :  1,  
-                      txbf                                                    :  1,  
-                      packet_extension_a_factor                               :  2,  
-                      packet_extension_pe_disambiguity                        :  1,  
-                      reserved_1a                                             :  1,  
-                      doppler_indication                                      :  1,  
-                      crc                                                     :  4,  
-                      tail                                                    :  6,  
-                      dot11ax_su_extended                                     :  1,  
-                      dot11ax_ext_ru_size                                     :  3,  
-                      rx_ndp                                                  :  1,  
-                      rx_integrity_check_passed                               :  1;  
+             uint32_t format_indication                                       :  1,
+                      beam_change                                             :  1,
+                      dl_ul_flag                                              :  1,
+                      transmit_mcs                                            :  4,
+                      dcm                                                     :  1,
+                      bss_color_id                                            :  6,
+                      reserved_0a                                             :  1,
+                      spatial_reuse                                           :  4,
+                      transmit_bw                                             :  2,
+                      cp_ltf_size                                             :  2,
+                      nsts                                                    :  3,
+                      reserved_0b                                             :  6;
+             uint32_t txop_duration                                           :  7,
+                      coding                                                  :  1,
+                      ldpc_extra_symbol                                       :  1,
+                      stbc                                                    :  1,
+                      txbf                                                    :  1,
+                      packet_extension_a_factor                               :  2,
+                      packet_extension_pe_disambiguity                        :  1,
+                      reserved_1a                                             :  1,
+                      doppler_indication                                      :  1,
+                      crc                                                     :  4,
+                      tail                                                    :  6,
+                      dot11ax_su_extended                                     :  1,
+                      dot11ax_ext_ru_size                                     :  3,
+                      rx_ndp                                                  :  1,
+                      rx_integrity_check_passed                               :  1;
 #else
-             uint32_t reserved_0b                                             :  6,  
-                      nsts                                                    :  3,  
-                      cp_ltf_size                                             :  2,  
-                      transmit_bw                                             :  2,  
-                      spatial_reuse                                           :  4,  
-                      reserved_0a                                             :  1,  
-                      bss_color_id                                            :  6,  
-                      dcm                                                     :  1,  
-                      transmit_mcs                                            :  4,  
-                      dl_ul_flag                                              :  1,  
-                      beam_change                                             :  1,  
-                      format_indication                                       :  1;  
-             uint32_t rx_integrity_check_passed                               :  1,  
-                      rx_ndp                                                  :  1,  
-                      dot11ax_ext_ru_size                                     :  3,  
-                      dot11ax_su_extended                                     :  1,  
-                      tail                                                    :  6,  
-                      crc                                                     :  4,  
-                      doppler_indication                                      :  1,  
-                      reserved_1a                                             :  1,  
-                      packet_extension_pe_disambiguity                        :  1,  
-                      packet_extension_a_factor                               :  2,  
-                      txbf                                                    :  1,  
-                      stbc                                                    :  1,  
-                      ldpc_extra_symbol                                       :  1,  
-                      coding                                                  :  1,  
-                      txop_duration                                           :  7;  
+             uint32_t reserved_0b                                             :  6,
+                      nsts                                                    :  3,
+                      cp_ltf_size                                             :  2,
+                      transmit_bw                                             :  2,
+                      spatial_reuse                                           :  4,
+                      reserved_0a                                             :  1,
+                      bss_color_id                                            :  6,
+                      dcm                                                     :  1,
+                      transmit_mcs                                            :  4,
+                      dl_ul_flag                                              :  1,
+                      beam_change                                             :  1,
+                      format_indication                                       :  1;
+             uint32_t rx_integrity_check_passed                               :  1,
+                      rx_ndp                                                  :  1,
+                      dot11ax_ext_ru_size                                     :  3,
+                      dot11ax_su_extended                                     :  1,
+                      tail                                                    :  6,
+                      crc                                                     :  4,
+                      doppler_indication                                      :  1,
+                      reserved_1a                                             :  1,
+                      packet_extension_pe_disambiguity                        :  1,
+                      packet_extension_a_factor                               :  2,
+                      txbf                                                    :  1,
+                      stbc                                                    :  1,
+                      ldpc_extra_symbol                                       :  1,
+                      coding                                                  :  1,
+                      txop_duration                                           :  7;
 #endif
 };
 

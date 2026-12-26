@@ -170,4 +170,3 @@ int wlan_hdd_cfg80211_conditional_chan_switch(struct wiphy *wiphy,
 
 	return errno;
 }
-

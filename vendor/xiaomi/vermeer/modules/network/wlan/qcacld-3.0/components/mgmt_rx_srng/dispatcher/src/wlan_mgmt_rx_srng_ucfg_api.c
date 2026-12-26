@@ -111,4 +111,3 @@ bool ucfg_wlan_mgmt_rx_srng_enabled(struct wlan_objmgr_psoc *psoc)
 {
 	return wlan_mgmt_rx_srng_cfg_enable(psoc);
 }
-

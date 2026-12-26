@@ -309,4 +309,3 @@ void wlan_cm_scan_cb(struct wlan_objmgr_vdev *vdev,
 	}
 
 }
-

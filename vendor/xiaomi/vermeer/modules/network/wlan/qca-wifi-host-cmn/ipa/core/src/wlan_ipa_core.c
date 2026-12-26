@@ -8093,4 +8093,3 @@ void wlan_ipa_tx_pkt_opt_dp_ctrl(uint8_t vdev_id, qdf_nbuf_t nbuf)
 }
 
 #endif
-

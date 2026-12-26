@@ -166,4 +166,3 @@ fail:
 	mac_ctx->sys.gSysBbtDropped++;
 	return QDF_STATUS_E_FAILURE;
 }
-

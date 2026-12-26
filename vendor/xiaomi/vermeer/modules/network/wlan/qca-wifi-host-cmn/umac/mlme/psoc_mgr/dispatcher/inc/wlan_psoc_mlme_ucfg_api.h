@@ -46,4 +46,3 @@ QDF_STATUS
 ucfg_psoc_mlme_set_11be_capab(struct wlan_objmgr_psoc *psoc, bool val);
 
 #endif /* _WLAN_PSOC_MLME_UCFG_API_H_ */
-

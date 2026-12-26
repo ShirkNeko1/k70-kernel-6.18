@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _TCL_STATUS_RING_H_
 #define _TCL_STATUS_RING_H_
@@ -28,39 +28,39 @@
 
 struct tcl_status_ring {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t gse_ctrl                                                :  4,  
-                      ase_fse_sel                                             :  1,  
-                      cache_op_res                                            :  2,  
-                      index_search_en                                         :  1,  
-                      msdu_cnt_n                                              : 24;  
-             uint32_t msdu_byte_cnt_n                                         : 32;  
-             uint32_t msdu_timestmp_n                                         : 32;  
-             uint32_t cmd_meta_data_31_0                                      : 32;  
-             uint32_t cmd_meta_data_63_32                                     : 32;  
-             uint32_t hash_indx_val                                           : 20,  
-                      cache_set_num                                           :  4,  
-                      reserved_5a                                             :  8;  
-             uint32_t reserved_6a                                             : 32;  
-             uint32_t reserved_7a                                             : 20,  
-                      ring_id                                                 :  8,  
-                      looping_count                                           :  4;  
+             uint32_t gse_ctrl                                                :  4,
+                      ase_fse_sel                                             :  1,
+                      cache_op_res                                            :  2,
+                      index_search_en                                         :  1,
+                      msdu_cnt_n                                              : 24;
+             uint32_t msdu_byte_cnt_n                                         : 32;
+             uint32_t msdu_timestmp_n                                         : 32;
+             uint32_t cmd_meta_data_31_0                                      : 32;
+             uint32_t cmd_meta_data_63_32                                     : 32;
+             uint32_t hash_indx_val                                           : 20,
+                      cache_set_num                                           :  4,
+                      reserved_5a                                             :  8;
+             uint32_t reserved_6a                                             : 32;
+             uint32_t reserved_7a                                             : 20,
+                      ring_id                                                 :  8,
+                      looping_count                                           :  4;
 #else
-             uint32_t msdu_cnt_n                                              : 24,  
-                      index_search_en                                         :  1,  
-                      cache_op_res                                            :  2,  
-                      ase_fse_sel                                             :  1,  
-                      gse_ctrl                                                :  4;  
-             uint32_t msdu_byte_cnt_n                                         : 32;  
-             uint32_t msdu_timestmp_n                                         : 32;  
-             uint32_t cmd_meta_data_31_0                                      : 32;  
-             uint32_t cmd_meta_data_63_32                                     : 32;  
-             uint32_t reserved_5a                                             :  8,  
-                      cache_set_num                                           :  4,  
-                      hash_indx_val                                           : 20;  
-             uint32_t reserved_6a                                             : 32;  
-             uint32_t looping_count                                           :  4,  
-                      ring_id                                                 :  8,  
-                      reserved_7a                                             : 20;  
+             uint32_t msdu_cnt_n                                              : 24,
+                      index_search_en                                         :  1,
+                      cache_op_res                                            :  2,
+                      ase_fse_sel                                             :  1,
+                      gse_ctrl                                                :  4;
+             uint32_t msdu_byte_cnt_n                                         : 32;
+             uint32_t msdu_timestmp_n                                         : 32;
+             uint32_t cmd_meta_data_31_0                                      : 32;
+             uint32_t cmd_meta_data_63_32                                     : 32;
+             uint32_t reserved_5a                                             :  8,
+                      cache_set_num                                           :  4,
+                      hash_indx_val                                           : 20;
+             uint32_t reserved_6a                                             : 32;
+             uint32_t looping_count                                           :  4,
+                      ring_id                                                 :  8,
+                      reserved_7a                                             : 20;
 #endif
 };
 

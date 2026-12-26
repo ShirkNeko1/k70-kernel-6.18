@@ -156,4 +156,3 @@ enum wlan_serialization_status
 wlan_ser_move_scan_pending_to_active(
 		struct wlan_ser_pdev_obj *ser_pdev_obj);
 #endif
-

@@ -63,4 +63,3 @@ target_if_get_action_oui_v2_cap(struct wlan_objmgr_psoc *psoc)
 	return wmi_service_enabled(wmi_hdl,
 				   wmi_service_vendor_oui_action_v2);
 }
-

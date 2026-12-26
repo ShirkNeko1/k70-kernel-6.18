@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _REO_GET_QUEUE_STATS_STATUS_H_
 #define _REO_GET_QUEUE_STATS_STATUS_H_
@@ -32,82 +32,82 @@
 struct reo_get_queue_stats_status {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
              struct   uniform_reo_status_header                                 status_header;
-             uint32_t ssn                                                     : 12,  
-                      current_index                                           : 10,  
-                      reserved_2                                              : 10;  
-             uint32_t pn_31_0                                                 : 32;  
-             uint32_t pn_63_32                                                : 32;  
-             uint32_t pn_95_64                                                : 32;  
-             uint32_t pn_127_96                                               : 32;  
-             uint32_t last_rx_enqueue_timestamp                               : 32;  
-             uint32_t last_rx_dequeue_timestamp                               : 32;  
-             uint32_t rx_bitmap_31_0                                          : 32;  
-             uint32_t rx_bitmap_63_32                                         : 32;  
-             uint32_t rx_bitmap_95_64                                         : 32;  
-             uint32_t rx_bitmap_127_96                                        : 32;  
-             uint32_t rx_bitmap_159_128                                       : 32;  
-             uint32_t rx_bitmap_191_160                                       : 32;  
-             uint32_t rx_bitmap_223_192                                       : 32;  
-             uint32_t rx_bitmap_255_224                                       : 32;  
-             uint32_t rx_bitmap_287_256                                       : 32;  
-             uint32_t current_mpdu_count                                      :  7,  
-                      current_msdu_count                                      : 25;  
-             uint32_t window_jump_2k                                          :  4,  
-                      timeout_count                                           :  6,  
-                      forward_due_to_bar_count                                :  6,  
-                      duplicate_count                                         : 16;  
-             uint32_t frames_in_order_count                                   : 24,  
-                      bar_received_count                                      :  8;  
-             uint32_t mpdu_frames_processed_count                             : 32;  
-             uint32_t msdu_frames_processed_count                             : 32;  
-             uint32_t total_processed_byte_count                              : 32;  
-             uint32_t late_receive_mpdu_count                                 : 12,  
-                      hole_count                                              : 16,  
-                      get_queue_1k_stats_status_to_follow                     :  1,  
-                      reserved_24a                                            :  3;  
-             uint32_t aging_drop_mpdu_count                                   : 16,  
-                      aging_drop_interval                                     :  8,  
-                      reserved_25a                                            :  4,  
-                      looping_count                                           :  4;  
+             uint32_t ssn                                                     : 12,
+                      current_index                                           : 10,
+                      reserved_2                                              : 10;
+             uint32_t pn_31_0                                                 : 32;
+             uint32_t pn_63_32                                                : 32;
+             uint32_t pn_95_64                                                : 32;
+             uint32_t pn_127_96                                               : 32;
+             uint32_t last_rx_enqueue_timestamp                               : 32;
+             uint32_t last_rx_dequeue_timestamp                               : 32;
+             uint32_t rx_bitmap_31_0                                          : 32;
+             uint32_t rx_bitmap_63_32                                         : 32;
+             uint32_t rx_bitmap_95_64                                         : 32;
+             uint32_t rx_bitmap_127_96                                        : 32;
+             uint32_t rx_bitmap_159_128                                       : 32;
+             uint32_t rx_bitmap_191_160                                       : 32;
+             uint32_t rx_bitmap_223_192                                       : 32;
+             uint32_t rx_bitmap_255_224                                       : 32;
+             uint32_t rx_bitmap_287_256                                       : 32;
+             uint32_t current_mpdu_count                                      :  7,
+                      current_msdu_count                                      : 25;
+             uint32_t window_jump_2k                                          :  4,
+                      timeout_count                                           :  6,
+                      forward_due_to_bar_count                                :  6,
+                      duplicate_count                                         : 16;
+             uint32_t frames_in_order_count                                   : 24,
+                      bar_received_count                                      :  8;
+             uint32_t mpdu_frames_processed_count                             : 32;
+             uint32_t msdu_frames_processed_count                             : 32;
+             uint32_t total_processed_byte_count                              : 32;
+             uint32_t late_receive_mpdu_count                                 : 12,
+                      hole_count                                              : 16,
+                      get_queue_1k_stats_status_to_follow                     :  1,
+                      reserved_24a                                            :  3;
+             uint32_t aging_drop_mpdu_count                                   : 16,
+                      aging_drop_interval                                     :  8,
+                      reserved_25a                                            :  4,
+                      looping_count                                           :  4;
 #else
              struct   uniform_reo_status_header                                 status_header;
-             uint32_t reserved_2                                              : 10,  
-                      current_index                                           : 10,  
-                      ssn                                                     : 12;  
-             uint32_t pn_31_0                                                 : 32;  
-             uint32_t pn_63_32                                                : 32;  
-             uint32_t pn_95_64                                                : 32;  
-             uint32_t pn_127_96                                               : 32;  
-             uint32_t last_rx_enqueue_timestamp                               : 32;  
-             uint32_t last_rx_dequeue_timestamp                               : 32;  
-             uint32_t rx_bitmap_31_0                                          : 32;  
-             uint32_t rx_bitmap_63_32                                         : 32;  
-             uint32_t rx_bitmap_95_64                                         : 32;  
-             uint32_t rx_bitmap_127_96                                        : 32;  
-             uint32_t rx_bitmap_159_128                                       : 32;  
-             uint32_t rx_bitmap_191_160                                       : 32;  
-             uint32_t rx_bitmap_223_192                                       : 32;  
-             uint32_t rx_bitmap_255_224                                       : 32;  
-             uint32_t rx_bitmap_287_256                                       : 32;  
-             uint32_t current_msdu_count                                      : 25,  
-                      current_mpdu_count                                      :  7;  
-             uint32_t duplicate_count                                         : 16,  
-                      forward_due_to_bar_count                                :  6,  
-                      timeout_count                                           :  6,  
-                      window_jump_2k                                          :  4;  
-             uint32_t bar_received_count                                      :  8,  
-                      frames_in_order_count                                   : 24;  
-             uint32_t mpdu_frames_processed_count                             : 32;  
-             uint32_t msdu_frames_processed_count                             : 32;  
-             uint32_t total_processed_byte_count                              : 32;  
-             uint32_t reserved_24a                                            :  3,  
-                      get_queue_1k_stats_status_to_follow                     :  1,  
-                      hole_count                                              : 16,  
-                      late_receive_mpdu_count                                 : 12;  
-             uint32_t looping_count                                           :  4,  
-                      reserved_25a                                            :  4,  
-                      aging_drop_interval                                     :  8,  
-                      aging_drop_mpdu_count                                   : 16;  
+             uint32_t reserved_2                                              : 10,
+                      current_index                                           : 10,
+                      ssn                                                     : 12;
+             uint32_t pn_31_0                                                 : 32;
+             uint32_t pn_63_32                                                : 32;
+             uint32_t pn_95_64                                                : 32;
+             uint32_t pn_127_96                                               : 32;
+             uint32_t last_rx_enqueue_timestamp                               : 32;
+             uint32_t last_rx_dequeue_timestamp                               : 32;
+             uint32_t rx_bitmap_31_0                                          : 32;
+             uint32_t rx_bitmap_63_32                                         : 32;
+             uint32_t rx_bitmap_95_64                                         : 32;
+             uint32_t rx_bitmap_127_96                                        : 32;
+             uint32_t rx_bitmap_159_128                                       : 32;
+             uint32_t rx_bitmap_191_160                                       : 32;
+             uint32_t rx_bitmap_223_192                                       : 32;
+             uint32_t rx_bitmap_255_224                                       : 32;
+             uint32_t rx_bitmap_287_256                                       : 32;
+             uint32_t current_msdu_count                                      : 25,
+                      current_mpdu_count                                      :  7;
+             uint32_t duplicate_count                                         : 16,
+                      forward_due_to_bar_count                                :  6,
+                      timeout_count                                           :  6,
+                      window_jump_2k                                          :  4;
+             uint32_t bar_received_count                                      :  8,
+                      frames_in_order_count                                   : 24;
+             uint32_t mpdu_frames_processed_count                             : 32;
+             uint32_t msdu_frames_processed_count                             : 32;
+             uint32_t total_processed_byte_count                              : 32;
+             uint32_t reserved_24a                                            :  3,
+                      get_queue_1k_stats_status_to_follow                     :  1,
+                      hole_count                                              : 16,
+                      late_receive_mpdu_count                                 : 12;
+             uint32_t looping_count                                           :  4,
+                      reserved_25a                                            :  4,
+                      aging_drop_interval                                     :  8,
+                      aging_drop_mpdu_count                                   : 16;
 #endif
 };
 

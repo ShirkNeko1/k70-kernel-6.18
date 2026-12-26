@@ -328,7 +328,7 @@ found:
 	 * Found it -- move to the front on the connection list.
 	 */
 	if(lcs == ocs) {
- 		/* found at most recently used */
+		/* found at most recently used */
 	} else if (cs == ocs) {
 		/* found at least recently used */
 		comp->xmit_oldest = lcs->cs_this;
@@ -485,7 +485,7 @@ found:
 	 * Found it -- move to the front on the connection list.
 	 */
 	if(lcs == ocs) {
- 		/* found at most recently used */
+		/* found at most recently used */
 	} else if (cs == ocs) {
 		/* found at least recently used */
 		comp->xmit_oldest = lcs->cs_this;
@@ -513,7 +513,7 @@ found:
 	 || (ip->ihl > 5 && memcmp(ip+1,cs->cs_ipopt,((ip->ihl)-5)*4) != 0)) {
 		goto uncompressed;
 	}
-	
+
 	//memcpy(&cs->cs_ip, ip, 20);
 	//memcpy(&cs->cs_udp, uh, 8);
 
@@ -585,7 +585,7 @@ int dlhc_compress(struct dlhc *comp, unsigned char *icp, int isize,
 		return __dlhc_compress_udp(comp + 1, icp, isize, ocp, cpp, compress_cid);
 	}
 
-	return isize;	
+	return isize;
 }
 
 static int __dlhc_uncompress_tcp(struct dlhc *comp, unsigned char *icp, int isize)

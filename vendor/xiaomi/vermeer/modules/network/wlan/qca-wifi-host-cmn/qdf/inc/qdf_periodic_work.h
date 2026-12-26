@@ -138,4 +138,3 @@ static inline void qdf_periodic_work_feature_deinit(void) { }
 #endif /* WLAN_PERIODIC_WORK_DEBUG */
 
 #endif /* __QDF_PERIODIC_WORK_H */
-

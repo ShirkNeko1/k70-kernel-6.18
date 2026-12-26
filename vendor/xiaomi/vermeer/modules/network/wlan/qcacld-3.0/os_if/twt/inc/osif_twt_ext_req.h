@@ -371,4 +371,3 @@ osif_twt_send_responder_disable_per_vdev(struct wlan_objmgr_psoc *psoc,
 }
 #endif
 #endif /* _OSIF_TWT_EXT_REQ_H_ */
-

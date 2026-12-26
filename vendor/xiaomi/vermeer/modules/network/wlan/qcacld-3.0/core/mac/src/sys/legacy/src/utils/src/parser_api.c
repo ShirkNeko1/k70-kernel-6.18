@@ -14845,9 +14845,10 @@ QDF_STATUS populate_rv_mlo_ie(struct wlan_objmgr_vdev *vdev,
 	mlo_ie->medium_sync_delay_info_present = 0;
 	mlo_ie->mld_id_present = 0;
 
+	mld_addr = (struct qdf_mac_addr *)wlan_vdev_mlme_get_mldaddr(vdev);
+	if (!mld_addr)
+		return QDF_STATUS_E_NULL_VALUE;
 	if (mlo_ie->mld_mac_address_present) {
-		mld_addr =
-		    (struct qdf_mac_addr *)wlan_vdev_mlme_get_mldaddr(vdev);
 		qdf_mem_copy(&mlo_ie->mld_mac_addr,
 			     mld_addr,
 			     QDF_MAC_ADDR_SIZE);

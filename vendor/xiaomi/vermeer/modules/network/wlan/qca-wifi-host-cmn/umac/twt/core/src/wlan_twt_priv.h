@@ -223,4 +223,3 @@ static inline void twt_lock_release(qdf_mutex_t *twt_lock)
 #endif /* WLAN_TWT_SPINLOCK */
 
 #endif /* End  of _WLAN_TWT_PRIV_H_ */
-

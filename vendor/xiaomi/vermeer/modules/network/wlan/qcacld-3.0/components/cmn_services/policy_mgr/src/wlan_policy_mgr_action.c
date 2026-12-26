@@ -2173,15 +2173,15 @@ user_freq_check:
 	else
 		pcl_len = 1;
 	/* In some country code (JP), the GO PCL has zero channels due to
- 	* all 5 GHz channel are DFS or indoor only after STA disconnect.
- 	* Then when STA disconnect, driver has to move SAP/GO to 2.4 GHz
- 	* channel, so add one 2.4 GHz channel for last choice if no PCL
- 	* channel on 5 GHz.
- 	*/
+	* all 5 GHz channel are DFS or indoor only after STA disconnect.
+	* Then when STA disconnect, driver has to move SAP/GO to 2.4 GHz
+	* channel, so add one 2.4 GHz channel for last choice if no PCL
+	* channel on 5 GHz.
+	*/
 
 	 if (pcl_len == 1 && policy_mgr_get_connection_count(psoc) == 1 &&
- 		(wlan_reg_is_dfs_for_freq(pm_ctx->pdev, curr_sap_freq) ||
- 		wlan_reg_is_freq_indoor(pm_ctx->pdev, curr_sap_freq)))
+		(wlan_reg_is_dfs_for_freq(pm_ctx->pdev, curr_sap_freq) ||
+		wlan_reg_is_freq_indoor(pm_ctx->pdev, curr_sap_freq)))
 		pcl_channels[pcl_len++] = PM_24_GHZ_CH_FREQ_6;
 
 	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, cur_sap_vdev_id,

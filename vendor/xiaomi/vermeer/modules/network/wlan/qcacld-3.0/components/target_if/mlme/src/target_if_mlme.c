@@ -71,4 +71,3 @@ target_if_mlme_register_tx_ops(struct wlan_mlme_tx_ops *tx_ops)
 	tx_ops->send_csa_event_status_ind =
 		target_if_mlme_send_csa_event_status_ind;
 }
-

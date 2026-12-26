@@ -43,4 +43,3 @@
 #endif
 
 #endif /* __CFG_FWOL_H */
-

@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _TX_RATE_STATS_INFO_H_
 #define _TX_RATE_STATS_INFO_H_
@@ -28,29 +28,29 @@
 
 struct tx_rate_stats_info {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t tx_rate_stats_info_valid                                :  1,  
-                      transmit_bw                                             :  3,  
-                      transmit_pkt_type                                       :  4,  
-                      transmit_stbc                                           :  1,  
-                      transmit_ldpc                                           :  1,  
-                      transmit_sgi                                            :  2,  
-                      transmit_mcs                                            :  4,  
-                      ofdma_transmission                                      :  1,  
-                      tones_in_ru                                             : 12,  
-                      reserved_0a                                             :  3;  
-             uint32_t ppdu_transmission_tsf                                   : 32;  
+             uint32_t tx_rate_stats_info_valid                                :  1,
+                      transmit_bw                                             :  3,
+                      transmit_pkt_type                                       :  4,
+                      transmit_stbc                                           :  1,
+                      transmit_ldpc                                           :  1,
+                      transmit_sgi                                            :  2,
+                      transmit_mcs                                            :  4,
+                      ofdma_transmission                                      :  1,
+                      tones_in_ru                                             : 12,
+                      reserved_0a                                             :  3;
+             uint32_t ppdu_transmission_tsf                                   : 32;
 #else
-             uint32_t reserved_0a                                             :  3,  
-                      tones_in_ru                                             : 12,  
-                      ofdma_transmission                                      :  1,  
-                      transmit_mcs                                            :  4,  
-                      transmit_sgi                                            :  2,  
-                      transmit_ldpc                                           :  1,  
-                      transmit_stbc                                           :  1,  
-                      transmit_pkt_type                                       :  4,  
-                      transmit_bw                                             :  3,  
-                      tx_rate_stats_info_valid                                :  1;  
-             uint32_t ppdu_transmission_tsf                                   : 32;  
+             uint32_t reserved_0a                                             :  3,
+                      tones_in_ru                                             : 12,
+                      ofdma_transmission                                      :  1,
+                      transmit_mcs                                            :  4,
+                      transmit_sgi                                            :  2,
+                      transmit_ldpc                                           :  1,
+                      transmit_stbc                                           :  1,
+                      transmit_pkt_type                                       :  4,
+                      transmit_bw                                             :  3,
+                      tx_rate_stats_info_valid                                :  1;
+             uint32_t ppdu_transmission_tsf                                   : 32;
 #endif
 };
 

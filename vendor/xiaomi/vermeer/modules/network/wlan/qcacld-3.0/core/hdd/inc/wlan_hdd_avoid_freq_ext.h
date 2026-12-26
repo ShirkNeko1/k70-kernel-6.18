@@ -54,4 +54,3 @@ int wlan_hdd_cfg80211_avoid_freq_ext(struct wiphy *wiphy,
 static inline void wlan_hdd_cfg80211_avoid_freq_ext(void) {}
 #endif
 #endif
-

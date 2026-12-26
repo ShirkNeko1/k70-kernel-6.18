@@ -2803,4 +2803,3 @@ wma_get_mlo_sap_emlsr(struct wmi_unified *wmi_handle)
 int wma_peer_sta_kickout(struct cdp_ctrl_objmgr_psoc *cpsoc,
 			 uint16_t pdev_id, uint8_t *macaddr);
 #endif
-

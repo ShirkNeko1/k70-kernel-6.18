@@ -92,4 +92,3 @@ int32_t hdd_cfg80211_get_sta_info_cmd(struct wiphy *wiphy,
 #endif /* FEATURE_STATION_INFO */
 
 #endif /* __WLAN_HDD_STATION_INFO_H */
-

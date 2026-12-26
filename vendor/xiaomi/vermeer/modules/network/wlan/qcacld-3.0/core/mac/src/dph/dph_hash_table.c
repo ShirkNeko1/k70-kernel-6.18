@@ -391,5 +391,3 @@ QDF_STATUS dph_delete_hash_entry(struct mac_context *mac, tSirMacAddr staAddr,
 
 	return QDF_STATUS_SUCCESS;
 }
-
-

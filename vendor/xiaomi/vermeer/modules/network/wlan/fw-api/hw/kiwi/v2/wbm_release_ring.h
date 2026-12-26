@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _WBM_RELEASE_RING_H_
 #define _WBM_RELEASE_RING_H_
@@ -30,30 +30,30 @@
 struct wbm_release_ring {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
              struct   buffer_addr_info                                          released_buff_or_desc_addr_info;
-             uint32_t release_source_module                                   :  3,  
-                      reserved_2a                                             :  3,  
-                      buffer_or_desc_type                                     :  3,  
-                      reserved_2b                                             : 22,  
-                      wbm_internal_error                                      :  1;  
-             uint32_t reserved_3a                                             : 32;  
-             uint32_t reserved_4a                                             : 32;  
-             uint32_t reserved_5a                                             : 32;  
-             uint32_t reserved_6a                                             : 32;  
-             uint32_t reserved_7a                                             : 28,  
-                      looping_count                                           :  4;  
+             uint32_t release_source_module                                   :  3,
+                      reserved_2a                                             :  3,
+                      buffer_or_desc_type                                     :  3,
+                      reserved_2b                                             : 22,
+                      wbm_internal_error                                      :  1;
+             uint32_t reserved_3a                                             : 32;
+             uint32_t reserved_4a                                             : 32;
+             uint32_t reserved_5a                                             : 32;
+             uint32_t reserved_6a                                             : 32;
+             uint32_t reserved_7a                                             : 28,
+                      looping_count                                           :  4;
 #else
              struct   buffer_addr_info                                          released_buff_or_desc_addr_info;
-             uint32_t wbm_internal_error                                      :  1,  
-                      reserved_2b                                             : 22,  
-                      buffer_or_desc_type                                     :  3,  
-                      reserved_2a                                             :  3,  
-                      release_source_module                                   :  3;  
-             uint32_t reserved_3a                                             : 32;  
-             uint32_t reserved_4a                                             : 32;  
-             uint32_t reserved_5a                                             : 32;  
-             uint32_t reserved_6a                                             : 32;  
-             uint32_t looping_count                                           :  4,  
-                      reserved_7a                                             : 28;  
+             uint32_t wbm_internal_error                                      :  1,
+                      reserved_2b                                             : 22,
+                      buffer_or_desc_type                                     :  3,
+                      reserved_2a                                             :  3,
+                      release_source_module                                   :  3;
+             uint32_t reserved_3a                                             : 32;
+             uint32_t reserved_4a                                             : 32;
+             uint32_t reserved_5a                                             : 32;
+             uint32_t reserved_6a                                             : 32;
+             uint32_t looping_count                                           :  4,
+                      reserved_7a                                             : 28;
 #endif
 };
 

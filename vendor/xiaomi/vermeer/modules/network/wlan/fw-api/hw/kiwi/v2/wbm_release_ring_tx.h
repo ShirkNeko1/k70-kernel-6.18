@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _WBM_RELEASE_RING_TX_H_
 #define _WBM_RELEASE_RING_TX_H_
@@ -31,56 +31,56 @@
 struct wbm_release_ring_tx {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
              struct   buffer_addr_info                                          released_buff_or_desc_addr_info;
-             uint32_t release_source_module                                   :  3,  
-                      bm_action                                               :  3,  
-                      buffer_or_desc_type                                     :  3,  
-                      first_msdu_index                                        :  4,  
-                      tqm_release_reason                                      :  4,  
-                      rbm_override_valid                                      :  1,  
-                      rbm_override                                            :  4,  
-                      reserved_2a                                             :  7,  
-                      cache_id                                                :  1,  
-                      cookie_conversion_status                                :  1,  
-                      wbm_internal_error                                      :  1;  
-             uint32_t tqm_status_number                                       : 24,  
-                      transmit_count                                          :  7,  
-                      sw_release_details_valid                                :  1;  
-             uint32_t ack_frame_rssi                                          :  8,  
-                      first_msdu                                              :  1,  
-                      last_msdu                                               :  1,  
-                      fw_tx_notify_frame                                      :  3,  
-                      buffer_timestamp                                        : 19;  
+             uint32_t release_source_module                                   :  3,
+                      bm_action                                               :  3,
+                      buffer_or_desc_type                                     :  3,
+                      first_msdu_index                                        :  4,
+                      tqm_release_reason                                      :  4,
+                      rbm_override_valid                                      :  1,
+                      rbm_override                                            :  4,
+                      reserved_2a                                             :  7,
+                      cache_id                                                :  1,
+                      cookie_conversion_status                                :  1,
+                      wbm_internal_error                                      :  1;
+             uint32_t tqm_status_number                                       : 24,
+                      transmit_count                                          :  7,
+                      sw_release_details_valid                                :  1;
+             uint32_t ack_frame_rssi                                          :  8,
+                      first_msdu                                              :  1,
+                      last_msdu                                               :  1,
+                      fw_tx_notify_frame                                      :  3,
+                      buffer_timestamp                                        : 19;
              struct   tx_rate_stats_info                                        tx_rate_stats;
-             uint32_t sw_peer_id                                              : 16,  
-                      tid                                                     :  4,  
-                      tqm_status_number_31_24                                 :  8,  
-                      looping_count                                           :  4;  
+             uint32_t sw_peer_id                                              : 16,
+                      tid                                                     :  4,
+                      tqm_status_number_31_24                                 :  8,
+                      looping_count                                           :  4;
 #else
              struct   buffer_addr_info                                          released_buff_or_desc_addr_info;
-             uint32_t wbm_internal_error                                      :  1,  
-                      cookie_conversion_status                                :  1,  
-                      cache_id                                                :  1,  
-                      reserved_2a                                             :  7,  
-                      rbm_override                                            :  4,  
-                      rbm_override_valid                                      :  1,  
-                      tqm_release_reason                                      :  4,  
-                      first_msdu_index                                        :  4,  
-                      buffer_or_desc_type                                     :  3,  
-                      bm_action                                               :  3,  
-                      release_source_module                                   :  3;  
-             uint32_t sw_release_details_valid                                :  1,  
-                      transmit_count                                          :  7,  
-                      tqm_status_number                                       : 24;  
-             uint32_t buffer_timestamp                                        : 19,  
-                      fw_tx_notify_frame                                      :  3,  
-                      last_msdu                                               :  1,  
-                      first_msdu                                              :  1,  
-                      ack_frame_rssi                                          :  8;  
+             uint32_t wbm_internal_error                                      :  1,
+                      cookie_conversion_status                                :  1,
+                      cache_id                                                :  1,
+                      reserved_2a                                             :  7,
+                      rbm_override                                            :  4,
+                      rbm_override_valid                                      :  1,
+                      tqm_release_reason                                      :  4,
+                      first_msdu_index                                        :  4,
+                      buffer_or_desc_type                                     :  3,
+                      bm_action                                               :  3,
+                      release_source_module                                   :  3;
+             uint32_t sw_release_details_valid                                :  1,
+                      transmit_count                                          :  7,
+                      tqm_status_number                                       : 24;
+             uint32_t buffer_timestamp                                        : 19,
+                      fw_tx_notify_frame                                      :  3,
+                      last_msdu                                               :  1,
+                      first_msdu                                              :  1,
+                      ack_frame_rssi                                          :  8;
              struct   tx_rate_stats_info                                        tx_rate_stats;
-             uint32_t looping_count                                           :  4,  
-                      tqm_status_number_31_24                                 :  8,  
-                      tid                                                     :  4,  
-                      sw_peer_id                                              : 16;  
+             uint32_t looping_count                                           :  4,
+                      tqm_status_number_31_24                                 :  8,
+                      tid                                                     :  4,
+                      sw_peer_id                                              : 16;
 #endif
 };
 

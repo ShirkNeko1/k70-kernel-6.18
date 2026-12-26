@@ -50,4 +50,3 @@ static inline QDF_STATUS osif_twt_register_cb(void)
 
 #endif
 #endif /* _OSIF_TWT_UTIL_H_ */
-

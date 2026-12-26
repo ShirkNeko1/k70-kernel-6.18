@@ -228,4 +228,3 @@ struct hostdef_s *QCA9984_HOSTdef;
 #endif /* QCA9984_HEADERS_DEF */
 qdf_export_symbol(QCA9984_TARGETdef);
 qdf_export_symbol(QCA9984_HOSTdef);
-

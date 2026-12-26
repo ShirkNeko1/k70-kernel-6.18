@@ -72,4 +72,3 @@ target_if_twt_disable_req(struct wlan_objmgr_psoc *psoc,
 
 	return ret;
 }
-

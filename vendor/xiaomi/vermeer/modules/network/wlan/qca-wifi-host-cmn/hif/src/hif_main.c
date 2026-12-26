@@ -1540,6 +1540,10 @@ QDF_STATUS hif_try_complete_tasks(struct hif_softc *scn)
 	uint32_t task_drain_wait_cnt = 0;
 	int tasklet = 0, grp_tasklet = 0, work = 0, oom_work = 0;
 
+#if defined(CONFIG_PCIE_QCOM_VERMEER_DRV) && defined(QCA_WIFI_KIWI) && \
+	defined(FEATURE_HAL_DELAYED_REG_WRITE)
+	hal_vermeer_kick_writes(scn->hal_soc);
+#endif
 	while ((tasklet = hif_get_num_active_tasklets(scn)) ||
 	       (grp_tasklet = hif_get_num_active_grp_tasklets(scn)) ||
 	       (work = hif_get_num_pending_work(scn)) ||
@@ -1547,6 +1551,11 @@ QDF_STATUS hif_try_complete_tasks(struct hif_softc *scn)
 		if (++task_drain_wait_cnt > HIF_TASK_DRAIN_WAIT_CNT) {
 			hif_err("pending tasklets %d grp tasklets %d work %d oom work %d",
 				tasklet, grp_tasklet, work, oom_work);
+#if defined(CONFIG_PCIE_QCOM_VERMEER_DRV) && defined(QCA_WIFI_KIWI) && \
+	defined(FEATURE_HAL_DELAYED_REG_WRITE)
+			if (!tasklet && !grp_tasklet && work)
+				return QDF_STATUS_E_FAULT;
+#endif
 			/*
 			 * There is chance of OOM thread getting scheduled
 			 * continuously or execution get delayed during low
@@ -1585,11 +1594,20 @@ QDF_STATUS hif_try_complete_dp_tasks(struct hif_opaque_softc *hif_ctx)
 	uint32_t task_drain_wait_cnt = 0;
 	int grp_tasklet = 0, work = 0;
 
+#if defined(CONFIG_PCIE_QCOM_VERMEER_DRV) && defined(QCA_WIFI_KIWI) && \
+	defined(FEATURE_HAL_DELAYED_REG_WRITE)
+	hal_vermeer_kick_writes(scn->hal_soc);
+#endif
 	while ((grp_tasklet = hif_get_num_active_grp_tasklets(scn)) ||
 	       (work = hif_get_num_pending_work(scn))) {
 		if (++task_drain_wait_cnt > HIF_TASK_DRAIN_WAIT_CNT) {
 			hif_err("pending grp tasklets %d work %d",
 				grp_tasklet, work);
+#if defined(CONFIG_PCIE_QCOM_VERMEER_DRV) && defined(QCA_WIFI_KIWI) && \
+	defined(FEATURE_HAL_DELAYED_REG_WRITE)
+			if (!grp_tasklet && work)
+				return QDF_STATUS_E_FAULT;
+#endif
 			QDF_DEBUG_PANIC("Complete tasks takes more than %u ms: grp tasklets %d work %d",
 					HIF_TASK_DRAIN_WAIT_CNT * 10,
 					grp_tasklet, work);

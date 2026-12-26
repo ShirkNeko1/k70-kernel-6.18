@@ -60,4 +60,3 @@ typedef struct peer_mc_cp_stats peer_ext_cp_stats_t;
 typedef struct peer_adv_mc_cp_stats peer_ext_adv_cp_stats_t;
 
 #endif /* __WLAN_EXT_CP_STATS_TYPE_H__ */
-

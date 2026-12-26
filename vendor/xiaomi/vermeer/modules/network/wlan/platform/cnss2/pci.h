@@ -9,7 +9,6 @@
 
 #include <linux/cma.h>
 #include <linux/iommu.h>
-#include <linux/qcom-iommu-util.h>
 #include <linux/mhi.h>
 #if IS_ENABLED(CONFIG_MHI_BUS_MISC)
 #include <linux/mhi_misc.h>
@@ -19,6 +18,7 @@
 #endif
 #include <linux/of_reserved_mem.h>
 #include <linux/pci.h>
+#include <linux/soc/qcom/vermeer_pcie.h>
 #include <linux/sched_clock.h>
 #include <linux/version.h>
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 2, 0))
@@ -176,6 +176,24 @@ struct cnss_pci_data {
 	struct timer_list boot_debug_timer;
 	struct delayed_work time_sync_work;
 	u8 disable_pc;
+	bool vermeer_rc0;
+	bool vermeer_m3_reported;
+	raw_spinlock_t vermeer_mhi_io_lock;
+	bool vermeer_mhi_waking;
+	bool vermeer_mhi_stopping;
+	bool vermeer_dma_pending;
+	bool vermeer_isolated_sleep;
+	bool vermeer_host_stopped;
+	unsigned int vermeer_l1_users;
+	atomic_t vermeer_ecam_wakes;
+	unsigned int vermeer_force_wakes; /* mhi_ctrl->pm_lock */
+	struct completion vermeer_force_idle;
+	atomic_t vermeer_fw_fault;
+	struct completion vermeer_l1_idle;
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+	struct vermeer_pcie_wake vermeer_l1_wake;
+#endif
+	bool vermeer_sync_pending;
 	struct mutex bus_lock; /* mutex for suspend and resume bus */
 	struct cnss_pci_debug_reg *debug_reg;
 	struct cnss_misc_reg *wcss_reg;
@@ -188,6 +206,36 @@ struct cnss_pci_data {
 	bool is_smmu_fault;
 	unsigned long long smmu_fault_timestamp[SMMU_CB_MAX];
 	atomic_t id_mismatch_cnt;
+};
+
+/**
+ * struct rddm_table_info - rddm table info
+ * @base_address - Start offset of the file
+ * @actual_phys_address - phys addr offset of file
+ * @size - size of file
+ * @description - file description
+ * @file_name - name of file
+ */
+struct rddm_table_info {
+	u64 base_address;
+	u64 actual_phys_address;
+	u64 size;
+	char description[20];
+	char file_name[20];
+};
+
+#define MAX_RDDM_TABLE_SIZE (12)
+
+/**
+ * struct rddm_header - rddm header
+ * @version - header ver
+ * @header_size - size of header
+ * @rddm_table_info - array of rddm table info
+ */
+struct rddm_header {
+	u32 version;
+	u32 header_size;
+	struct rddm_table_info table_info[MAX_RDDM_TABLE_SIZE];
 };
 
 static inline void cnss_set_pci_priv(struct pci_dev *pci_dev, void *data)
@@ -345,4 +393,5 @@ int cnss_pci_get_user_msi_assignment(struct cnss_pci_data *pci_priv,
 				     u32 *base_vector);
 void cnss_register_iommu_fault_handler_irq(struct cnss_pci_data *pci_priv);
 void cnss_pci_start_xdump_timer(struct cnss_pci_data *pci_priv);
+void cnss_pci_notify_mhi_error(struct cnss_pci_data *pci_priv);
 #endif /* _CNSS_PCI_H */

@@ -22,6 +22,7 @@
   *
   */
 
+#include <net/gro.h>
 #include <wlan_dp_priv.h>
 #include <wlan_dp_main.h>
 #include <wlan_dp_txrx.h>
@@ -2019,4 +2020,3 @@ QDF_STATUS dp_rx_packet_cbk(void *dp_link_context,
 
 	return QDF_STATUS_SUCCESS;
 }
-

@@ -34,4 +34,3 @@ static inline uint32_t qdf_periodic_work_unit_test(void)
 #endif /* WLAN_PERIODIC_WORK_TEST */
 
 #endif /* __QDF_PERIODIC_WORK_TEST */
-

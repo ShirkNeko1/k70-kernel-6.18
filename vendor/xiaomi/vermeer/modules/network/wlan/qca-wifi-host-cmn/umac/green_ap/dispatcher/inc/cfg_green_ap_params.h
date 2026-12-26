@@ -193,4 +193,3 @@
 #endif
 
 #endif /* __CFG_GREEN_AP_PARAMS_H */
-

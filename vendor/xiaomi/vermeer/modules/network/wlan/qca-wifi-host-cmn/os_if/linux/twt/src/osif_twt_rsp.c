@@ -95,4 +95,3 @@ osif_twt_disable_complete_cb(struct wlan_objmgr_psoc *psoc,
 	osif_request_put(request);
 	return QDF_STATUS_SUCCESS;
 }
-

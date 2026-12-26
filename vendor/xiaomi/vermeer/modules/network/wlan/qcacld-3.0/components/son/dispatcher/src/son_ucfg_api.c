@@ -171,4 +171,3 @@ QDF_STATUS ucfg_son_del_ast(struct wlan_objmgr_vdev *vdev,
 
 	return wlan_son_del_ast(vdev, wds_macaddr, peer_macaddr);
 }
-

@@ -196,4 +196,3 @@ __qdf_slist_remove(struct qdf_slist *slist, struct qdf_slist_node *prev)
 }
 
 #endif /* __QDF_SLIST_H */
-

@@ -153,4 +153,3 @@ QDF_STATUS qdf_status_from_os_return(int rc)
 	}
 }
 qdf_export_symbol(qdf_status_from_os_return);
-

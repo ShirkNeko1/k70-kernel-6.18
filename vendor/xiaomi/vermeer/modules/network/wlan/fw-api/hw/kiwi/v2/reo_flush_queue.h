@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _REO_FLUSH_QUEUE_H_
 #define _REO_FLUSH_QUEUE_H_
@@ -32,32 +32,32 @@
 struct reo_flush_queue {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
              struct   uniform_reo_cmd_header                                    cmd_header;
-             uint32_t flush_desc_addr_31_0                                    : 32;  
-             uint32_t flush_desc_addr_39_32                                   :  8,  
-                      block_desc_addr_usage_after_flush                       :  1,  
-                      block_resource_index                                    :  2,  
-                      reserved_2a                                             : 21;  
-             uint32_t reserved_3a                                             : 32;  
-             uint32_t reserved_4a                                             : 32;  
-             uint32_t reserved_5a                                             : 32;  
-             uint32_t reserved_6a                                             : 32;  
-             uint32_t reserved_7a                                             : 32;  
-             uint32_t reserved_8a                                             : 32;  
-             uint32_t tlv64_padding                                           : 32;  
+             uint32_t flush_desc_addr_31_0                                    : 32;
+             uint32_t flush_desc_addr_39_32                                   :  8,
+                      block_desc_addr_usage_after_flush                       :  1,
+                      block_resource_index                                    :  2,
+                      reserved_2a                                             : 21;
+             uint32_t reserved_3a                                             : 32;
+             uint32_t reserved_4a                                             : 32;
+             uint32_t reserved_5a                                             : 32;
+             uint32_t reserved_6a                                             : 32;
+             uint32_t reserved_7a                                             : 32;
+             uint32_t reserved_8a                                             : 32;
+             uint32_t tlv64_padding                                           : 32;
 #else
              struct   uniform_reo_cmd_header                                    cmd_header;
-             uint32_t flush_desc_addr_31_0                                    : 32;  
-             uint32_t reserved_2a                                             : 21,  
-                      block_resource_index                                    :  2,  
-                      block_desc_addr_usage_after_flush                       :  1,  
-                      flush_desc_addr_39_32                                   :  8;  
-             uint32_t reserved_3a                                             : 32;  
-             uint32_t reserved_4a                                             : 32;  
-             uint32_t reserved_5a                                             : 32;  
-             uint32_t reserved_6a                                             : 32;  
-             uint32_t reserved_7a                                             : 32;  
-             uint32_t reserved_8a                                             : 32;  
-             uint32_t tlv64_padding                                           : 32;  
+             uint32_t flush_desc_addr_31_0                                    : 32;
+             uint32_t reserved_2a                                             : 21,
+                      block_resource_index                                    :  2,
+                      block_desc_addr_usage_after_flush                       :  1,
+                      flush_desc_addr_39_32                                   :  8;
+             uint32_t reserved_3a                                             : 32;
+             uint32_t reserved_4a                                             : 32;
+             uint32_t reserved_5a                                             : 32;
+             uint32_t reserved_6a                                             : 32;
+             uint32_t reserved_7a                                             : 32;
+             uint32_t reserved_8a                                             : 32;
+             uint32_t tlv64_padding                                           : 32;
 #endif
 };
 

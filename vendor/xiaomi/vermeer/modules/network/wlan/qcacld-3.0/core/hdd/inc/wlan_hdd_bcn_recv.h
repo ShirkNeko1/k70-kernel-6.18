@@ -90,4 +90,3 @@ void hdd_beacon_recv_pause_indication(hdd_handle_t hdd_handle,
 {
 }
 #endif
-

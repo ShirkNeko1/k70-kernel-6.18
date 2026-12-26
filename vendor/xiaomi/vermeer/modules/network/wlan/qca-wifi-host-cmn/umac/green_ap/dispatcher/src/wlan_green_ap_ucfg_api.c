@@ -308,4 +308,3 @@ bool ucfg_green_ap_get_debug_prints(struct wlan_objmgr_pdev *pdev)
 
 	return green_ap_ctx->dbg_enable;
 }
-

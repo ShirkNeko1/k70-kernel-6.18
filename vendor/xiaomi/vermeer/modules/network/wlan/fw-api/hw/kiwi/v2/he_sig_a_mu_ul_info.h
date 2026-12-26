@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _HE_SIG_A_MU_UL_INFO_H_
 #define _HE_SIG_A_MU_UL_INFO_H_
@@ -28,31 +28,31 @@
 
 struct he_sig_a_mu_ul_info {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t format_indication                                       :  1,  
-                      bss_color_id                                            :  6,  
-                      spatial_reuse                                           : 16,  
-                      reserved_0a                                             :  1,  
-                      transmit_bw                                             :  2,  
-                      reserved_0b                                             :  6;  
-             uint32_t txop_duration                                           :  7,  
-                      reserved_1a                                             :  9,  
-                      crc                                                     :  4,  
-                      tail                                                    :  6,  
-                      reserved_1b                                             :  5,  
-                      rx_integrity_check_passed                               :  1;  
+             uint32_t format_indication                                       :  1,
+                      bss_color_id                                            :  6,
+                      spatial_reuse                                           : 16,
+                      reserved_0a                                             :  1,
+                      transmit_bw                                             :  2,
+                      reserved_0b                                             :  6;
+             uint32_t txop_duration                                           :  7,
+                      reserved_1a                                             :  9,
+                      crc                                                     :  4,
+                      tail                                                    :  6,
+                      reserved_1b                                             :  5,
+                      rx_integrity_check_passed                               :  1;
 #else
-             uint32_t reserved_0b                                             :  6,  
-                      transmit_bw                                             :  2,  
-                      reserved_0a                                             :  1,  
-                      spatial_reuse                                           : 16,  
-                      bss_color_id                                            :  6,  
-                      format_indication                                       :  1;  
-             uint32_t rx_integrity_check_passed                               :  1,  
-                      reserved_1b                                             :  5,  
-                      tail                                                    :  6,  
-                      crc                                                     :  4,  
-                      reserved_1a                                             :  9,  
-                      txop_duration                                           :  7;  
+             uint32_t reserved_0b                                             :  6,
+                      transmit_bw                                             :  2,
+                      reserved_0a                                             :  1,
+                      spatial_reuse                                           : 16,
+                      bss_color_id                                            :  6,
+                      format_indication                                       :  1;
+             uint32_t rx_integrity_check_passed                               :  1,
+                      reserved_1b                                             :  5,
+                      tail                                                    :  6,
+                      crc                                                     :  4,
+                      reserved_1a                                             :  9,
+                      txop_duration                                           :  7;
 #endif
 };
 

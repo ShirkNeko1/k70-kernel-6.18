@@ -25,6 +25,7 @@
  */
 
 /* Include Files */
+#include <linux/of.h>
 #include <wbuff.h>
 #include "cfg_ucfg_api.h"
 #include <wlan_hdd_includes.h>
@@ -313,6 +314,23 @@
 
 int wlan_start_ret_val;
 static DECLARE_COMPLETION(wlan_start_comp);
+/* Keep the last nonblocking ON result without dereferencing a retiring psoc. */
+static const char *hdd_last_on = "none";
+static bool hdd_boot_skip;
+static bool hdd_keep_fw;
+
+static int hdd_on_status_get(char *buf, const struct kernel_param *kp)
+{
+	return scnprintf(buf, PAGE_SIZE, "last=%s boot_skip=%u keep_fw=%u\n",
+			 READ_ONCE(hdd_last_on), READ_ONCE(hdd_boot_skip),
+			 READ_ONCE(hdd_keep_fw));
+}
+
+static const struct kernel_param_ops hdd_on_status_ops = {
+	.get = hdd_on_status_get,
+};
+module_param_cb(on_status, &hdd_on_status_ops, NULL, 0444);
+
 static qdf_atomic_t wlan_hdd_state_fops_ref;
 #ifndef MODULE
 static struct gwlan_loader *wlan_loader;
@@ -11449,7 +11467,7 @@ static void hdd_delete_sta(struct hdd_adapter *adapter)
 
 	hdd_debug("[SSR] send restart supplicant");
 	/* event supplicant to restart */
-	cfg80211_del_sta(adapter->dev,
+	cfg80211_del_sta(adapter->dev->ieee80211_ptr,
 			 (const u8 *)&bcast_mac.bytes[0],
 			 GFP_KERNEL);
 }
@@ -15537,6 +15555,10 @@ static void hdd_psoc_idle_timeout_callback(void *priv)
 	if (wlan_hdd_validate_context(hdd_ctx))
 		return;
 
+	/* A nonblocking ON which won the race is draining this work. */
+	if (atomic_cmpxchg(&hdd_ctx->idle_shutdown_busy, 0, 1))
+		return;
+
 	hif_ctx = cds_get_context(QDF_MODULE_ID_HIF);
 	if (hif_ctx) {
 		/*
@@ -15558,6 +15580,7 @@ static void hdd_psoc_idle_timeout_callback(void *priv)
 	if (PLD_BUS_TYPE_PCIE == pld_get_bus_type(hdd_ctx->parent_dev) &&
 	    -EBUSY != ret)
 		cds_set_recovery_in_progress(false);
+	atomic_set_release(&hdd_ctx->idle_shutdown_busy, 0);
 }
 
 #ifdef WLAN_LOGGING_SOCK_SVC_ENABLE
@@ -15821,6 +15844,36 @@ static void hdd_init_epm_value_cfg(struct hdd_config *config,
 }
 #endif
 
+/*
+ * The Vermeer PCI pwrseq owns WLAN_EN. A timer-driven MHI shutdown
+ * cannot cycle the shared rails, so the next open never gets FW_READY.
+ * Keep runtime PM and normal interface teardown, but do not schedule
+ * full firmware shutdown at probe or after the last interface closes.
+ */
+static bool hdd_keep_kiwi_firmware(void)
+{
+#if defined(CONFIG_XIAOMI_VERMEER) && defined(QCA_WIFI_KIWI_V2)
+	struct device_node *np;
+	bool keep;
+	u32 mode;
+
+	if (!of_machine_is_compatible("xiaomi,vermeer"))
+		return false;
+
+	np = of_find_compatible_node(NULL, NULL, "qcom,cnss-kiwi");
+	if (!np)
+		return false;
+
+	keep = of_device_is_available(np) &&
+	       !of_property_read_bool(np, "firmware-managed-resources") &&
+	       !of_property_read_u32(np, "power-ctrl-mode", &mode) && mode == 2;
+	of_node_put(np);
+	return keep;
+#else
+	return false;
+#endif
+}
+
 /**
  * hdd_cfg_params_init() - Initialize hdd params in hdd_config structure
  * @hdd_ctx: Pointer to HDD context
@@ -15853,6 +15906,11 @@ static void hdd_cfg_params_init(struct hdd_context *hdd_ctx)
 
 	config->shutdown_bootskip = cfg_get(psoc,
 					    CFG_INTERFACE_CHANGE_WAIT_BOOT_SKIP);
+	WRITE_ONCE(hdd_keep_fw, hdd_keep_kiwi_firmware());
+	if (READ_ONCE(hdd_keep_fw)) {
+		config->shutdown_bootskip = true;
+		config->iface_change_wait_time = 0;
+	}
 
 	config->multicast_host_fw_msgs = cfg_get(psoc,
 						 CFG_MULTICAST_HOST_FW_MSGS);
@@ -15945,6 +16003,7 @@ struct hdd_context *hdd_context_create(struct device *dev)
 		goto err_out;
 	}
 
+	atomic_set(&hdd_ctx->idle_shutdown_busy, 0);
 	status = qdf_delayed_work_create(&hdd_ctx->psoc_idle_timeout_work,
 					 hdd_psoc_idle_timeout_callback,
 					 hdd_ctx);
@@ -19155,6 +19214,7 @@ QDF_STATUS hdd_psoc_create_vdevs(struct hdd_context *hdd_ctx)
 
 	ucfg_dp_try_set_rps_cpu_mask(hdd_ctx->psoc);
 
+	WRITE_ONCE(hdd_boot_skip, hdd_ctx->config->shutdown_bootskip);
 	if (driver_mode != QDF_GLOBAL_FTM_MODE &&
 	    driver_mode != QDF_GLOBAL_EPPING_MODE &&
 	    !hdd_ctx->config->shutdown_bootskip)
@@ -20479,7 +20539,7 @@ static void hdd_inform_wifi_on(void)
 }
 #endif
 
-static int hdd_validate_wlan_string(const char __user *user_buf)
+static int hdd_validate_wlan_string(const char __user *user_buf, size_t count)
 {
 	char buf[15];
 	int i;
@@ -20492,13 +20552,16 @@ static int hdd_validate_wlan_string(const char __user *user_buf)
 		[WLAN_FORCE_DISABLE_STR] = "FORCE_DISABLE"
 	};
 
-	if (copy_from_user(buf, user_buf, sizeof(buf))) {
-		pr_err("Failed to read buffer\n");
+	if (!count || count > sizeof(buf))
 		return -EINVAL;
-	}
+	if (copy_from_user(buf, user_buf, count))
+		return -EFAULT;
+	if (buf[count - 1] == '\0' || buf[count - 1] == '\n')
+		count--;
 
 	for (i = 0; i < ARRAY_SIZE(wlan_str); i++) {
-		if (qdf_str_ncmp(buf, wlan_str[i], strlen(wlan_str[i])) == 0)
+		if (count == strlen(wlan_str[i]) &&
+		    !memcmp(buf, wlan_str[i], count))
 			return i;
 	}
 
@@ -20629,6 +20692,21 @@ static int hdd_disable_wifi(struct hdd_context *hdd_ctx)
 }
 #endif /* FEATURE_CNSS_HW_SECURE_DISABLE */
 
+/*
+ * The HAL retries -EAGAIN. Never wait behind runtime resume or firmware
+ * shutdown on its ON path. Keep synchronous cancellation so a work item
+ * already dequeued cannot start shutdown just after ON returns.
+ */
+static int hdd_try_stop_idle_shutdown(struct hdd_context *hdd_ctx)
+{
+	if (!hdd_ctx || atomic_cmpxchg(&hdd_ctx->idle_shutdown_busy, 0, 1))
+		return -EAGAIN;
+
+	hdd_psoc_idle_timer_stop(hdd_ctx);
+	atomic_set_release(&hdd_ctx->idle_shutdown_busy, 0);
+	return 0;
+}
+
 static ssize_t wlan_hdd_state_ctrl_param_write(struct file *filp,
 						const char __user *user_buf,
 						size_t count,
@@ -20637,12 +20715,14 @@ static ssize_t wlan_hdd_state_ctrl_param_write(struct file *filp,
 	int id, ret;
 	unsigned long rc;
 	struct hdd_context *hdd_ctx;
+	bool nonblock_on;
 	bool is_wait_for_ready = false;
 	bool is_wlan_force_disabled;
 
 	hdd_enter();
 
-	id = hdd_validate_wlan_string(user_buf);
+	id = hdd_validate_wlan_string(user_buf, count);
+	nonblock_on = id == WLAN_ON_STR && (filp->f_flags & O_NONBLOCK);
 
 	switch (id) {
 	case WLAN_OFF_STR:
@@ -20687,7 +20767,21 @@ static ssize_t wlan_hdd_state_ctrl_param_write(struct file *filp,
 	hdd_info("is_driver_loaded %d is_driver_recovering %d",
 		 cds_is_driver_loaded(), cds_is_driver_recovering());
 
-	if (!cds_is_driver_loaded() || cds_is_driver_recovering()) {
+	if (nonblock_on) {
+		enum cds_driver_state state = cds_get_driver_state();
+
+		if (state & CDS_DRIVER_STATE_RECOVERING) {
+			WRITE_ONCE(hdd_last_on, "recovering");
+			return -EAGAIN;
+		}
+		if (!(state & CDS_DRIVER_STATE_LOADED)) {
+			WRITE_ONCE(hdd_last_on, "not_loaded");
+			return -EAGAIN;
+		}
+	} else if (!cds_is_driver_loaded() || cds_is_driver_recovering()) {
+		/* Let a nonblocking HAL enforce its own startup deadline. */
+		if (filp->f_flags & O_NONBLOCK)
+			return -EAGAIN;
 		rc = wait_for_completion_timeout(&wlan_start_comp,
 				msecs_to_jiffies(HDD_WLAN_START_WAIT_TIME));
 		if (!rc) {
@@ -20704,8 +20798,15 @@ static ssize_t wlan_hdd_state_ctrl_param_write(struct file *filp,
 	 * during the idle shutdown.
 	 */
 	hdd_ctx = cds_get_context(QDF_MODULE_ID_HDD);
-	if (hdd_ctx)
+	if (nonblock_on) {
+		ret = hdd_try_stop_idle_shutdown(hdd_ctx);
+		if (ret) {
+			WRITE_ONCE(hdd_last_on, hdd_ctx ? "idle_busy" : "no_context");
+			return ret;
+		}
+	} else if (hdd_ctx) {
 		hdd_psoc_idle_timer_stop(hdd_ctx);
+	}
 
 	if (id == WLAN_DISABLE_STR) {
 		if (!hdd_ctx) {
@@ -20733,6 +20834,8 @@ static ssize_t wlan_hdd_state_ctrl_param_write(struct file *filp,
 
 	if (id == WLAN_ON_STR)
 		hdd_inform_wifi_on();
+	if (nonblock_on)
+		WRITE_ONCE(hdd_last_on, "accepted");
 exit:
 	hdd_exit();
 	return count;
@@ -23859,6 +23962,8 @@ bool wlan_hdd_is_mlo_connection(struct wlan_hdd_link_info *link_info)
 module_init(hdd_module_init);
 module_exit(hdd_module_exit);
 
+MODULE_IMPORT_NS("CRYPTO_INTERNAL");
+MODULE_ALIAS("qca_cld3_kiwi_v2");
 MODULE_LICENSE("Dual BSD/GPL");
 MODULE_AUTHOR("Qualcomm Atheros, Inc.");
 MODULE_DESCRIPTION("WLAN HOST DEVICE DRIVER");

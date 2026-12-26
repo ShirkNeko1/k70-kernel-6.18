@@ -88,4 +88,3 @@ struct disa_encrypt_decrypt_resp_params {
 typedef void (*encrypt_decrypt_resp_callback)(void *cookie,
 	struct disa_encrypt_decrypt_resp_params *resp);
 #endif /* end  of _WLAN_DISA_PUBLIC_STRUCT_H_ */
-

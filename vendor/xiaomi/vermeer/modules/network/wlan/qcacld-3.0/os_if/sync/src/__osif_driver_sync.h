@@ -46,4 +46,3 @@ void osif_driver_sync_deinit(void);
 QDF_STATUS osif_driver_sync_dsc_psoc_create(struct dsc_psoc **out_dsc_psoc);
 
 #endif /* ____OSIF_DRIVER_SYNC_H */
-

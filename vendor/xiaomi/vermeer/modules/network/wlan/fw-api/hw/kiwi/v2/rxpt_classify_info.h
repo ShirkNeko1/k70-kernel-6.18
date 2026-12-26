@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _RXPT_CLASSIFY_INFO_H_
 #define _RXPT_CLASSIFY_INFO_H_
@@ -28,35 +28,35 @@
 
 struct rxpt_classify_info {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t reo_destination_indication                              :  5,  
-                      lmac_peer_id_msb                                        :  2,  
-                      use_flow_id_toeplitz_clfy                               :  1,  
-                      pkt_selection_fp_ucast_data                             :  1,  
-                      pkt_selection_fp_mcast_data                             :  1,  
-                      pkt_selection_fp_1000                                   :  1,  
-                      rxdma0_source_ring_selection                            :  3,  
-                      rxdma0_destination_ring_selection                       :  3,  
-                      mcast_echo_drop_enable                                  :  1,  
-                      wds_learning_detect_en                                  :  1,  
-                      intrabss_check_en                                       :  1,  
-                      use_ppe                                                 :  1,  
-                      ppe_routing_enable                                      :  1,  
-                      reserved_0b                                             : 10;  
+             uint32_t reo_destination_indication                              :  5,
+                      lmac_peer_id_msb                                        :  2,
+                      use_flow_id_toeplitz_clfy                               :  1,
+                      pkt_selection_fp_ucast_data                             :  1,
+                      pkt_selection_fp_mcast_data                             :  1,
+                      pkt_selection_fp_1000                                   :  1,
+                      rxdma0_source_ring_selection                            :  3,
+                      rxdma0_destination_ring_selection                       :  3,
+                      mcast_echo_drop_enable                                  :  1,
+                      wds_learning_detect_en                                  :  1,
+                      intrabss_check_en                                       :  1,
+                      use_ppe                                                 :  1,
+                      ppe_routing_enable                                      :  1,
+                      reserved_0b                                             : 10;
 #else
-             uint32_t reserved_0b                                             : 10,  
-                      ppe_routing_enable                                      :  1,  
-                      use_ppe                                                 :  1,  
-                      intrabss_check_en                                       :  1,  
-                      wds_learning_detect_en                                  :  1,  
-                      mcast_echo_drop_enable                                  :  1,  
-                      rxdma0_destination_ring_selection                       :  3,  
-                      rxdma0_source_ring_selection                            :  3,  
-                      pkt_selection_fp_1000                                   :  1,  
-                      pkt_selection_fp_mcast_data                             :  1,  
-                      pkt_selection_fp_ucast_data                             :  1,  
-                      use_flow_id_toeplitz_clfy                               :  1,  
-                      lmac_peer_id_msb                                        :  2,  
-                      reo_destination_indication                              :  5;  
+             uint32_t reserved_0b                                             : 10,
+                      ppe_routing_enable                                      :  1,
+                      use_ppe                                                 :  1,
+                      intrabss_check_en                                       :  1,
+                      wds_learning_detect_en                                  :  1,
+                      mcast_echo_drop_enable                                  :  1,
+                      rxdma0_destination_ring_selection                       :  3,
+                      rxdma0_source_ring_selection                            :  3,
+                      pkt_selection_fp_1000                                   :  1,
+                      pkt_selection_fp_mcast_data                             :  1,
+                      pkt_selection_fp_ucast_data                             :  1,
+                      use_flow_id_toeplitz_clfy                               :  1,
+                      lmac_peer_id_msb                                        :  2,
+                      reo_destination_indication                              :  5;
 #endif
 };
 

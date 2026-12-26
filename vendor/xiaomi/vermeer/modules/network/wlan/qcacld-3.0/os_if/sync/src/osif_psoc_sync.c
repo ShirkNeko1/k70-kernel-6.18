@@ -365,4 +365,3 @@ QDF_STATUS osif_psoc_sync_dsc_vdev_create(struct device *dev,
 
 	return status;
 }
-

@@ -55,7 +55,6 @@
 #include "lim_utils.h"
 #include "wlan_dp_ucfg_api.h"
 #include "wlan_hdd_data_stall_detection.h"
-#include "hwid.h"
 
 /*
  * cm_is_peer_preset_on_other_sta() - Check if peer exists on other STA
@@ -1625,8 +1624,6 @@ cm_disconnect_roam_invoke_fail(struct wlan_objmgr_vdev *vdev,
 	struct wlan_objmgr_psoc *psoc;
 	uint8_t vdev_id = wlan_vdev_get_id(vdev);
 	struct rso_config *rso_cfg;
-	uint32_t hw_country_ver = 0;
-	hw_country_ver = get_hw_country_version();
 
 	psoc = wlan_vdev_get_psoc(vdev);
 	if (!psoc) {
@@ -1670,7 +1667,6 @@ cm_disconnect_roam_invoke_fail(struct wlan_objmgr_vdev *vdev,
 	 * Send nud_failed_event to fwk, determine how to handle this event by fwk.
 	 */
 	if(ucfg_dp_is_nud_failure_event_notify(psoc) &&
-			((uint32_t)CountryCN == hw_country_ver) &&
 			(rso_cfg->roam_invoke_source == CM_ROAMING_NUD_FAILURE &&
 			(nud_disconnect || rso_cfg->is_forced_roaming))) {
 			rso_cfg->roam_invoke_source = CM_SOURCE_INVALID;

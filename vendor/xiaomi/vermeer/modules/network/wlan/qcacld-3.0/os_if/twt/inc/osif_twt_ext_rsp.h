@@ -164,4 +164,3 @@ osif_twt_ack_complete_cb(struct wlan_objmgr_psoc *psoc,
 
 #endif
 #endif /* _OSIF_TWT_RSP_H_ */
-

@@ -61,4 +61,3 @@ int wlan_hdd_cfg80211_get_concurrency_matrix(struct wiphy *wiphy,
 #endif /* FEATURE_CONCURRENCY_MATRIX */
 
 #endif /* __WLAN_HDD_CONCURRENCY_MATRIX_H */
-

@@ -74,4 +74,3 @@ struct cfg_values *cfg_psoc_get_values(struct wlan_objmgr_psoc *psoc);
 			(struct wlan_objmgr_psoc *)psoc)->id##_internal)
 
 #endif /* __I_CFG_H */
-

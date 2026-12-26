@@ -457,4 +457,3 @@ void target_if_pmo_set_wow_enable_ack_failed(struct wlan_objmgr_psoc *psoc)
 
 	return wmi_set_wow_enable_ack_failed(wmi_handle);
 }
-

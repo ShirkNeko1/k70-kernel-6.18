@@ -65,4 +65,3 @@
 	QDF_TRACE_INFO_RL_NO_FL(QDF_MODULE_ID_CMN_MLME, format, ## args)
 
 #endif    /* _WLAN_MLME_DBG_H_ */
-

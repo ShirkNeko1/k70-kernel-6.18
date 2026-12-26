@@ -262,4 +262,3 @@ ucfg_ll_sap_get_valid_freq_for_csa(struct wlan_objmgr_psoc *psoc,
 }
 #endif /* WLAN_FEATURE_LL_LT_SAP */
 #endif /* _WLAN_LL_SAP_UCFG_API_H_ */
-

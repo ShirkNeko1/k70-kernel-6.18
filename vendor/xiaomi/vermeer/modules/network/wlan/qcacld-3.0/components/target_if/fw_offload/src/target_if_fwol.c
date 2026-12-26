@@ -584,4 +584,3 @@ QDF_STATUS target_if_fwol_register_tx_ops(struct wlan_fwol_tx_ops *tx_ops)
 
 	return QDF_STATUS_SUCCESS;
 }
-

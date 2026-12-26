@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _HE_SIG_B2_OFDMA_INFO_H_
 #define _HE_SIG_B2_OFDMA_INFO_H_
@@ -28,29 +28,29 @@
 
 struct he_sig_b2_ofdma_info {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t sta_id                                                  : 11,  
-                      nsts                                                    :  3,  
-                      txbf                                                    :  1,  
-                      sta_mcs                                                 :  4,  
-                      sta_dcm                                                 :  1,  
-                      sta_coding                                              :  1,  
-                      reserved_0                                              : 10,  
-                      rx_integrity_check_passed                               :  1;  
-             uint32_t user_order                                              :  8,  
-                      cc_mask                                                 :  8,  
-                      reserved_1a                                             : 16;  
+             uint32_t sta_id                                                  : 11,
+                      nsts                                                    :  3,
+                      txbf                                                    :  1,
+                      sta_mcs                                                 :  4,
+                      sta_dcm                                                 :  1,
+                      sta_coding                                              :  1,
+                      reserved_0                                              : 10,
+                      rx_integrity_check_passed                               :  1;
+             uint32_t user_order                                              :  8,
+                      cc_mask                                                 :  8,
+                      reserved_1a                                             : 16;
 #else
-             uint32_t rx_integrity_check_passed                               :  1,  
-                      reserved_0                                              : 10,  
-                      sta_coding                                              :  1,  
-                      sta_dcm                                                 :  1,  
-                      sta_mcs                                                 :  4,  
-                      txbf                                                    :  1,  
-                      nsts                                                    :  3,  
-                      sta_id                                                  : 11;  
-             uint32_t reserved_1a                                             : 16,  
-                      cc_mask                                                 :  8,  
-                      user_order                                              :  8;  
+             uint32_t rx_integrity_check_passed                               :  1,
+                      reserved_0                                              : 10,
+                      sta_coding                                              :  1,
+                      sta_dcm                                                 :  1,
+                      sta_mcs                                                 :  4,
+                      txbf                                                    :  1,
+                      nsts                                                    :  3,
+                      sta_id                                                  : 11;
+             uint32_t reserved_1a                                             : 16,
+                      cc_mask                                                 :  8,
+                      user_order                                              :  8;
 #endif
 };
 

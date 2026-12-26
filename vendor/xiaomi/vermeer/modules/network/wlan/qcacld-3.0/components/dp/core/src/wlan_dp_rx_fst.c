@@ -812,4 +812,3 @@ void dp_fisa_cfg_init(struct wlan_dp_psoc_cfg *config,
 #else /* WLAN_SUPPORT_RX_FISA */
 
 #endif /* !WLAN_SUPPORT_RX_FISA */
-

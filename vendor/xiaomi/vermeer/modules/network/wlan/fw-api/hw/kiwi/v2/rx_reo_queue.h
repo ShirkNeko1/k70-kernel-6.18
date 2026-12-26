@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _RX_REO_QUEUE_H_
 #define _RX_REO_QUEUE_H_
@@ -30,140 +30,140 @@
 struct rx_reo_queue {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
              struct   uniform_descriptor_header                                 descriptor_header;
-             uint32_t receive_queue_number                                    : 16,  
-                      reserved_1b                                             : 16;  
-             uint32_t vld                                                     :  1,  
-                      associated_link_descriptor_counter                      :  2,  
-                      disable_duplicate_detection                             :  1,  
-                      soft_reorder_enable                                     :  1,  
-                      ac                                                      :  2,  
-                      bar                                                     :  1,  
-                      rty                                                     :  1,  
-                      chk_2k_mode                                             :  1,  
-                      oor_mode                                                :  1,  
-                      ba_window_size                                          : 10,  
-                      pn_check_needed                                         :  1,  
-                      pn_shall_be_even                                        :  1,  
-                      pn_shall_be_uneven                                      :  1,  
-                      pn_handling_enable                                      :  1,  
-                      pn_size                                                 :  2,  
-                      ignore_ampdu_flag                                       :  1,  
-                      reserved_2b                                             :  4;  
-             uint32_t svld                                                    :  1,  
-                      ssn                                                     : 12,  
-                      current_index                                           : 10,  
-                      seq_2k_error_detected_flag                              :  1,  
-                      pn_error_detected_flag                                  :  1,  
-                      reserved_3a                                             :  6,  
-                      pn_valid                                                :  1;  
-             uint32_t pn_31_0                                                 : 32;  
-             uint32_t pn_63_32                                                : 32;  
-             uint32_t pn_95_64                                                : 32;  
-             uint32_t pn_127_96                                               : 32;  
-             uint32_t last_rx_enqueue_timestamp                               : 32;  
-             uint32_t last_rx_dequeue_timestamp                               : 32;  
-             uint32_t ptr_to_next_aging_queue_31_0                            : 32;  
-             uint32_t ptr_to_next_aging_queue_39_32                           :  8,  
-                      reserved_11a                                            : 24;  
-             uint32_t ptr_to_previous_aging_queue_31_0                        : 32;  
-             uint32_t ptr_to_previous_aging_queue_39_32                       :  8,  
-                      statistics_counter_index                                :  6,  
-                      reserved_13a                                            : 18;  
-             uint32_t rx_bitmap_31_0                                          : 32;  
-             uint32_t rx_bitmap_63_32                                         : 32;  
-             uint32_t rx_bitmap_95_64                                         : 32;  
-             uint32_t rx_bitmap_127_96                                        : 32;  
-             uint32_t rx_bitmap_159_128                                       : 32;  
-             uint32_t rx_bitmap_191_160                                       : 32;  
-             uint32_t rx_bitmap_223_192                                       : 32;  
-             uint32_t rx_bitmap_255_224                                       : 32;  
-             uint32_t rx_bitmap_287_256                                       : 32;  
-             uint32_t current_mpdu_count                                      :  7,  
-                      current_msdu_count                                      : 25;  
-             uint32_t last_sn_reg_index                                       :  4,  
-                      timeout_count                                           :  6,  
-                      forward_due_to_bar_count                                :  6,  
-                      duplicate_count                                         : 16;  
-             uint32_t frames_in_order_count                                   : 24,  
-                      bar_received_count                                      :  8;  
-             uint32_t mpdu_frames_processed_count                             : 32;  
-             uint32_t msdu_frames_processed_count                             : 32;  
-             uint32_t total_processed_byte_count                              : 32;  
-             uint32_t late_receive_mpdu_count                                 : 12,  
-                      window_jump_2k                                          :  4,  
-                      hole_count                                              : 16;  
-             uint32_t aging_drop_mpdu_count                                   : 16,  
-                      aging_drop_interval                                     :  8,  
-                      reserved_30                                             :  8;  
-             uint32_t reserved_31                                             : 32;  
+             uint32_t receive_queue_number                                    : 16,
+                      reserved_1b                                             : 16;
+             uint32_t vld                                                     :  1,
+                      associated_link_descriptor_counter                      :  2,
+                      disable_duplicate_detection                             :  1,
+                      soft_reorder_enable                                     :  1,
+                      ac                                                      :  2,
+                      bar                                                     :  1,
+                      rty                                                     :  1,
+                      chk_2k_mode                                             :  1,
+                      oor_mode                                                :  1,
+                      ba_window_size                                          : 10,
+                      pn_check_needed                                         :  1,
+                      pn_shall_be_even                                        :  1,
+                      pn_shall_be_uneven                                      :  1,
+                      pn_handling_enable                                      :  1,
+                      pn_size                                                 :  2,
+                      ignore_ampdu_flag                                       :  1,
+                      reserved_2b                                             :  4;
+             uint32_t svld                                                    :  1,
+                      ssn                                                     : 12,
+                      current_index                                           : 10,
+                      seq_2k_error_detected_flag                              :  1,
+                      pn_error_detected_flag                                  :  1,
+                      reserved_3a                                             :  6,
+                      pn_valid                                                :  1;
+             uint32_t pn_31_0                                                 : 32;
+             uint32_t pn_63_32                                                : 32;
+             uint32_t pn_95_64                                                : 32;
+             uint32_t pn_127_96                                               : 32;
+             uint32_t last_rx_enqueue_timestamp                               : 32;
+             uint32_t last_rx_dequeue_timestamp                               : 32;
+             uint32_t ptr_to_next_aging_queue_31_0                            : 32;
+             uint32_t ptr_to_next_aging_queue_39_32                           :  8,
+                      reserved_11a                                            : 24;
+             uint32_t ptr_to_previous_aging_queue_31_0                        : 32;
+             uint32_t ptr_to_previous_aging_queue_39_32                       :  8,
+                      statistics_counter_index                                :  6,
+                      reserved_13a                                            : 18;
+             uint32_t rx_bitmap_31_0                                          : 32;
+             uint32_t rx_bitmap_63_32                                         : 32;
+             uint32_t rx_bitmap_95_64                                         : 32;
+             uint32_t rx_bitmap_127_96                                        : 32;
+             uint32_t rx_bitmap_159_128                                       : 32;
+             uint32_t rx_bitmap_191_160                                       : 32;
+             uint32_t rx_bitmap_223_192                                       : 32;
+             uint32_t rx_bitmap_255_224                                       : 32;
+             uint32_t rx_bitmap_287_256                                       : 32;
+             uint32_t current_mpdu_count                                      :  7,
+                      current_msdu_count                                      : 25;
+             uint32_t last_sn_reg_index                                       :  4,
+                      timeout_count                                           :  6,
+                      forward_due_to_bar_count                                :  6,
+                      duplicate_count                                         : 16;
+             uint32_t frames_in_order_count                                   : 24,
+                      bar_received_count                                      :  8;
+             uint32_t mpdu_frames_processed_count                             : 32;
+             uint32_t msdu_frames_processed_count                             : 32;
+             uint32_t total_processed_byte_count                              : 32;
+             uint32_t late_receive_mpdu_count                                 : 12,
+                      window_jump_2k                                          :  4,
+                      hole_count                                              : 16;
+             uint32_t aging_drop_mpdu_count                                   : 16,
+                      aging_drop_interval                                     :  8,
+                      reserved_30                                             :  8;
+             uint32_t reserved_31                                             : 32;
 #else
              struct   uniform_descriptor_header                                 descriptor_header;
-             uint32_t reserved_1b                                             : 16,  
-                      receive_queue_number                                    : 16;  
-             uint32_t reserved_2b                                             :  4,  
-                      ignore_ampdu_flag                                       :  1,  
-                      pn_size                                                 :  2,  
-                      pn_handling_enable                                      :  1,  
-                      pn_shall_be_uneven                                      :  1,  
-                      pn_shall_be_even                                        :  1,  
-                      pn_check_needed                                         :  1,  
-                      ba_window_size                                          : 10,  
-                      oor_mode                                                :  1,  
-                      chk_2k_mode                                             :  1,  
-                      rty                                                     :  1,  
-                      bar                                                     :  1,  
-                      ac                                                      :  2,  
-                      soft_reorder_enable                                     :  1,  
-                      disable_duplicate_detection                             :  1,  
-                      associated_link_descriptor_counter                      :  2,  
-                      vld                                                     :  1;  
-             uint32_t pn_valid                                                :  1,  
-                      reserved_3a                                             :  6,  
-                      pn_error_detected_flag                                  :  1,  
-                      seq_2k_error_detected_flag                              :  1,  
-                      current_index                                           : 10,  
-                      ssn                                                     : 12,  
-                      svld                                                    :  1;  
-             uint32_t pn_31_0                                                 : 32;  
-             uint32_t pn_63_32                                                : 32;  
-             uint32_t pn_95_64                                                : 32;  
-             uint32_t pn_127_96                                               : 32;  
-             uint32_t last_rx_enqueue_timestamp                               : 32;  
-             uint32_t last_rx_dequeue_timestamp                               : 32;  
-             uint32_t ptr_to_next_aging_queue_31_0                            : 32;  
-             uint32_t reserved_11a                                            : 24,  
-                      ptr_to_next_aging_queue_39_32                           :  8;  
-             uint32_t ptr_to_previous_aging_queue_31_0                        : 32;  
-             uint32_t reserved_13a                                            : 18,  
-                      statistics_counter_index                                :  6,  
-                      ptr_to_previous_aging_queue_39_32                       :  8;  
-             uint32_t rx_bitmap_31_0                                          : 32;  
-             uint32_t rx_bitmap_63_32                                         : 32;  
-             uint32_t rx_bitmap_95_64                                         : 32;  
-             uint32_t rx_bitmap_127_96                                        : 32;  
-             uint32_t rx_bitmap_159_128                                       : 32;  
-             uint32_t rx_bitmap_191_160                                       : 32;  
-             uint32_t rx_bitmap_223_192                                       : 32;  
-             uint32_t rx_bitmap_255_224                                       : 32;  
-             uint32_t rx_bitmap_287_256                                       : 32;  
-             uint32_t current_msdu_count                                      : 25,  
-                      current_mpdu_count                                      :  7;  
-             uint32_t duplicate_count                                         : 16,  
-                      forward_due_to_bar_count                                :  6,  
-                      timeout_count                                           :  6,  
-                      last_sn_reg_index                                       :  4;  
-             uint32_t bar_received_count                                      :  8,  
-                      frames_in_order_count                                   : 24;  
-             uint32_t mpdu_frames_processed_count                             : 32;  
-             uint32_t msdu_frames_processed_count                             : 32;  
-             uint32_t total_processed_byte_count                              : 32;  
-             uint32_t hole_count                                              : 16,  
-                      window_jump_2k                                          :  4,  
-                      late_receive_mpdu_count                                 : 12;  
-             uint32_t reserved_30                                             :  8,  
-                      aging_drop_interval                                     :  8,  
-                      aging_drop_mpdu_count                                   : 16;  
-             uint32_t reserved_31                                             : 32;  
+             uint32_t reserved_1b                                             : 16,
+                      receive_queue_number                                    : 16;
+             uint32_t reserved_2b                                             :  4,
+                      ignore_ampdu_flag                                       :  1,
+                      pn_size                                                 :  2,
+                      pn_handling_enable                                      :  1,
+                      pn_shall_be_uneven                                      :  1,
+                      pn_shall_be_even                                        :  1,
+                      pn_check_needed                                         :  1,
+                      ba_window_size                                          : 10,
+                      oor_mode                                                :  1,
+                      chk_2k_mode                                             :  1,
+                      rty                                                     :  1,
+                      bar                                                     :  1,
+                      ac                                                      :  2,
+                      soft_reorder_enable                                     :  1,
+                      disable_duplicate_detection                             :  1,
+                      associated_link_descriptor_counter                      :  2,
+                      vld                                                     :  1;
+             uint32_t pn_valid                                                :  1,
+                      reserved_3a                                             :  6,
+                      pn_error_detected_flag                                  :  1,
+                      seq_2k_error_detected_flag                              :  1,
+                      current_index                                           : 10,
+                      ssn                                                     : 12,
+                      svld                                                    :  1;
+             uint32_t pn_31_0                                                 : 32;
+             uint32_t pn_63_32                                                : 32;
+             uint32_t pn_95_64                                                : 32;
+             uint32_t pn_127_96                                               : 32;
+             uint32_t last_rx_enqueue_timestamp                               : 32;
+             uint32_t last_rx_dequeue_timestamp                               : 32;
+             uint32_t ptr_to_next_aging_queue_31_0                            : 32;
+             uint32_t reserved_11a                                            : 24,
+                      ptr_to_next_aging_queue_39_32                           :  8;
+             uint32_t ptr_to_previous_aging_queue_31_0                        : 32;
+             uint32_t reserved_13a                                            : 18,
+                      statistics_counter_index                                :  6,
+                      ptr_to_previous_aging_queue_39_32                       :  8;
+             uint32_t rx_bitmap_31_0                                          : 32;
+             uint32_t rx_bitmap_63_32                                         : 32;
+             uint32_t rx_bitmap_95_64                                         : 32;
+             uint32_t rx_bitmap_127_96                                        : 32;
+             uint32_t rx_bitmap_159_128                                       : 32;
+             uint32_t rx_bitmap_191_160                                       : 32;
+             uint32_t rx_bitmap_223_192                                       : 32;
+             uint32_t rx_bitmap_255_224                                       : 32;
+             uint32_t rx_bitmap_287_256                                       : 32;
+             uint32_t current_msdu_count                                      : 25,
+                      current_mpdu_count                                      :  7;
+             uint32_t duplicate_count                                         : 16,
+                      forward_due_to_bar_count                                :  6,
+                      timeout_count                                           :  6,
+                      last_sn_reg_index                                       :  4;
+             uint32_t bar_received_count                                      :  8,
+                      frames_in_order_count                                   : 24;
+             uint32_t mpdu_frames_processed_count                             : 32;
+             uint32_t msdu_frames_processed_count                             : 32;
+             uint32_t total_processed_byte_count                              : 32;
+             uint32_t hole_count                                              : 16,
+                      window_jump_2k                                          :  4,
+                      late_receive_mpdu_count                                 : 12;
+             uint32_t reserved_30                                             :  8,
+                      aging_drop_interval                                     :  8,
+                      aging_drop_mpdu_count                                   : 16;
+             uint32_t reserved_31                                             : 32;
 #endif
 };
 

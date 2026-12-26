@@ -39,24 +39,24 @@ extern "C" {
 #undef FALSE
 #endif
 
-#define TRUE   1    
-#define FALSE  0    
+#define TRUE   1
+#define FALSE  0
 
-#define  ON   1     
-#define  OFF  0     
+#define  ON   1
+#define  OFF  0
 
 #ifndef NULL
-  #define NULL  0     
+  #define NULL  0
 #endif
 
 #ifndef _ARM_ASM_
 #ifndef _BOOLEAN_DEFINED
 
-typedef  unsigned char      boolean;     
+typedef  unsigned char      boolean;
 #define _BOOLEAN_DEFINED
 #endif
 
-#if defined(DALSTDDEF_H)  
+#if defined(DALSTDDEF_H)
 #define _BOOLEAN_DEFINED
 #define _UINT32_DEFINED
 #define _UINT16_DEFINED
@@ -67,23 +67,23 @@ typedef  unsigned char      boolean;
 #define _UINT64_DEFINED
 #define _INT64_DEFINED
 #define _BYTE_DEFINED
-#endif  
+#endif
 
 #ifndef _UINT32_DEFINED
 
-typedef  unsigned long int  uint32;      
+typedef  unsigned long int  uint32;
 #define _UINT32_DEFINED
 #endif
 
 #ifndef _UINT16_DEFINED
 
-typedef  unsigned short     uint16;      
+typedef  unsigned short     uint16;
 #define _UINT16_DEFINED
 #endif
 
 #ifndef _UINT8_DEFINED
 
-typedef  unsigned char      uint8;       
+typedef  unsigned char      uint8;
 #define _UINT8_DEFINED
 #endif
 
@@ -101,37 +101,37 @@ typedef  signed short       int16;
 
 #ifndef _INT8_DEFINED
 
-typedef  signed char        int8;        
+typedef  signed char        int8;
 #define _INT8_DEFINED
 #endif
 
 #ifndef _BYTE_DEFINED
 
-typedef  unsigned char      byte;         
+typedef  unsigned char      byte;
 #define  _BYTE_DEFINED
 #endif
 
 typedef  unsigned short     word;
 
-typedef  unsigned long      dword;        
+typedef  unsigned long      dword;
 
 typedef  unsigned char      uint1;
 
 typedef  unsigned short     uint2;
 
-typedef  unsigned long      uint4;        
+typedef  unsigned long      uint4;
 
 typedef  signed char        int1;
 
 typedef  signed short       int2;
 
-typedef  long int           int4;         
+typedef  long int           int4;
 
 typedef  signed long        sint31;
 
 typedef  signed short       sint15;
 
-typedef  signed char        sint7; 
+typedef  signed char        sint7;
 
 typedef uint16 UWord16 ;
 typedef uint32 UWord32 ;
@@ -145,17 +145,17 @@ typedef int32  Vect32 ;
 
   #ifndef _INT64_DEFINED
 
-    typedef long long     int64;       
+    typedef long long     int64;
     #define _INT64_DEFINED
   #endif
   #ifndef _UINT64_DEFINED
 
-    typedef  unsigned long long  uint64;      
+    typedef  unsigned long long  uint64;
     #define _UINT64_DEFINED
   #endif
-#else  
+#else
 
-  #if (defined __GNUC__) 
+  #if (defined __GNUC__)
     #ifndef _INT64_DEFINED
       typedef long long           int64;
       #define _INT64_DEFINED
@@ -165,15 +165,15 @@ typedef int32  Vect32 ;
       #define _UINT64_DEFINED
     #endif
   #else
-    typedef  __int64              int64;        
+    typedef  __int64              int64;
     #ifndef _UINT64_DEFINED
-      typedef  unsigned __int64   uint64;       
+      typedef  unsigned __int64   uint64;
       #define _UINT64_DEFINED
     #endif
   #endif
-#endif  
+#endif
 
-#endif  
+#endif
 
 #ifdef __cplusplus
 }

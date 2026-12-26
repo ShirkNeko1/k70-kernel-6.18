@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _RX_REO_QUEUE_EXT_H_
 #define _RX_REO_QUEUE_EXT_H_
@@ -31,7 +31,7 @@
 struct rx_reo_queue_ext {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
              struct   uniform_descriptor_header                                 descriptor_header;
-             uint32_t reserved_1a                                             : 32;  
+             uint32_t reserved_1a                                             : 32;
              struct   rx_mpdu_link_ptr                                          mpdu_link_pointer_0;
              struct   rx_mpdu_link_ptr                                          mpdu_link_pointer_1;
              struct   rx_mpdu_link_ptr                                          mpdu_link_pointer_2;
@@ -49,7 +49,7 @@ struct rx_reo_queue_ext {
              struct   rx_mpdu_link_ptr                                          mpdu_link_pointer_14;
 #else
              struct   uniform_descriptor_header                                 descriptor_header;
-             uint32_t reserved_1a                                             : 32;  
+             uint32_t reserved_1a                                             : 32;
              struct   rx_mpdu_link_ptr                                          mpdu_link_pointer_0;
              struct   rx_mpdu_link_ptr                                          mpdu_link_pointer_1;
              struct   rx_mpdu_link_ptr                                          mpdu_link_pointer_2;

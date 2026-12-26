@@ -78,4 +78,3 @@ target_if_disa_register_ev_handlers(struct wlan_objmgr_psoc *psoc);
 QDF_STATUS
 target_if_disa_unregister_ev_handlers(struct wlan_objmgr_psoc *psoc);
 #endif
-

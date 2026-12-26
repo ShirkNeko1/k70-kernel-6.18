@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _HE_SIG_B1_MU_INFO_H_
 #define _HE_SIG_B1_MU_INFO_H_
@@ -28,13 +28,13 @@
 
 struct he_sig_b1_mu_info {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t ru_allocation                                           :  8,  
-                      reserved_0                                              : 23,  
-                      rx_integrity_check_passed                               :  1;  
+             uint32_t ru_allocation                                           :  8,
+                      reserved_0                                              : 23,
+                      rx_integrity_check_passed                               :  1;
 #else
-             uint32_t rx_integrity_check_passed                               :  1,  
-                      reserved_0                                              : 23,  
-                      ru_allocation                                           :  8;  
+             uint32_t rx_integrity_check_passed                               :  1,
+                      reserved_0                                              : 23,
+                      ru_allocation                                           :  8;
 #endif
 };
 

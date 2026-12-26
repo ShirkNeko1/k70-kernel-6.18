@@ -315,4 +315,3 @@ QDF_STATUS osif_driver_sync_dsc_psoc_create(struct dsc_psoc **out_dsc_psoc)
 
 	return status;
 }
-

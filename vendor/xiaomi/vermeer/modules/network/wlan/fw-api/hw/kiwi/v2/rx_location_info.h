@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _RX_LOCATION_INFO_H_
 #define _RX_LOCATION_INFO_H_
@@ -28,133 +28,133 @@
 
 struct rx_location_info {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t rx_location_info_valid                                  :  1,  
-                      rtt_hw_ifft_mode                                        :  1,  
-                      rtt_11az_mode                                           :  2,  
-                      reserved_0                                              :  4,  
-                      rtt_num_fac                                             :  8,  
-                      rtt_rx_chain_mask                                       :  8,  
-                      rtt_num_streams                                         :  8;  
-             uint32_t rtt_first_selected_chain                                :  8,  
-                      rtt_second_selected_chain                               :  8,  
-                      rtt_cfr_status                                          :  8,  
-                      rtt_cir_status                                          :  8;  
-             uint32_t rtt_che_buffer_pointer_low32                            : 32;  
-             uint32_t rtt_che_buffer_pointer_high8                            :  8,  
-                      reserved_3                                              :  8,  
-                      rtt_pkt_bw_vht                                          :  4,  
-                      rtt_pkt_bw_leg                                          :  4,  
-                      rtt_mcs_rate                                            :  8;  
-             uint32_t rtt_cfo_measurement                                     : 16,  
-                      rtt_preamble_type                                       :  8,  
-                      rtt_gi_type                                             :  8;  
-             uint32_t rx_start_ts                                             : 32;  
-             uint32_t rx_start_ts_upper                                       : 32;  
-             uint32_t rx_end_ts                                               : 32;  
-             uint32_t gain_chain0                                             : 16,  
-                      gain_chain1                                             : 16;  
-             uint32_t gain_chain2                                             : 16,  
-                      gain_chain3                                             : 16;  
-             uint32_t gain_report_status                                      :  8,  
-                      rtt_timing_backoff_sel                                  :  8,  
-                      rtt_fac_combined                                        : 16;  
-             uint32_t rtt_fac_0                                               : 16,  
-                      rtt_fac_1                                               : 16;  
-             uint32_t rtt_fac_2                                               : 16,  
-                      rtt_fac_3                                               : 16;  
-             uint32_t rtt_fac_4                                               : 16,  
-                      rtt_fac_5                                               : 16;  
-             uint32_t rtt_fac_6                                               : 16,  
-                      rtt_fac_7                                               : 16;  
-             uint32_t rtt_fac_8                                               : 16,  
-                      rtt_fac_9                                               : 16;  
-             uint32_t rtt_fac_10                                              : 16,  
-                      rtt_fac_11                                              : 16;  
-             uint32_t rtt_fac_12                                              : 16,  
-                      rtt_fac_13                                              : 16;  
-             uint32_t rtt_fac_14                                              : 16,  
-                      rtt_fac_15                                              : 16;  
-             uint32_t rtt_fac_16                                              : 16,  
-                      rtt_fac_17                                              : 16;  
-             uint32_t rtt_fac_18                                              : 16,  
-                      rtt_fac_19                                              : 16;  
-             uint32_t rtt_fac_20                                              : 16,  
-                      rtt_fac_21                                              : 16;  
-             uint32_t rtt_fac_22                                              : 16,  
-                      rtt_fac_23                                              : 16;  
-             uint32_t rtt_fac_24                                              : 16,  
-                      rtt_fac_25                                              : 16;  
-             uint32_t rtt_fac_26                                              : 16,  
-                      rtt_fac_27                                              : 16;  
-             uint32_t rtt_fac_28                                              : 16,  
-                      rtt_fac_29                                              : 16;  
-             uint32_t rtt_fac_30                                              : 16,  
-                      rtt_fac_31                                              : 16;  
-             uint32_t reserved_27a                                            : 32;  
+             uint32_t rx_location_info_valid                                  :  1,
+                      rtt_hw_ifft_mode                                        :  1,
+                      rtt_11az_mode                                           :  2,
+                      reserved_0                                              :  4,
+                      rtt_num_fac                                             :  8,
+                      rtt_rx_chain_mask                                       :  8,
+                      rtt_num_streams                                         :  8;
+             uint32_t rtt_first_selected_chain                                :  8,
+                      rtt_second_selected_chain                               :  8,
+                      rtt_cfr_status                                          :  8,
+                      rtt_cir_status                                          :  8;
+             uint32_t rtt_che_buffer_pointer_low32                            : 32;
+             uint32_t rtt_che_buffer_pointer_high8                            :  8,
+                      reserved_3                                              :  8,
+                      rtt_pkt_bw_vht                                          :  4,
+                      rtt_pkt_bw_leg                                          :  4,
+                      rtt_mcs_rate                                            :  8;
+             uint32_t rtt_cfo_measurement                                     : 16,
+                      rtt_preamble_type                                       :  8,
+                      rtt_gi_type                                             :  8;
+             uint32_t rx_start_ts                                             : 32;
+             uint32_t rx_start_ts_upper                                       : 32;
+             uint32_t rx_end_ts                                               : 32;
+             uint32_t gain_chain0                                             : 16,
+                      gain_chain1                                             : 16;
+             uint32_t gain_chain2                                             : 16,
+                      gain_chain3                                             : 16;
+             uint32_t gain_report_status                                      :  8,
+                      rtt_timing_backoff_sel                                  :  8,
+                      rtt_fac_combined                                        : 16;
+             uint32_t rtt_fac_0                                               : 16,
+                      rtt_fac_1                                               : 16;
+             uint32_t rtt_fac_2                                               : 16,
+                      rtt_fac_3                                               : 16;
+             uint32_t rtt_fac_4                                               : 16,
+                      rtt_fac_5                                               : 16;
+             uint32_t rtt_fac_6                                               : 16,
+                      rtt_fac_7                                               : 16;
+             uint32_t rtt_fac_8                                               : 16,
+                      rtt_fac_9                                               : 16;
+             uint32_t rtt_fac_10                                              : 16,
+                      rtt_fac_11                                              : 16;
+             uint32_t rtt_fac_12                                              : 16,
+                      rtt_fac_13                                              : 16;
+             uint32_t rtt_fac_14                                              : 16,
+                      rtt_fac_15                                              : 16;
+             uint32_t rtt_fac_16                                              : 16,
+                      rtt_fac_17                                              : 16;
+             uint32_t rtt_fac_18                                              : 16,
+                      rtt_fac_19                                              : 16;
+             uint32_t rtt_fac_20                                              : 16,
+                      rtt_fac_21                                              : 16;
+             uint32_t rtt_fac_22                                              : 16,
+                      rtt_fac_23                                              : 16;
+             uint32_t rtt_fac_24                                              : 16,
+                      rtt_fac_25                                              : 16;
+             uint32_t rtt_fac_26                                              : 16,
+                      rtt_fac_27                                              : 16;
+             uint32_t rtt_fac_28                                              : 16,
+                      rtt_fac_29                                              : 16;
+             uint32_t rtt_fac_30                                              : 16,
+                      rtt_fac_31                                              : 16;
+             uint32_t reserved_27a                                            : 32;
 #else
-             uint32_t rtt_num_streams                                         :  8,  
-                      rtt_rx_chain_mask                                       :  8,  
-                      rtt_num_fac                                             :  8,  
-                      reserved_0                                              :  4,  
-                      rtt_11az_mode                                           :  2,  
-                      rtt_hw_ifft_mode                                        :  1,  
-                      rx_location_info_valid                                  :  1;  
-             uint32_t rtt_cir_status                                          :  8,  
-                      rtt_cfr_status                                          :  8,  
-                      rtt_second_selected_chain                               :  8,  
-                      rtt_first_selected_chain                                :  8;  
-             uint32_t rtt_che_buffer_pointer_low32                            : 32;  
-             uint32_t rtt_mcs_rate                                            :  8,  
-                      rtt_pkt_bw_leg                                          :  4,  
-                      rtt_pkt_bw_vht                                          :  4,  
-                      reserved_3                                              :  8,  
-                      rtt_che_buffer_pointer_high8                            :  8;  
-             uint32_t rtt_gi_type                                             :  8,  
-                      rtt_preamble_type                                       :  8,  
-                      rtt_cfo_measurement                                     : 16;  
-             uint32_t rx_start_ts                                             : 32;  
-             uint32_t rx_start_ts_upper                                       : 32;  
-             uint32_t rx_end_ts                                               : 32;  
-             uint32_t gain_chain1                                             : 16,  
-                      gain_chain0                                             : 16;  
-             uint32_t gain_chain3                                             : 16,  
-                      gain_chain2                                             : 16;  
-             uint32_t rtt_fac_combined                                        : 16,  
-                      rtt_timing_backoff_sel                                  :  8,  
-                      gain_report_status                                      :  8;  
-             uint32_t rtt_fac_1                                               : 16,  
-                      rtt_fac_0                                               : 16;  
-             uint32_t rtt_fac_3                                               : 16,  
-                      rtt_fac_2                                               : 16;  
-             uint32_t rtt_fac_5                                               : 16,  
-                      rtt_fac_4                                               : 16;  
-             uint32_t rtt_fac_7                                               : 16,  
-                      rtt_fac_6                                               : 16;  
-             uint32_t rtt_fac_9                                               : 16,  
-                      rtt_fac_8                                               : 16;  
-             uint32_t rtt_fac_11                                              : 16,  
-                      rtt_fac_10                                              : 16;  
-             uint32_t rtt_fac_13                                              : 16,  
-                      rtt_fac_12                                              : 16;  
-             uint32_t rtt_fac_15                                              : 16,  
-                      rtt_fac_14                                              : 16;  
-             uint32_t rtt_fac_17                                              : 16,  
-                      rtt_fac_16                                              : 16;  
-             uint32_t rtt_fac_19                                              : 16,  
-                      rtt_fac_18                                              : 16;  
-             uint32_t rtt_fac_21                                              : 16,  
-                      rtt_fac_20                                              : 16;  
-             uint32_t rtt_fac_23                                              : 16,  
-                      rtt_fac_22                                              : 16;  
-             uint32_t rtt_fac_25                                              : 16,  
-                      rtt_fac_24                                              : 16;  
-             uint32_t rtt_fac_27                                              : 16,  
-                      rtt_fac_26                                              : 16;  
-             uint32_t rtt_fac_29                                              : 16,  
-                      rtt_fac_28                                              : 16;  
-             uint32_t rtt_fac_31                                              : 16,  
-                      rtt_fac_30                                              : 16;  
-             uint32_t reserved_27a                                            : 32;  
+             uint32_t rtt_num_streams                                         :  8,
+                      rtt_rx_chain_mask                                       :  8,
+                      rtt_num_fac                                             :  8,
+                      reserved_0                                              :  4,
+                      rtt_11az_mode                                           :  2,
+                      rtt_hw_ifft_mode                                        :  1,
+                      rx_location_info_valid                                  :  1;
+             uint32_t rtt_cir_status                                          :  8,
+                      rtt_cfr_status                                          :  8,
+                      rtt_second_selected_chain                               :  8,
+                      rtt_first_selected_chain                                :  8;
+             uint32_t rtt_che_buffer_pointer_low32                            : 32;
+             uint32_t rtt_mcs_rate                                            :  8,
+                      rtt_pkt_bw_leg                                          :  4,
+                      rtt_pkt_bw_vht                                          :  4,
+                      reserved_3                                              :  8,
+                      rtt_che_buffer_pointer_high8                            :  8;
+             uint32_t rtt_gi_type                                             :  8,
+                      rtt_preamble_type                                       :  8,
+                      rtt_cfo_measurement                                     : 16;
+             uint32_t rx_start_ts                                             : 32;
+             uint32_t rx_start_ts_upper                                       : 32;
+             uint32_t rx_end_ts                                               : 32;
+             uint32_t gain_chain1                                             : 16,
+                      gain_chain0                                             : 16;
+             uint32_t gain_chain3                                             : 16,
+                      gain_chain2                                             : 16;
+             uint32_t rtt_fac_combined                                        : 16,
+                      rtt_timing_backoff_sel                                  :  8,
+                      gain_report_status                                      :  8;
+             uint32_t rtt_fac_1                                               : 16,
+                      rtt_fac_0                                               : 16;
+             uint32_t rtt_fac_3                                               : 16,
+                      rtt_fac_2                                               : 16;
+             uint32_t rtt_fac_5                                               : 16,
+                      rtt_fac_4                                               : 16;
+             uint32_t rtt_fac_7                                               : 16,
+                      rtt_fac_6                                               : 16;
+             uint32_t rtt_fac_9                                               : 16,
+                      rtt_fac_8                                               : 16;
+             uint32_t rtt_fac_11                                              : 16,
+                      rtt_fac_10                                              : 16;
+             uint32_t rtt_fac_13                                              : 16,
+                      rtt_fac_12                                              : 16;
+             uint32_t rtt_fac_15                                              : 16,
+                      rtt_fac_14                                              : 16;
+             uint32_t rtt_fac_17                                              : 16,
+                      rtt_fac_16                                              : 16;
+             uint32_t rtt_fac_19                                              : 16,
+                      rtt_fac_18                                              : 16;
+             uint32_t rtt_fac_21                                              : 16,
+                      rtt_fac_20                                              : 16;
+             uint32_t rtt_fac_23                                              : 16,
+                      rtt_fac_22                                              : 16;
+             uint32_t rtt_fac_25                                              : 16,
+                      rtt_fac_24                                              : 16;
+             uint32_t rtt_fac_27                                              : 16,
+                      rtt_fac_26                                              : 16;
+             uint32_t rtt_fac_29                                              : 16,
+                      rtt_fac_28                                              : 16;
+             uint32_t rtt_fac_31                                              : 16,
+                      rtt_fac_30                                              : 16;
+             uint32_t reserved_27a                                            : 32;
 #endif
 };
 

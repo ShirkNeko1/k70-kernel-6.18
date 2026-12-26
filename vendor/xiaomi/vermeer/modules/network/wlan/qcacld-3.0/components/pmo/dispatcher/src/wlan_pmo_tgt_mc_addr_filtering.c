@@ -146,5 +146,3 @@ out:
 
 	return status;
 }
-
-

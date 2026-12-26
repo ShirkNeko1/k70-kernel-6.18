@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _RX_MSDU_END_H_
 #define _RX_MSDU_END_H_
@@ -30,313 +30,313 @@
 
 struct rx_msdu_end {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t rxpcu_mpdu_filter_in_category                           :  2,  
-                      sw_frame_group_id                                       :  7,  
-                      reserved_0                                              :  7,  
-                      phy_ppdu_id                                             : 16;  
-             uint32_t ip_hdr_chksum                                           : 16,  
-                      reported_mpdu_length                                    : 14,  
-                      reserved_1a                                             :  2;  
-             uint32_t reserved_2a                                             :  8,  
-                      cce_super_rule                                          :  6,  
-                      cce_classify_not_done_truncate                          :  1,  
-                      cce_classify_not_done_cce_dis                           :  1,  
-                      cumulative_l3_checksum                                  : 16;  
-             uint32_t rule_indication_31_0                                    : 32;  
-             uint32_t ipv6_options_crc                                        : 32;  
-             uint32_t da_offset                                               :  6,  
-                      sa_offset                                               :  6,  
-                      da_offset_valid                                         :  1,  
-                      sa_offset_valid                                         :  1,  
-                      reserved_5a                                             :  2,  
-                      l3_type                                                 : 16;  
-             uint32_t rule_indication_63_32                                   : 32;  
-             uint32_t tcp_seq_number                                          : 32;  
-             uint32_t tcp_ack_number                                          : 32;  
-             uint32_t tcp_flag                                                :  9,  
-                      lro_eligible                                            :  1,  
-                      reserved_9a                                             :  6,  
-                      window_size                                             : 16;  
-             uint32_t sa_sw_peer_id                                           : 16,  
-                      sa_idx_timeout                                          :  1,  
-                      da_idx_timeout                                          :  1,  
-                      to_ds                                                   :  1,  
-                      tid                                                     :  4,  
-                      sa_is_valid                                             :  1,  
-                      da_is_valid                                             :  1,  
-                      da_is_mcbc                                              :  1,  
-                      l3_header_padding                                       :  2,  
-                      first_msdu                                              :  1,  
-                      last_msdu                                               :  1,  
-                      fr_ds                                                   :  1,  
-                      ip_chksum_fail_copy                                     :  1;  
-             uint32_t sa_idx                                                  : 16,  
-                      da_idx_or_sw_peer_id                                    : 16;  
-             uint32_t msdu_drop                                               :  1,  
-                      reo_destination_indication                              :  5,  
-                      flow_idx                                                : 20,  
-                      use_ppe                                                 :  1,  
-                      __reserved_g_0003                                                :  2,  
-                      vlan_ctag_stripped                                      :  1,  
-                      vlan_stag_stripped                                      :  1,  
-                      fragment_flag                                           :  1;  
-             uint32_t fse_metadata                                            : 32;  
-             uint32_t cce_metadata                                            : 16,  
-                      tcp_udp_chksum                                          : 16;  
-             uint32_t aggregation_count                                       :  8,  
-                      flow_aggregation_continuation                           :  1,  
-                      fisa_timeout                                            :  1,  
-                      tcp_udp_chksum_fail_copy                                :  1,  
-                      msdu_limit_error                                        :  1,  
-                      flow_idx_timeout                                        :  1,  
-                      flow_idx_invalid                                        :  1,  
-                      cce_match                                               :  1,  
-                      amsdu_parser_error                                      :  1,  
-                      cumulative_ip_length                                    : 16;  
-             uint32_t key_id_octet                                            :  8,  
-                      reserved_16a                                            : 24;  
-             uint32_t reserved_17a                                            :  6,  
-                      service_code                                            :  9,  
-                      priority_valid                                          :  1,  
-                      intra_bss                                               :  1,  
-                      dest_chip_id                                            :  2,  
-                      multicast_echo                                          :  1,  
-                      wds_learning_event                                      :  1,  
-                      wds_roaming_event                                       :  1,  
-                      wds_keep_alive_event                                    :  1,  
-                      reserved_17b                                            :  9;  
-             uint32_t msdu_length                                             : 14,  
-                      stbc                                                    :  1,  
-                      ipsec_esp                                               :  1,  
-                      l3_offset                                               :  7,  
-                      ipsec_ah                                                :  1,  
-                      l4_offset                                               :  8;  
-             uint32_t msdu_number                                             :  8,  
-                      decap_format                                            :  2,  
-                      ipv4_proto                                              :  1,  
-                      ipv6_proto                                              :  1,  
-                      tcp_proto                                               :  1,  
-                      udp_proto                                               :  1,  
-                      ip_frag                                                 :  1,  
-                      tcp_only_ack                                            :  1,  
-                      da_is_bcast_mcast                                       :  1,  
-                      toeplitz_hash_sel                                       :  2,  
-                      ip_fixed_header_valid                                   :  1,  
-                      ip_extn_header_valid                                    :  1,  
-                      tcp_udp_header_valid                                    :  1,  
-                      mesh_control_present                                    :  1,  
-                      ldpc                                                    :  1,  
-                      ip4_protocol_ip6_next_header                            :  8;  
-             uint32_t vlan_ctag_ci                                            : 16,  
-                      vlan_stag_ci                                            : 16;  
-             uint32_t peer_meta_data                                          : 32;  
-             uint32_t user_rssi                                               :  8,  
-                      pkt_type                                                :  4,  
-                      sgi                                                     :  2,  
-                      rate_mcs                                                :  4,  
-                      receive_bandwidth                                       :  3,  
-                      reception_type                                          :  3,  
-                      mimo_ss_bitmap                                          :  7,  
-                      msdu_done_copy                                          :  1;  
-             uint32_t flow_id_toeplitz                                        : 32;  
-             uint32_t ppdu_start_timestamp_63_32                              : 32;  
-             uint32_t sw_phy_meta_data                                        : 32;  
-             uint32_t ppdu_start_timestamp_31_0                               : 32;  
-             uint32_t toeplitz_hash_2_or_4                                    : 32;  
-             uint32_t reserved_28a                                            : 16,  
-                      sa_15_0                                                 : 16;  
-             uint32_t sa_47_16                                                : 32;  
-             uint32_t first_mpdu                                              :  1,  
-                      reserved_30a                                            :  1,  
-                      mcast_bcast                                             :  1,  
-                      ast_index_not_found                                     :  1,  
-                      ast_index_timeout                                       :  1,  
-                      power_mgmt                                              :  1,  
-                      non_qos                                                 :  1,  
-                      null_data                                               :  1,  
-                      mgmt_type                                               :  1,  
-                      ctrl_type                                               :  1,  
-                      more_data                                               :  1,  
-                      eosp                                                    :  1,  
-                      a_msdu_error                                            :  1,  
-                      reserved_30b                                            :  1,  
-                      order                                                   :  1,  
-                      wifi_parser_error                                       :  1,  
-                      overflow_err                                            :  1,  
-                      msdu_length_err                                         :  1,  
-                      tcp_udp_chksum_fail                                     :  1,  
-                      ip_chksum_fail                                          :  1,  
-                      sa_idx_invalid                                          :  1,  
-                      da_idx_invalid                                          :  1,  
-                      amsdu_addr_mismatch                                     :  1,  
-                      rx_in_tx_decrypt_byp                                    :  1,  
-                      encrypt_required                                        :  1,  
-                      directed                                                :  1,  
-                      buffer_fragment                                         :  1,  
-                      mpdu_length_err                                         :  1,  
-                      tkip_mic_err                                            :  1,  
-                      decrypt_err                                             :  1,  
-                      unencrypted_frame_err                                   :  1,  
-                      fcs_err                                                 :  1;  
-             uint32_t reserved_31a                                            : 10,  
-                      decrypt_status_code                                     :  3,  
-                      rx_bitmap_not_updated                                   :  1,  
-                      reserved_31b                                            : 17,  
-                      msdu_done                                               :  1;  
+             uint32_t rxpcu_mpdu_filter_in_category                           :  2,
+                      sw_frame_group_id                                       :  7,
+                      reserved_0                                              :  7,
+                      phy_ppdu_id                                             : 16;
+             uint32_t ip_hdr_chksum                                           : 16,
+                      reported_mpdu_length                                    : 14,
+                      reserved_1a                                             :  2;
+             uint32_t reserved_2a                                             :  8,
+                      cce_super_rule                                          :  6,
+                      cce_classify_not_done_truncate                          :  1,
+                      cce_classify_not_done_cce_dis                           :  1,
+                      cumulative_l3_checksum                                  : 16;
+             uint32_t rule_indication_31_0                                    : 32;
+             uint32_t ipv6_options_crc                                        : 32;
+             uint32_t da_offset                                               :  6,
+                      sa_offset                                               :  6,
+                      da_offset_valid                                         :  1,
+                      sa_offset_valid                                         :  1,
+                      reserved_5a                                             :  2,
+                      l3_type                                                 : 16;
+             uint32_t rule_indication_63_32                                   : 32;
+             uint32_t tcp_seq_number                                          : 32;
+             uint32_t tcp_ack_number                                          : 32;
+             uint32_t tcp_flag                                                :  9,
+                      lro_eligible                                            :  1,
+                      reserved_9a                                             :  6,
+                      window_size                                             : 16;
+             uint32_t sa_sw_peer_id                                           : 16,
+                      sa_idx_timeout                                          :  1,
+                      da_idx_timeout                                          :  1,
+                      to_ds                                                   :  1,
+                      tid                                                     :  4,
+                      sa_is_valid                                             :  1,
+                      da_is_valid                                             :  1,
+                      da_is_mcbc                                              :  1,
+                      l3_header_padding                                       :  2,
+                      first_msdu                                              :  1,
+                      last_msdu                                               :  1,
+                      fr_ds                                                   :  1,
+                      ip_chksum_fail_copy                                     :  1;
+             uint32_t sa_idx                                                  : 16,
+                      da_idx_or_sw_peer_id                                    : 16;
+             uint32_t msdu_drop                                               :  1,
+                      reo_destination_indication                              :  5,
+                      flow_idx                                                : 20,
+                      use_ppe                                                 :  1,
+                      __reserved_g_0003                                                :  2,
+                      vlan_ctag_stripped                                      :  1,
+                      vlan_stag_stripped                                      :  1,
+                      fragment_flag                                           :  1;
+             uint32_t fse_metadata                                            : 32;
+             uint32_t cce_metadata                                            : 16,
+                      tcp_udp_chksum                                          : 16;
+             uint32_t aggregation_count                                       :  8,
+                      flow_aggregation_continuation                           :  1,
+                      fisa_timeout                                            :  1,
+                      tcp_udp_chksum_fail_copy                                :  1,
+                      msdu_limit_error                                        :  1,
+                      flow_idx_timeout                                        :  1,
+                      flow_idx_invalid                                        :  1,
+                      cce_match                                               :  1,
+                      amsdu_parser_error                                      :  1,
+                      cumulative_ip_length                                    : 16;
+             uint32_t key_id_octet                                            :  8,
+                      reserved_16a                                            : 24;
+             uint32_t reserved_17a                                            :  6,
+                      service_code                                            :  9,
+                      priority_valid                                          :  1,
+                      intra_bss                                               :  1,
+                      dest_chip_id                                            :  2,
+                      multicast_echo                                          :  1,
+                      wds_learning_event                                      :  1,
+                      wds_roaming_event                                       :  1,
+                      wds_keep_alive_event                                    :  1,
+                      reserved_17b                                            :  9;
+             uint32_t msdu_length                                             : 14,
+                      stbc                                                    :  1,
+                      ipsec_esp                                               :  1,
+                      l3_offset                                               :  7,
+                      ipsec_ah                                                :  1,
+                      l4_offset                                               :  8;
+             uint32_t msdu_number                                             :  8,
+                      decap_format                                            :  2,
+                      ipv4_proto                                              :  1,
+                      ipv6_proto                                              :  1,
+                      tcp_proto                                               :  1,
+                      udp_proto                                               :  1,
+                      ip_frag                                                 :  1,
+                      tcp_only_ack                                            :  1,
+                      da_is_bcast_mcast                                       :  1,
+                      toeplitz_hash_sel                                       :  2,
+                      ip_fixed_header_valid                                   :  1,
+                      ip_extn_header_valid                                    :  1,
+                      tcp_udp_header_valid                                    :  1,
+                      mesh_control_present                                    :  1,
+                      ldpc                                                    :  1,
+                      ip4_protocol_ip6_next_header                            :  8;
+             uint32_t vlan_ctag_ci                                            : 16,
+                      vlan_stag_ci                                            : 16;
+             uint32_t peer_meta_data                                          : 32;
+             uint32_t user_rssi                                               :  8,
+                      pkt_type                                                :  4,
+                      sgi                                                     :  2,
+                      rate_mcs                                                :  4,
+                      receive_bandwidth                                       :  3,
+                      reception_type                                          :  3,
+                      mimo_ss_bitmap                                          :  7,
+                      msdu_done_copy                                          :  1;
+             uint32_t flow_id_toeplitz                                        : 32;
+             uint32_t ppdu_start_timestamp_63_32                              : 32;
+             uint32_t sw_phy_meta_data                                        : 32;
+             uint32_t ppdu_start_timestamp_31_0                               : 32;
+             uint32_t toeplitz_hash_2_or_4                                    : 32;
+             uint32_t reserved_28a                                            : 16,
+                      sa_15_0                                                 : 16;
+             uint32_t sa_47_16                                                : 32;
+             uint32_t first_mpdu                                              :  1,
+                      reserved_30a                                            :  1,
+                      mcast_bcast                                             :  1,
+                      ast_index_not_found                                     :  1,
+                      ast_index_timeout                                       :  1,
+                      power_mgmt                                              :  1,
+                      non_qos                                                 :  1,
+                      null_data                                               :  1,
+                      mgmt_type                                               :  1,
+                      ctrl_type                                               :  1,
+                      more_data                                               :  1,
+                      eosp                                                    :  1,
+                      a_msdu_error                                            :  1,
+                      reserved_30b                                            :  1,
+                      order                                                   :  1,
+                      wifi_parser_error                                       :  1,
+                      overflow_err                                            :  1,
+                      msdu_length_err                                         :  1,
+                      tcp_udp_chksum_fail                                     :  1,
+                      ip_chksum_fail                                          :  1,
+                      sa_idx_invalid                                          :  1,
+                      da_idx_invalid                                          :  1,
+                      amsdu_addr_mismatch                                     :  1,
+                      rx_in_tx_decrypt_byp                                    :  1,
+                      encrypt_required                                        :  1,
+                      directed                                                :  1,
+                      buffer_fragment                                         :  1,
+                      mpdu_length_err                                         :  1,
+                      tkip_mic_err                                            :  1,
+                      decrypt_err                                             :  1,
+                      unencrypted_frame_err                                   :  1,
+                      fcs_err                                                 :  1;
+             uint32_t reserved_31a                                            : 10,
+                      decrypt_status_code                                     :  3,
+                      rx_bitmap_not_updated                                   :  1,
+                      reserved_31b                                            : 17,
+                      msdu_done                                               :  1;
 #else
-             uint32_t phy_ppdu_id                                             : 16,  
-                      reserved_0                                              :  7,  
-                      sw_frame_group_id                                       :  7,  
-                      rxpcu_mpdu_filter_in_category                           :  2;  
-             uint32_t reserved_1a                                             :  2,  
-                      reported_mpdu_length                                    : 14,  
-                      ip_hdr_chksum                                           : 16;  
-             uint32_t cumulative_l3_checksum                                  : 16,  
-                      cce_classify_not_done_cce_dis                           :  1,  
-                      cce_classify_not_done_truncate                          :  1,  
-                      cce_super_rule                                          :  6,  
-                      reserved_2a                                             :  8;  
-             uint32_t rule_indication_31_0                                    : 32;  
-             uint32_t ipv6_options_crc                                        : 32;  
-             uint32_t l3_type                                                 : 16,  
-                      reserved_5a                                             :  2,  
-                      sa_offset_valid                                         :  1,  
-                      da_offset_valid                                         :  1,  
-                      sa_offset                                               :  6,  
-                      da_offset                                               :  6;  
-             uint32_t rule_indication_63_32                                   : 32;  
-             uint32_t tcp_seq_number                                          : 32;  
-             uint32_t tcp_ack_number                                          : 32;  
-             uint32_t window_size                                             : 16,  
-                      reserved_9a                                             :  6,  
-                      lro_eligible                                            :  1,  
-                      tcp_flag                                                :  9;  
-             uint32_t ip_chksum_fail_copy                                     :  1,  
-                      fr_ds                                                   :  1,  
-                      last_msdu                                               :  1,  
-                      first_msdu                                              :  1,  
-                      l3_header_padding                                       :  2,  
-                      da_is_mcbc                                              :  1,  
-                      da_is_valid                                             :  1,  
-                      sa_is_valid                                             :  1,  
-                      tid                                                     :  4,  
-                      to_ds                                                   :  1,  
-                      da_idx_timeout                                          :  1,  
-                      sa_idx_timeout                                          :  1,  
-                      sa_sw_peer_id                                           : 16;  
-             uint32_t da_idx_or_sw_peer_id                                    : 16,  
-                      sa_idx                                                  : 16;  
-             uint32_t fragment_flag                                           :  1,  
-                      vlan_stag_stripped                                      :  1,  
-                      vlan_ctag_stripped                                      :  1,  
-                      __reserved_g_0003                                                :  2,  
-                      use_ppe                                                 :  1,  
-                      flow_idx                                                : 20,  
-                      reo_destination_indication                              :  5,  
-                      msdu_drop                                               :  1;  
-             uint32_t fse_metadata                                            : 32;  
-             uint32_t tcp_udp_chksum                                          : 16,  
-                      cce_metadata                                            : 16;  
-             uint32_t cumulative_ip_length                                    : 16,  
-                      amsdu_parser_error                                      :  1,  
-                      cce_match                                               :  1,  
-                      flow_idx_invalid                                        :  1,  
-                      flow_idx_timeout                                        :  1,  
-                      msdu_limit_error                                        :  1,  
-                      tcp_udp_chksum_fail_copy                                :  1,  
-                      fisa_timeout                                            :  1,  
-                      flow_aggregation_continuation                           :  1,  
-                      aggregation_count                                       :  8;  
-             uint32_t reserved_16a                                            : 24,  
-                      key_id_octet                                            :  8;  
-             uint32_t reserved_17b                                            :  9,  
-                      wds_keep_alive_event                                    :  1,  
-                      wds_roaming_event                                       :  1,  
-                      wds_learning_event                                      :  1,  
-                      multicast_echo                                          :  1,  
-                      dest_chip_id                                            :  2,  
-                      intra_bss                                               :  1,  
-                      priority_valid                                          :  1,  
-                      service_code                                            :  9,  
-                      reserved_17a                                            :  6;  
-             uint32_t l4_offset                                               :  8,  
-                      ipsec_ah                                                :  1,  
-                      l3_offset                                               :  7,  
-                      ipsec_esp                                               :  1,  
-                      stbc                                                    :  1,  
-                      msdu_length                                             : 14;  
-             uint32_t ip4_protocol_ip6_next_header                            :  8,  
-                      ldpc                                                    :  1,  
-                      mesh_control_present                                    :  1,  
-                      tcp_udp_header_valid                                    :  1,  
-                      ip_extn_header_valid                                    :  1,  
-                      ip_fixed_header_valid                                   :  1,  
-                      toeplitz_hash_sel                                       :  2,  
-                      da_is_bcast_mcast                                       :  1,  
-                      tcp_only_ack                                            :  1,  
-                      ip_frag                                                 :  1,  
-                      udp_proto                                               :  1,  
-                      tcp_proto                                               :  1,  
-                      ipv6_proto                                              :  1,  
-                      ipv4_proto                                              :  1,  
-                      decap_format                                            :  2,  
-                      msdu_number                                             :  8;  
-             uint32_t vlan_stag_ci                                            : 16,  
-                      vlan_ctag_ci                                            : 16;  
-             uint32_t peer_meta_data                                          : 32;  
-             uint32_t msdu_done_copy                                          :  1,  
-                      mimo_ss_bitmap                                          :  7,  
-                      reception_type                                          :  3,  
-                      receive_bandwidth                                       :  3,  
-                      rate_mcs                                                :  4,  
-                      sgi                                                     :  2,  
-                      pkt_type                                                :  4,  
-                      user_rssi                                               :  8;  
-             uint32_t flow_id_toeplitz                                        : 32;  
-             uint32_t ppdu_start_timestamp_63_32                              : 32;  
-             uint32_t sw_phy_meta_data                                        : 32;  
-             uint32_t ppdu_start_timestamp_31_0                               : 32;  
-             uint32_t toeplitz_hash_2_or_4                                    : 32;  
-             uint32_t sa_15_0                                                 : 16,  
-                      reserved_28a                                            : 16;  
-             uint32_t sa_47_16                                                : 32;  
-             uint32_t fcs_err                                                 :  1,  
-                      unencrypted_frame_err                                   :  1,  
-                      decrypt_err                                             :  1,  
-                      tkip_mic_err                                            :  1,  
-                      mpdu_length_err                                         :  1,  
-                      buffer_fragment                                         :  1,  
-                      directed                                                :  1,  
-                      encrypt_required                                        :  1,  
-                      rx_in_tx_decrypt_byp                                    :  1,  
-                      amsdu_addr_mismatch                                     :  1,  
-                      da_idx_invalid                                          :  1,  
-                      sa_idx_invalid                                          :  1,  
-                      ip_chksum_fail                                          :  1,  
-                      tcp_udp_chksum_fail                                     :  1,  
-                      msdu_length_err                                         :  1,  
-                      overflow_err                                            :  1,  
-                      wifi_parser_error                                       :  1,  
-                      order                                                   :  1,  
-                      reserved_30b                                            :  1,  
-                      a_msdu_error                                            :  1,  
-                      eosp                                                    :  1,  
-                      more_data                                               :  1,  
-                      ctrl_type                                               :  1,  
-                      mgmt_type                                               :  1,  
-                      null_data                                               :  1,  
-                      non_qos                                                 :  1,  
-                      power_mgmt                                              :  1,  
-                      ast_index_timeout                                       :  1,  
-                      ast_index_not_found                                     :  1,  
-                      mcast_bcast                                             :  1,  
-                      reserved_30a                                            :  1,  
-                      first_mpdu                                              :  1;  
-             uint32_t msdu_done                                               :  1,  
-                      reserved_31b                                            : 17,  
-                      rx_bitmap_not_updated                                   :  1,  
-                      decrypt_status_code                                     :  3,  
-                      reserved_31a                                            : 10;  
+             uint32_t phy_ppdu_id                                             : 16,
+                      reserved_0                                              :  7,
+                      sw_frame_group_id                                       :  7,
+                      rxpcu_mpdu_filter_in_category                           :  2;
+             uint32_t reserved_1a                                             :  2,
+                      reported_mpdu_length                                    : 14,
+                      ip_hdr_chksum                                           : 16;
+             uint32_t cumulative_l3_checksum                                  : 16,
+                      cce_classify_not_done_cce_dis                           :  1,
+                      cce_classify_not_done_truncate                          :  1,
+                      cce_super_rule                                          :  6,
+                      reserved_2a                                             :  8;
+             uint32_t rule_indication_31_0                                    : 32;
+             uint32_t ipv6_options_crc                                        : 32;
+             uint32_t l3_type                                                 : 16,
+                      reserved_5a                                             :  2,
+                      sa_offset_valid                                         :  1,
+                      da_offset_valid                                         :  1,
+                      sa_offset                                               :  6,
+                      da_offset                                               :  6;
+             uint32_t rule_indication_63_32                                   : 32;
+             uint32_t tcp_seq_number                                          : 32;
+             uint32_t tcp_ack_number                                          : 32;
+             uint32_t window_size                                             : 16,
+                      reserved_9a                                             :  6,
+                      lro_eligible                                            :  1,
+                      tcp_flag                                                :  9;
+             uint32_t ip_chksum_fail_copy                                     :  1,
+                      fr_ds                                                   :  1,
+                      last_msdu                                               :  1,
+                      first_msdu                                              :  1,
+                      l3_header_padding                                       :  2,
+                      da_is_mcbc                                              :  1,
+                      da_is_valid                                             :  1,
+                      sa_is_valid                                             :  1,
+                      tid                                                     :  4,
+                      to_ds                                                   :  1,
+                      da_idx_timeout                                          :  1,
+                      sa_idx_timeout                                          :  1,
+                      sa_sw_peer_id                                           : 16;
+             uint32_t da_idx_or_sw_peer_id                                    : 16,
+                      sa_idx                                                  : 16;
+             uint32_t fragment_flag                                           :  1,
+                      vlan_stag_stripped                                      :  1,
+                      vlan_ctag_stripped                                      :  1,
+                      __reserved_g_0003                                                :  2,
+                      use_ppe                                                 :  1,
+                      flow_idx                                                : 20,
+                      reo_destination_indication                              :  5,
+                      msdu_drop                                               :  1;
+             uint32_t fse_metadata                                            : 32;
+             uint32_t tcp_udp_chksum                                          : 16,
+                      cce_metadata                                            : 16;
+             uint32_t cumulative_ip_length                                    : 16,
+                      amsdu_parser_error                                      :  1,
+                      cce_match                                               :  1,
+                      flow_idx_invalid                                        :  1,
+                      flow_idx_timeout                                        :  1,
+                      msdu_limit_error                                        :  1,
+                      tcp_udp_chksum_fail_copy                                :  1,
+                      fisa_timeout                                            :  1,
+                      flow_aggregation_continuation                           :  1,
+                      aggregation_count                                       :  8;
+             uint32_t reserved_16a                                            : 24,
+                      key_id_octet                                            :  8;
+             uint32_t reserved_17b                                            :  9,
+                      wds_keep_alive_event                                    :  1,
+                      wds_roaming_event                                       :  1,
+                      wds_learning_event                                      :  1,
+                      multicast_echo                                          :  1,
+                      dest_chip_id                                            :  2,
+                      intra_bss                                               :  1,
+                      priority_valid                                          :  1,
+                      service_code                                            :  9,
+                      reserved_17a                                            :  6;
+             uint32_t l4_offset                                               :  8,
+                      ipsec_ah                                                :  1,
+                      l3_offset                                               :  7,
+                      ipsec_esp                                               :  1,
+                      stbc                                                    :  1,
+                      msdu_length                                             : 14;
+             uint32_t ip4_protocol_ip6_next_header                            :  8,
+                      ldpc                                                    :  1,
+                      mesh_control_present                                    :  1,
+                      tcp_udp_header_valid                                    :  1,
+                      ip_extn_header_valid                                    :  1,
+                      ip_fixed_header_valid                                   :  1,
+                      toeplitz_hash_sel                                       :  2,
+                      da_is_bcast_mcast                                       :  1,
+                      tcp_only_ack                                            :  1,
+                      ip_frag                                                 :  1,
+                      udp_proto                                               :  1,
+                      tcp_proto                                               :  1,
+                      ipv6_proto                                              :  1,
+                      ipv4_proto                                              :  1,
+                      decap_format                                            :  2,
+                      msdu_number                                             :  8;
+             uint32_t vlan_stag_ci                                            : 16,
+                      vlan_ctag_ci                                            : 16;
+             uint32_t peer_meta_data                                          : 32;
+             uint32_t msdu_done_copy                                          :  1,
+                      mimo_ss_bitmap                                          :  7,
+                      reception_type                                          :  3,
+                      receive_bandwidth                                       :  3,
+                      rate_mcs                                                :  4,
+                      sgi                                                     :  2,
+                      pkt_type                                                :  4,
+                      user_rssi                                               :  8;
+             uint32_t flow_id_toeplitz                                        : 32;
+             uint32_t ppdu_start_timestamp_63_32                              : 32;
+             uint32_t sw_phy_meta_data                                        : 32;
+             uint32_t ppdu_start_timestamp_31_0                               : 32;
+             uint32_t toeplitz_hash_2_or_4                                    : 32;
+             uint32_t sa_15_0                                                 : 16,
+                      reserved_28a                                            : 16;
+             uint32_t sa_47_16                                                : 32;
+             uint32_t fcs_err                                                 :  1,
+                      unencrypted_frame_err                                   :  1,
+                      decrypt_err                                             :  1,
+                      tkip_mic_err                                            :  1,
+                      mpdu_length_err                                         :  1,
+                      buffer_fragment                                         :  1,
+                      directed                                                :  1,
+                      encrypt_required                                        :  1,
+                      rx_in_tx_decrypt_byp                                    :  1,
+                      amsdu_addr_mismatch                                     :  1,
+                      da_idx_invalid                                          :  1,
+                      sa_idx_invalid                                          :  1,
+                      ip_chksum_fail                                          :  1,
+                      tcp_udp_chksum_fail                                     :  1,
+                      msdu_length_err                                         :  1,
+                      overflow_err                                            :  1,
+                      wifi_parser_error                                       :  1,
+                      order                                                   :  1,
+                      reserved_30b                                            :  1,
+                      a_msdu_error                                            :  1,
+                      eosp                                                    :  1,
+                      more_data                                               :  1,
+                      ctrl_type                                               :  1,
+                      mgmt_type                                               :  1,
+                      null_data                                               :  1,
+                      non_qos                                                 :  1,
+                      power_mgmt                                              :  1,
+                      ast_index_timeout                                       :  1,
+                      ast_index_not_found                                     :  1,
+                      mcast_bcast                                             :  1,
+                      reserved_30a                                            :  1,
+                      first_mpdu                                              :  1;
+             uint32_t msdu_done                                               :  1,
+                      reserved_31b                                            : 17,
+                      rx_bitmap_not_updated                                   :  1,
+                      decrypt_status_code                                     :  3,
+                      reserved_31a                                            : 10;
 #endif
 };
 

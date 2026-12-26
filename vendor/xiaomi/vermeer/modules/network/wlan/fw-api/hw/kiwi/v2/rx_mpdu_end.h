@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _RX_MPDU_END_H_
 #define _RX_MPDU_END_H_
@@ -30,55 +30,55 @@
 
 struct rx_mpdu_end {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t rxpcu_mpdu_filter_in_category                           :  2,  
-                      sw_frame_group_id                                       :  7,  
-                      reserved_0                                              :  7,  
-                      phy_ppdu_id                                             : 16;  
-             uint32_t reserved_1a                                             : 11,  
-                      unsup_ktype_short_frame                                 :  1,  
-                      rx_in_tx_decrypt_byp                                    :  1,  
-                      overflow_err                                            :  1,  
-                      mpdu_length_err                                         :  1,  
-                      tkip_mic_err                                            :  1,  
-                      decrypt_err                                             :  1,  
-                      unencrypted_frame_err                                   :  1,  
-                      pn_fields_contain_valid_info                            :  1,  
-                      fcs_err                                                 :  1,  
-                      msdu_length_err                                         :  1,  
-                      rxdma0_destination_ring                                 :  3,  
-                      rxdma1_destination_ring                                 :  3,  
-                      decrypt_status_code                                     :  3,  
-                      rx_bitmap_not_updated                                   :  1,  
-                      reserved_1b                                             :  1;  
-             uint32_t reserved_2a                                             : 15,  
-                      rxpcu_mgmt_sequence_nr_valid                            :  1,  
-                      rxpcu_mgmt_sequence_nr                                  : 16;  
-             uint32_t __reserved_g_0002                                       : 32;  
+             uint32_t rxpcu_mpdu_filter_in_category                           :  2,
+                      sw_frame_group_id                                       :  7,
+                      reserved_0                                              :  7,
+                      phy_ppdu_id                                             : 16;
+             uint32_t reserved_1a                                             : 11,
+                      unsup_ktype_short_frame                                 :  1,
+                      rx_in_tx_decrypt_byp                                    :  1,
+                      overflow_err                                            :  1,
+                      mpdu_length_err                                         :  1,
+                      tkip_mic_err                                            :  1,
+                      decrypt_err                                             :  1,
+                      unencrypted_frame_err                                   :  1,
+                      pn_fields_contain_valid_info                            :  1,
+                      fcs_err                                                 :  1,
+                      msdu_length_err                                         :  1,
+                      rxdma0_destination_ring                                 :  3,
+                      rxdma1_destination_ring                                 :  3,
+                      decrypt_status_code                                     :  3,
+                      rx_bitmap_not_updated                                   :  1,
+                      reserved_1b                                             :  1;
+             uint32_t reserved_2a                                             : 15,
+                      rxpcu_mgmt_sequence_nr_valid                            :  1,
+                      rxpcu_mgmt_sequence_nr                                  : 16;
+             uint32_t __reserved_g_0002                                       : 32;
 #else
-             uint32_t phy_ppdu_id                                             : 16,  
-                      reserved_0                                              :  7,  
-                      sw_frame_group_id                                       :  7,  
-                      rxpcu_mpdu_filter_in_category                           :  2;  
-             uint32_t reserved_1b                                             :  1,  
-                      rx_bitmap_not_updated                                   :  1,  
-                      decrypt_status_code                                     :  3,  
-                      rxdma1_destination_ring                                 :  3,  
-                      rxdma0_destination_ring                                 :  3,  
-                      msdu_length_err                                         :  1,  
-                      fcs_err                                                 :  1,  
-                      pn_fields_contain_valid_info                            :  1,  
-                      unencrypted_frame_err                                   :  1,  
-                      decrypt_err                                             :  1,  
-                      tkip_mic_err                                            :  1,  
-                      mpdu_length_err                                         :  1,  
-                      overflow_err                                            :  1,  
-                      rx_in_tx_decrypt_byp                                    :  1,  
-                      unsup_ktype_short_frame                                 :  1,  
-                      reserved_1a                                             : 11;  
-             uint32_t rxpcu_mgmt_sequence_nr                                  : 16,  
-                      rxpcu_mgmt_sequence_nr_valid                            :  1,  
-                      reserved_2a                                             : 15;  
-             uint32_t __reserved_g_0002                                       : 32;  
+             uint32_t phy_ppdu_id                                             : 16,
+                      reserved_0                                              :  7,
+                      sw_frame_group_id                                       :  7,
+                      rxpcu_mpdu_filter_in_category                           :  2;
+             uint32_t reserved_1b                                             :  1,
+                      rx_bitmap_not_updated                                   :  1,
+                      decrypt_status_code                                     :  3,
+                      rxdma1_destination_ring                                 :  3,
+                      rxdma0_destination_ring                                 :  3,
+                      msdu_length_err                                         :  1,
+                      fcs_err                                                 :  1,
+                      pn_fields_contain_valid_info                            :  1,
+                      unencrypted_frame_err                                   :  1,
+                      decrypt_err                                             :  1,
+                      tkip_mic_err                                            :  1,
+                      mpdu_length_err                                         :  1,
+                      overflow_err                                            :  1,
+                      rx_in_tx_decrypt_byp                                    :  1,
+                      unsup_ktype_short_frame                                 :  1,
+                      reserved_1a                                             : 11;
+             uint32_t rxpcu_mgmt_sequence_nr                                  : 16,
+                      rxpcu_mgmt_sequence_nr_valid                            :  1,
+                      reserved_2a                                             : 15;
+             uint32_t __reserved_g_0002                                       : 32;
 #endif
 };
 

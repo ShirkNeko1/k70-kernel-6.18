@@ -9811,4 +9811,3 @@ void hdd_wext_unregister(struct net_device *dev,
 	if (!rtnl_held)
 		rtnl_unlock();
 }
-

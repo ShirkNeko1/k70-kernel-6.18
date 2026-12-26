@@ -40,4 +40,3 @@ void target_if_iot_sim_register_tx_ops(struct wlan_lmac_if_tx_ops *tx_ops)
 }
 
 qdf_export_symbol(target_if_iot_sim_register_tx_ops);
-

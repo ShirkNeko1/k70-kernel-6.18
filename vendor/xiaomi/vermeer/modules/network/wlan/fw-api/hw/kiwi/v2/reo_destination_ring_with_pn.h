@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _REO_DESTINATION_RING_WITH_PN_H_
 #define _REO_DESTINATION_RING_WITH_PN_H_
@@ -31,38 +31,38 @@
 struct reo_destination_ring_with_pn {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
              struct   buffer_addr_info                                          buf_or_link_desc_addr_info;
-             uint32_t msdu_count                                              :  8,  
-                      prev_pn_23_0                                            : 24;  
-             uint32_t prev_pn_55_24                                           : 32;  
+             uint32_t msdu_count                                              :  8,
+                      prev_pn_23_0                                            : 24;
+             uint32_t prev_pn_55_24                                           : 32;
              struct   rx_msdu_desc_info                                         rx_msdu_desc_info_details;
-             uint32_t buffer_virt_addr_31_0                                   : 32;  
-             uint32_t buffer_virt_addr_63_32                                  : 32;  
-             uint32_t reo_dest_buffer_type                                    :  1,  
-                      reo_push_reason                                         :  2,  
-                      reo_error_code                                          :  5,  
-                      captured_msdu_data_size                                 :  4,  
-                      sw_exception                                            :  1,  
-                      src_link_id                                             :  3,  
-                      reo_destination_struct_signature                        :  4,  
-                      ring_id                                                 :  8,  
-                      looping_count                                           :  4;  
+             uint32_t buffer_virt_addr_31_0                                   : 32;
+             uint32_t buffer_virt_addr_63_32                                  : 32;
+             uint32_t reo_dest_buffer_type                                    :  1,
+                      reo_push_reason                                         :  2,
+                      reo_error_code                                          :  5,
+                      captured_msdu_data_size                                 :  4,
+                      sw_exception                                            :  1,
+                      src_link_id                                             :  3,
+                      reo_destination_struct_signature                        :  4,
+                      ring_id                                                 :  8,
+                      looping_count                                           :  4;
 #else
              struct   buffer_addr_info                                          buf_or_link_desc_addr_info;
-             uint32_t prev_pn_23_0                                            : 24,  
-                      msdu_count                                              :  8;  
-             uint32_t prev_pn_55_24                                           : 32;  
+             uint32_t prev_pn_23_0                                            : 24,
+                      msdu_count                                              :  8;
+             uint32_t prev_pn_55_24                                           : 32;
              struct   rx_msdu_desc_info                                         rx_msdu_desc_info_details;
-             uint32_t buffer_virt_addr_31_0                                   : 32;  
-             uint32_t buffer_virt_addr_63_32                                  : 32;  
-             uint32_t looping_count                                           :  4,  
-                      ring_id                                                 :  8,  
-                      reo_destination_struct_signature                        :  4,  
-                      src_link_id                                             :  3,  
-                      sw_exception                                            :  1,  
-                      captured_msdu_data_size                                 :  4,  
-                      reo_error_code                                          :  5,  
-                      reo_push_reason                                         :  2,  
-                      reo_dest_buffer_type                                    :  1;  
+             uint32_t buffer_virt_addr_31_0                                   : 32;
+             uint32_t buffer_virt_addr_63_32                                  : 32;
+             uint32_t looping_count                                           :  4,
+                      ring_id                                                 :  8,
+                      reo_destination_struct_signature                        :  4,
+                      src_link_id                                             :  3,
+                      sw_exception                                            :  1,
+                      captured_msdu_data_size                                 :  4,
+                      reo_error_code                                          :  5,
+                      reo_push_reason                                         :  2,
+                      reo_dest_buffer_type                                    :  1;
 #endif
 };
 

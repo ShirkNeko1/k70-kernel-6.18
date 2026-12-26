@@ -82,4 +82,3 @@ uint32_t qdf_ht_unit_test(void)
 
 	return errors;
 }
-

@@ -242,4 +242,3 @@ wlan_twt_psoc_set_pmo_enable(struct wlan_objmgr_psoc *psoc,
 
 	return QDF_STATUS_SUCCESS;
 }
-

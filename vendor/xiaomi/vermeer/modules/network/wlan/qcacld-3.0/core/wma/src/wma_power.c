@@ -1752,4 +1752,3 @@ QDF_STATUS wma_enable_disable_imps(uint32_t pdev_id, uint32_t param_val)
 	return status;
 }
 #endif /* FEATURE_TX_POWER */
-

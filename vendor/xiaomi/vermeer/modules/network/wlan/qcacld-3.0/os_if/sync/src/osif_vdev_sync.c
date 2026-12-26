@@ -363,4 +363,3 @@ void osif_vdev_cache_command(struct osif_vdev_sync *vdev_sync, uint8_t cmd_id)
 	dsc_vdev_cache_command(vdev_sync->dsc_vdev, cmd_id);
 	osif_debug("Set cache cmd to %d", cmd_id);
 }
-

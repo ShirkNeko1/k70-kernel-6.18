@@ -171,7 +171,7 @@ void tdls_discovery_timeout_peer_cb(void *user_data)
 		if (!tdls_vdev->rx_mgmt) {
 			tdls_debug("vdev %d doesn't have discovery response cached",
 				   wlan_vdev_get_id(tdls_link_vdev));
-		 	return;
+			return;
 		}
 		rx_mgmt = tdls_vdev->rx_mgmt;
 		mac = &rx_mgmt->buf[TDLS_80211_PEER_ADDR_OFFSET];

@@ -391,4 +391,3 @@ void dsc_psoc_wait_for_ops(struct dsc_psoc *psoc)
 {
 	__dsc_psoc_wait_for_ops(psoc);
 }
-

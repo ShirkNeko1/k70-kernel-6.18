@@ -183,4 +183,3 @@ qdf_tracker_lookup(struct qdf_tracker *tracker, void *ptr,
 }
 #endif
 #endif /* __QDF_TRACKER_H */
-

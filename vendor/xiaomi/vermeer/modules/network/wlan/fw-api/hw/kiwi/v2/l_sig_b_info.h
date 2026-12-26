@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _L_SIG_B_INFO_H_
 #define _L_SIG_B_INFO_H_
@@ -28,15 +28,15 @@
 
 struct l_sig_b_info {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t rate                                                    :  4,  
-                      length                                                  : 12,  
-                      reserved                                                : 15,  
-                      rx_integrity_check_passed                               :  1;  
+             uint32_t rate                                                    :  4,
+                      length                                                  : 12,
+                      reserved                                                : 15,
+                      rx_integrity_check_passed                               :  1;
 #else
-             uint32_t rx_integrity_check_passed                               :  1,  
-                      reserved                                                : 15,  
-                      length                                                  : 12,  
-                      rate                                                    :  4;  
+             uint32_t rx_integrity_check_passed                               :  1,
+                      reserved                                                : 15,
+                      length                                                  : 12,
+                      rate                                                    :  4;
 #endif
 };
 

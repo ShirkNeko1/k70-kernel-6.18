@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _RECEIVE_USER_INFO_H_
 #define _RECEIVE_USER_INFO_H_
@@ -28,77 +28,77 @@
 
 struct receive_user_info {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t phy_ppdu_id                                             : 16,  
-                      user_rssi                                               :  8,  
-                      pkt_type                                                :  4,  
-                      stbc                                                    :  1,  
-                      reception_type                                          :  3;  
-             uint32_t rate_mcs                                                :  4,  
-                      sgi                                                     :  2,  
-                      __reserved_g_0004                                          :  1,  
-                      reserved_1a                                             :  1,  
-                      mimo_ss_bitmap                                          :  8,  
-                      receive_bandwidth                                       :  3,  
-                      reserved_1b                                             :  5,  
-                      dl_ofdma_user_index                                     :  8;  
-             uint32_t dl_ofdma_content_channel                                :  1,  
-                      reserved_2a                                             :  7,  
-                      nss                                                     :  3,  
-                      stream_offset                                           :  3,  
-                      sta_dcm                                                 :  1,  
-                      ldpc                                                    :  1,  
-                      ru_type_80_0                                            :  4,  
-                      ru_type_80_1                                            :  4,  
-                      ru_type_80_2                                            :  4,  
-                      ru_type_80_3                                            :  4;  
-             uint32_t ru_start_index_80_0                                     :  6,  
-                      reserved_3a                                             :  2,  
-                      ru_start_index_80_1                                     :  6,  
-                      reserved_3b                                             :  2,  
-                      ru_start_index_80_2                                     :  6,  
-                      reserved_3c                                             :  2,  
-                      ru_start_index_80_3                                     :  6,  
-                      reserved_3d                                             :  2;  
-             uint32_t user_fd_rssi_seg0                                       : 32;  
-             uint32_t user_fd_rssi_seg1                                       : 32;  
-             uint32_t user_fd_rssi_seg2                                       : 32;  
-             uint32_t user_fd_rssi_seg3                                       : 32;  
+             uint32_t phy_ppdu_id                                             : 16,
+                      user_rssi                                               :  8,
+                      pkt_type                                                :  4,
+                      stbc                                                    :  1,
+                      reception_type                                          :  3;
+             uint32_t rate_mcs                                                :  4,
+                      sgi                                                     :  2,
+                      __reserved_g_0004                                          :  1,
+                      reserved_1a                                             :  1,
+                      mimo_ss_bitmap                                          :  8,
+                      receive_bandwidth                                       :  3,
+                      reserved_1b                                             :  5,
+                      dl_ofdma_user_index                                     :  8;
+             uint32_t dl_ofdma_content_channel                                :  1,
+                      reserved_2a                                             :  7,
+                      nss                                                     :  3,
+                      stream_offset                                           :  3,
+                      sta_dcm                                                 :  1,
+                      ldpc                                                    :  1,
+                      ru_type_80_0                                            :  4,
+                      ru_type_80_1                                            :  4,
+                      ru_type_80_2                                            :  4,
+                      ru_type_80_3                                            :  4;
+             uint32_t ru_start_index_80_0                                     :  6,
+                      reserved_3a                                             :  2,
+                      ru_start_index_80_1                                     :  6,
+                      reserved_3b                                             :  2,
+                      ru_start_index_80_2                                     :  6,
+                      reserved_3c                                             :  2,
+                      ru_start_index_80_3                                     :  6,
+                      reserved_3d                                             :  2;
+             uint32_t user_fd_rssi_seg0                                       : 32;
+             uint32_t user_fd_rssi_seg1                                       : 32;
+             uint32_t user_fd_rssi_seg2                                       : 32;
+             uint32_t user_fd_rssi_seg3                                       : 32;
 #else
-             uint32_t reception_type                                          :  3,  
-                      stbc                                                    :  1,  
-                      pkt_type                                                :  4,  
-                      user_rssi                                               :  8,  
-                      phy_ppdu_id                                             : 16;  
-             uint32_t dl_ofdma_user_index                                     :  8,  
-                      reserved_1b                                             :  5,  
-                      receive_bandwidth                                       :  3,  
-                      mimo_ss_bitmap                                          :  8,  
-                      reserved_1a                                             :  1,  
-                      __reserved_g_0004                                          :  1,  
-                      sgi                                                     :  2,  
-                      rate_mcs                                                :  4;  
-             uint32_t ru_type_80_3                                            :  4,  
-                      ru_type_80_2                                            :  4,  
-                      ru_type_80_1                                            :  4,  
-                      ru_type_80_0                                            :  4,  
-                      ldpc                                                    :  1,  
-                      sta_dcm                                                 :  1,  
-                      stream_offset                                           :  3,  
-                      nss                                                     :  3,  
-                      reserved_2a                                             :  7,  
-                      dl_ofdma_content_channel                                :  1;  
-             uint32_t reserved_3d                                             :  2,  
-                      ru_start_index_80_3                                     :  6,  
-                      reserved_3c                                             :  2,  
-                      ru_start_index_80_2                                     :  6,  
-                      reserved_3b                                             :  2,  
-                      ru_start_index_80_1                                     :  6,  
-                      reserved_3a                                             :  2,  
-                      ru_start_index_80_0                                     :  6;  
-             uint32_t user_fd_rssi_seg0                                       : 32;  
-             uint32_t user_fd_rssi_seg1                                       : 32;  
-             uint32_t user_fd_rssi_seg2                                       : 32;  
-             uint32_t user_fd_rssi_seg3                                       : 32;  
+             uint32_t reception_type                                          :  3,
+                      stbc                                                    :  1,
+                      pkt_type                                                :  4,
+                      user_rssi                                               :  8,
+                      phy_ppdu_id                                             : 16;
+             uint32_t dl_ofdma_user_index                                     :  8,
+                      reserved_1b                                             :  5,
+                      receive_bandwidth                                       :  3,
+                      mimo_ss_bitmap                                          :  8,
+                      reserved_1a                                             :  1,
+                      __reserved_g_0004                                          :  1,
+                      sgi                                                     :  2,
+                      rate_mcs                                                :  4;
+             uint32_t ru_type_80_3                                            :  4,
+                      ru_type_80_2                                            :  4,
+                      ru_type_80_1                                            :  4,
+                      ru_type_80_0                                            :  4,
+                      ldpc                                                    :  1,
+                      sta_dcm                                                 :  1,
+                      stream_offset                                           :  3,
+                      nss                                                     :  3,
+                      reserved_2a                                             :  7,
+                      dl_ofdma_content_channel                                :  1;
+             uint32_t reserved_3d                                             :  2,
+                      ru_start_index_80_3                                     :  6,
+                      reserved_3c                                             :  2,
+                      ru_start_index_80_2                                     :  6,
+                      reserved_3b                                             :  2,
+                      ru_start_index_80_1                                     :  6,
+                      reserved_3a                                             :  2,
+                      ru_start_index_80_0                                     :  6;
+             uint32_t user_fd_rssi_seg0                                       : 32;
+             uint32_t user_fd_rssi_seg1                                       : 32;
+             uint32_t user_fd_rssi_seg2                                       : 32;
+             uint32_t user_fd_rssi_seg3                                       : 32;
 #endif
 };
 

@@ -3433,4 +3433,3 @@ ucfg_dp_qos_latency_get_stats(struct wlan_objmgr_vdev *vdev,
 	return cdp_qos_latency_get_stats(dp_intf->dp_ctx->cdp_soc,
 					  def_link->link_id, stats);
 }
-

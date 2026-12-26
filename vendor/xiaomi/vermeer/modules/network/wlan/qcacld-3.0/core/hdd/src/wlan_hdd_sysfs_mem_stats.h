@@ -60,4 +60,3 @@ hdd_sysfs_mem_stats_destroy(struct kobject *wlan_kobject)
 }
 #endif /* WLAN_SYSFS && CONFIG_WLAN_SYSFS_MEM_STATS */
 #endif /* _WLAN_HDD_SYSFS_MEM_STATS */
-

@@ -403,4 +403,3 @@ int osif_nl_to_crypto_cipher_len(u32 cipher)
 
 	return -EINVAL;
 }
-

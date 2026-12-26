@@ -369,4 +369,3 @@ int wlan_hdd_cfg80211_p2p_lo_stop(struct wiphy *wiphy,
 
 	return errno;
 }
-

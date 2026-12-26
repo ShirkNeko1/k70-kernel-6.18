@@ -70,4 +70,3 @@ struct ser_history {
 };
 #endif /* WLAN_SER_DEBUG */
 #endif
-

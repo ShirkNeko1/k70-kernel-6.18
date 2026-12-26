@@ -148,4 +148,3 @@ bool qdf_periodic_work_stop_sync(struct qdf_periodic_work *pwork)
 
 	return pending;
 }
-

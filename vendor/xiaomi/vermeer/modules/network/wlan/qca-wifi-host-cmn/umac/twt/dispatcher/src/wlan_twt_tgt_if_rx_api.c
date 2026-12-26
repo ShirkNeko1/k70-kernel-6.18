@@ -50,4 +50,3 @@ void tgt_twt_register_rx_ops(struct wlan_lmac_if_rx_ops *rx_ops)
 
 	tgt_twt_register_ext_rx_ops(rx_ops);
 }
-

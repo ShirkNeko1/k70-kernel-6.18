@@ -49,4 +49,3 @@ static inline int hdd_disable_monitor_mode(void)
 #endif /* FEATURE_MONITOR_MODE_SUPPORT */
 
 #endif /* __WLAN_HDD_RX_MONITOR_H */
-

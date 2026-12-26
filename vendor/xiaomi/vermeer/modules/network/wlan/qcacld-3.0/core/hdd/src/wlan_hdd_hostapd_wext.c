@@ -3365,4 +3365,3 @@ void hdd_register_hostapd_wext(struct net_device *dev)
 
 	hdd_exit();
 }
-

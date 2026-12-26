@@ -314,11 +314,35 @@ static inline QDF_STATUS hal_write32_mb_confirm(struct hal_soc *hal_soc,
 
 #define hal_write32_mb_cmem(_hal_soc, _offset, _value)
 #else
-static inline void hal_write32_mb(struct hal_soc *hal_soc, uint32_t offset,
-				  uint32_t value)
+/* Caller already holds the wake vote. Do not recurse into MHI while
+ * the Vermeer doorbell writer holds the controller PM read lock.
+ */
+static inline void hal_write32_awake(struct hal_soc *hal_soc, uint32_t offset,
+				     uint32_t value)
 {
 	unsigned long flags;
 	qdf_iomem_t new_addr;
+
+	if (!hal_soc->use_register_windowing ||
+	    offset < MAX_UNWINDOWED_ADDRESS) {
+		qdf_iowrite32(hal_soc->dev_base_addr + offset, value);
+	} else if (hal_soc->static_window_map) {
+		new_addr = hal_get_window_address(
+					hal_soc,
+					hal_soc->dev_base_addr + offset);
+		qdf_iowrite32(new_addr, value);
+	} else {
+		hal_lock_reg_access(hal_soc, &flags);
+		hal_select_window_confirm(hal_soc, offset);
+		qdf_iowrite32(hal_soc->dev_base_addr + WINDOW_START +
+			  (offset & WINDOW_RANGE_MASK), value);
+		hal_unlock_reg_access(hal_soc, &flags);
+	}
+}
+
+static inline void hal_write32_mb(struct hal_soc *hal_soc, uint32_t offset,
+				  uint32_t value)
+{
 	bool init_phase;
 
 	if (!TARGET_ACCESS_ALLOWED(HIF_GET_SOFTC(
@@ -342,21 +366,7 @@ static inline void hal_write32_mb(struct hal_soc *hal_soc, uint32_t offset,
 		return;
 	}
 
-	if (!hal_soc->use_register_windowing ||
-	    offset < MAX_UNWINDOWED_ADDRESS) {
-		qdf_iowrite32(hal_soc->dev_base_addr + offset, value);
-	} else if (hal_soc->static_window_map) {
-		new_addr = hal_get_window_address(
-					hal_soc,
-					hal_soc->dev_base_addr + offset);
-		qdf_iowrite32(new_addr, value);
-	} else {
-		hal_lock_reg_access(hal_soc, &flags);
-		hal_select_window_confirm(hal_soc, offset);
-		qdf_iowrite32(hal_soc->dev_base_addr + WINDOW_START +
-			  (offset & WINDOW_RANGE_MASK), value);
-		hal_unlock_reg_access(hal_soc, &flags);
-	}
+	hal_write32_awake(hal_soc, offset, value);
 
 	if (!init_phase && hif_force_wake_release(hal_soc->hif_handle)) {
 		hal_err("Wake up release failed");
@@ -499,7 +509,12 @@ void hal_write_address_32_mb(struct hal_soc *hal_soc,
 		hal_write32_mb(hal_soc, offset, value);
 }
 
-#ifdef DP_HAL_MULTIWINDOW_DIRECT_ACCESS
+#if defined(CONFIG_PCIE_QCOM_VERMEER_DRV) && defined(QCA_WIFI_KIWI) && \
+	defined(FEATURE_HAL_DELAYED_REG_WRITE)
+#define HAL_VERMEER_M0_WRITE
+#endif
+
+#if defined(DP_HAL_MULTIWINDOW_DIRECT_ACCESS) && !defined(HAL_VERMEER_M0_WRITE)
 static inline void hal_srng_write_address_32_mb(struct hal_soc *hal_soc,
 						struct hal_srng *srng,
 						void __iomem *addr,
@@ -857,7 +872,7 @@ void hal_srng_delay_reg_force_write_detect(hal_ring_handle_t hal_ring_hdl)
 {
 	struct hal_srng *srng = (struct hal_srng *)hal_ring_hdl;
 
-	if (!srng->is_last_reg_direct_write && srng->reg_write_in_progress)
+	if (!srng->is_last_reg_direct_write && READ_ONCE(srng->reg_write_in_progress))
 		srng->delay_reg_write_hang_cnt++;
 	else
 		srng->delay_reg_write_hang_cnt = 0;
@@ -944,6 +959,11 @@ void hal_dump_reg_write_stats(hal_soc_handle_t hal_soc_hdl);
  * Returns: the number of entries pending to be processed
  */
 int hal_get_reg_write_pending_work(void *hal_soc);
+#if defined(CONFIG_PCIE_QCOM_VERMEER_DRV) && defined(QCA_WIFI_KIWI)
+void hal_vermeer_kick_writes(void *hal_soc);
+bool hal_vermeer_pause_writes(void *hal_soc);
+void hal_vermeer_resume_writes(void *hal_soc);
+#endif
 
 #else
 static inline void hal_dump_reg_write_srng_stats(hal_soc_handle_t hal_soc_hdl)
@@ -2649,9 +2669,14 @@ hal_srng_update_hp_direct(void *hal_soc, hal_ring_handle_t hal_ring_hdl)
 {
 	struct hal_srng *srng = (struct hal_srng *)hal_ring_hdl;
 
+#ifdef HAL_VERMEER_M0_WRITE
+	if (srng->ring_dir == HAL_SRNG_SRC_RING)
+		hal_srng_access_end_unlocked(hal_soc, hal_ring_hdl);
+#else
 	if (srng->ring_dir == HAL_SRNG_SRC_RING)
 		hal_write_address_32_mb(hal_soc, srng->u.src_ring.hp_addr,
 					srng->u.src_ring.hp, false);
+#endif
 	SRNG_UNLOCK(&srng->lock);
 }
 

@@ -904,7 +904,7 @@ static void hdd_sysfs_destroy_driver_root_obj(void)
 		kobject_put(wlan_kobject);
 		wlan_kobject = NULL;
 	}
-    
+
 	// MIUI ADD: WIFI_P2PHC
 	if (p2phc_kobject) {
 		kobject_put(p2phc_kobject);

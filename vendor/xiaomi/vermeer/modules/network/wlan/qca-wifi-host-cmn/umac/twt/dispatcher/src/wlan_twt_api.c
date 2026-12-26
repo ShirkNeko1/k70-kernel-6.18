@@ -301,4 +301,3 @@ wlan_set_peer_twt_capabilities(struct wlan_objmgr_psoc *psoc,
 {
 	return wlan_twt_set_peer_capabilities(psoc, peer_mac, peer_cap);
 }
-

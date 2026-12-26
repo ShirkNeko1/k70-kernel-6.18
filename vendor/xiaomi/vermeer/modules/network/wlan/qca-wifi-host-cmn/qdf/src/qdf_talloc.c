@@ -430,4 +430,3 @@ void qdf_talloc_assert_no_children_fl(const void *parent,
 qdf_export_symbol(qdf_talloc_assert_no_children_fl);
 
 #endif /* WLAN_TALLOC_DEBUG */
-

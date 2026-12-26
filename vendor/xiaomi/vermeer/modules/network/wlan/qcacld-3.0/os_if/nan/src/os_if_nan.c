@@ -3376,4 +3376,3 @@ os_if_cstats_log_disable_nan_disc_evt(struct wlan_objmgr_pdev *pdev,
 			       &stat);
 }
 #endif /* WLAN_CHIPSET_STATS */
-

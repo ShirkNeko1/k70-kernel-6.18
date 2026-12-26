@@ -65,4 +65,3 @@ int wlan_hdd_cfg80211_conditional_chan_switch(struct wiphy *wiphy,
 #endif /* FEATURE_SAP_COND_CHAN_SWITCH */
 
 #endif /* __WLAN_HDD_SAP_COND_CHAN_SWITCH_H */
-

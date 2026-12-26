@@ -13,5 +13,3 @@ qca8074
 	hal_8074_rx.c - rx related target specific function
 	hal_8074_srng_table.c - holds hw srng table and hal hw reg offsets array
 	hal_8074_tx.c - tx related target specific function
-
-

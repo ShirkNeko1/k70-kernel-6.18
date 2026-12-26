@@ -217,4 +217,3 @@ struct fwol_thermal_callbacks {
 					struct thermal_throttle_info *info);
 };
 #endif /* _WLAN_FWOL_PUBLIC_STRUCTS_H_ */
-

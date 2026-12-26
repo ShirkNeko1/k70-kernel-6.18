@@ -747,4 +747,3 @@ target_if_cp_stats_register_tx_ops(struct wlan_lmac_if_tx_ops *tx_ops)
 		target_if_cp_stats_unregister_legacy_event_handler;
 	return QDF_STATUS_SUCCESS;
 }
-

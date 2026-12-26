@@ -266,4 +266,3 @@ void hif_pci_config_irq_clear_cpu_affinity(struct hif_softc *scn,
 #endif /* HIF_CPU_CLEAR_AFFINITY */
 
 #endif
-

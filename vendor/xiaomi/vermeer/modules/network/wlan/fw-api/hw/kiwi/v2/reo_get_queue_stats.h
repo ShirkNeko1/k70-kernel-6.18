@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _REO_GET_QUEUE_STATS_H_
 #define _REO_GET_QUEUE_STATS_H_
@@ -32,30 +32,30 @@
 struct reo_get_queue_stats {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
              struct   uniform_reo_cmd_header                                    cmd_header;
-             uint32_t rx_reo_queue_desc_addr_31_0                             : 32;  
-             uint32_t rx_reo_queue_desc_addr_39_32                            :  8,  
-                      clear_stats                                             :  1,  
-                      reserved_2a                                             : 23;  
-             uint32_t reserved_3a                                             : 32;  
-             uint32_t reserved_4a                                             : 32;  
-             uint32_t reserved_5a                                             : 32;  
-             uint32_t reserved_6a                                             : 32;  
-             uint32_t reserved_7a                                             : 32;  
-             uint32_t reserved_8a                                             : 32;  
-             uint32_t tlv64_padding                                           : 32;  
+             uint32_t rx_reo_queue_desc_addr_31_0                             : 32;
+             uint32_t rx_reo_queue_desc_addr_39_32                            :  8,
+                      clear_stats                                             :  1,
+                      reserved_2a                                             : 23;
+             uint32_t reserved_3a                                             : 32;
+             uint32_t reserved_4a                                             : 32;
+             uint32_t reserved_5a                                             : 32;
+             uint32_t reserved_6a                                             : 32;
+             uint32_t reserved_7a                                             : 32;
+             uint32_t reserved_8a                                             : 32;
+             uint32_t tlv64_padding                                           : 32;
 #else
              struct   uniform_reo_cmd_header                                    cmd_header;
-             uint32_t rx_reo_queue_desc_addr_31_0                             : 32;  
-             uint32_t reserved_2a                                             : 23,  
-                      clear_stats                                             :  1,  
-                      rx_reo_queue_desc_addr_39_32                            :  8;  
-             uint32_t reserved_3a                                             : 32;  
-             uint32_t reserved_4a                                             : 32;  
-             uint32_t reserved_5a                                             : 32;  
-             uint32_t reserved_6a                                             : 32;  
-             uint32_t reserved_7a                                             : 32;  
-             uint32_t reserved_8a                                             : 32;  
-             uint32_t tlv64_padding                                           : 32;  
+             uint32_t rx_reo_queue_desc_addr_31_0                             : 32;
+             uint32_t reserved_2a                                             : 23,
+                      clear_stats                                             :  1,
+                      rx_reo_queue_desc_addr_39_32                            :  8;
+             uint32_t reserved_3a                                             : 32;
+             uint32_t reserved_4a                                             : 32;
+             uint32_t reserved_5a                                             : 32;
+             uint32_t reserved_6a                                             : 32;
+             uint32_t reserved_7a                                             : 32;
+             uint32_t reserved_8a                                             : 32;
+             uint32_t tlv64_padding                                           : 32;
 #endif
 };
 

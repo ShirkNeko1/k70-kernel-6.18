@@ -287,4 +287,3 @@ if_mgr_ap_cancel_ht40(struct wlan_objmgr_vdev *vdev,
 }
 #endif /* WLAN_MBSS */
 #endif /* _WLAN_IF_MGR_AP_H_ */
-

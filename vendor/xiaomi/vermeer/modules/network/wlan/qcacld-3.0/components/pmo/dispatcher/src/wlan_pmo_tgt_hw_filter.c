@@ -51,4 +51,3 @@ exit_with_status:
 
 	return status;
 }
-

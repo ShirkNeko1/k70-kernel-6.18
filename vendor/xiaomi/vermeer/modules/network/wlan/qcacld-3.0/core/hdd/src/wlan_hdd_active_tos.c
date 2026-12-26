@@ -228,4 +228,3 @@ int wlan_hdd_cfg80211_set_limit_offchan_param(struct wiphy *wiphy,
 
 	return errno;
 }
-

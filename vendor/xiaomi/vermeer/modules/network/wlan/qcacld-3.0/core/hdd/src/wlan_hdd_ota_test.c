@@ -146,4 +146,3 @@ int wlan_hdd_cfg80211_set_ota_test(struct wiphy *wiphy,
 
 	return errno;
 }
-

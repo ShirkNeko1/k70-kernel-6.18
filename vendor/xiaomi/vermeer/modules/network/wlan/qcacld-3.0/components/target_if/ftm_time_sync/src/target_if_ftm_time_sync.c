@@ -237,4 +237,3 @@ void target_if_ftm_time_sync_register_tx_ops(
 	tx_ops->ftm_time_sync_send_trigger =
 				target_if_ftm_time_sync_send_trigger;
 }
-

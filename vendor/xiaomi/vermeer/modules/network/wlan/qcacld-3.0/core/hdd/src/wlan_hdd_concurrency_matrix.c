@@ -150,4 +150,3 @@ int wlan_hdd_cfg80211_get_concurrency_matrix(struct wiphy *wiphy,
 
 	return errno;
 }
-

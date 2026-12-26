@@ -240,4 +240,3 @@ QDF_STATUS pmo_core_lphb_config_req(struct wlan_objmgr_psoc *psoc,
 }
 
 #endif /* FEATURE_WLAN_LPHB */
-

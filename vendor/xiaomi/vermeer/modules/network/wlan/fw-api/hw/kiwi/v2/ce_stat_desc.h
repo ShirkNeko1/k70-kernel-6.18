@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _CE_STAT_DESC_H_
 #define _CE_STAT_DESC_H_
@@ -28,35 +28,35 @@
 
 struct ce_stat_desc {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t ce_res_5                                                :  8,  
-                      toeplitz_en                                             :  1,  
-                      src_swap                                                :  1,  
-                      dest_swap                                               :  1,  
-                      gather                                                  :  1,  
-                      barrier_read                                            :  1,  
-                      ce_res_6                                                :  3,  
-                      length                                                  : 16;  
-             uint32_t toeplitz_hash_0                                         : 32;  
-             uint32_t toeplitz_hash_1                                         : 32;  
-             uint32_t fw_metadata                                             : 16,  
-                      ce_res_7                                                :  4,  
-                      ring_id                                                 :  8,  
-                      looping_count                                           :  4;  
+             uint32_t ce_res_5                                                :  8,
+                      toeplitz_en                                             :  1,
+                      src_swap                                                :  1,
+                      dest_swap                                               :  1,
+                      gather                                                  :  1,
+                      barrier_read                                            :  1,
+                      ce_res_6                                                :  3,
+                      length                                                  : 16;
+             uint32_t toeplitz_hash_0                                         : 32;
+             uint32_t toeplitz_hash_1                                         : 32;
+             uint32_t fw_metadata                                             : 16,
+                      ce_res_7                                                :  4,
+                      ring_id                                                 :  8,
+                      looping_count                                           :  4;
 #else
-             uint32_t length                                                  : 16,  
-                      ce_res_6                                                :  3,  
-                      barrier_read                                            :  1,  
-                      gather                                                  :  1,  
-                      dest_swap                                               :  1,  
-                      src_swap                                                :  1,  
-                      toeplitz_en                                             :  1,  
-                      ce_res_5                                                :  8;  
-             uint32_t toeplitz_hash_0                                         : 32;  
-             uint32_t toeplitz_hash_1                                         : 32;  
-             uint32_t looping_count                                           :  4,  
-                      ring_id                                                 :  8,  
-                      ce_res_7                                                :  4,  
-                      fw_metadata                                             : 16;  
+             uint32_t length                                                  : 16,
+                      ce_res_6                                                :  3,
+                      barrier_read                                            :  1,
+                      gather                                                  :  1,
+                      dest_swap                                               :  1,
+                      src_swap                                                :  1,
+                      toeplitz_en                                             :  1,
+                      ce_res_5                                                :  8;
+             uint32_t toeplitz_hash_0                                         : 32;
+             uint32_t toeplitz_hash_1                                         : 32;
+             uint32_t looping_count                                           :  4,
+                      ring_id                                                 :  8,
+                      ce_res_7                                                :  4,
+                      fw_metadata                                             : 16;
 #endif
 };
 

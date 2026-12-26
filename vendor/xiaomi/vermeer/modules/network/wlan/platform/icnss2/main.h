@@ -773,4 +773,3 @@ static inline int icnss_timer_delete(struct timer_list *timer)
 }
 #endif
 #endif
-

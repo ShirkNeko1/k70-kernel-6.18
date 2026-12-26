@@ -30,5 +30,3 @@ QDF_STATUS ucfg_disa_encrypt_decrypt_req(struct wlan_objmgr_psoc *psoc,
 {
 	return disa_core_encrypt_decrypt_req(psoc, req, cb, cookie);
 }
-
-

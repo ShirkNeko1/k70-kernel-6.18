@@ -278,4 +278,3 @@ out:
 	return qdf_status;
 }
 #endif
-

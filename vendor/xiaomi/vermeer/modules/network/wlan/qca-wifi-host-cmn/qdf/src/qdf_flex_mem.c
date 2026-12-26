@@ -174,4 +174,3 @@ void qdf_flex_mem_free(struct qdf_flex_mem_pool *pool, void *ptr)
 	qdf_spin_unlock_bh(&pool->lock);
 }
 qdf_export_symbol(qdf_flex_mem_free);
-

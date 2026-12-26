@@ -40,4 +40,3 @@ wmi_unified_send_wifi_radar_command(
 
 	return QDF_STATUS_E_FAILURE;
 }
-

@@ -2628,4 +2628,3 @@ void wmi_sta_attach_tlv(wmi_unified_t wmi_handle)
 	wmi_policy_mgr_attach_tlv(wmi_handle);
 	wmi_denylist_mgr_attach_tlv(wmi_handle);
 }
-

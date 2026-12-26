@@ -157,4 +157,3 @@ void target_if_pmo_register_tx_ops(struct wlan_pmo_tx_ops *pmo_tx_ops)
 	pmo_tx_ops->send_apf_mode_req =
 		target_if_pmo_send_apf_mode_req;
 }
-

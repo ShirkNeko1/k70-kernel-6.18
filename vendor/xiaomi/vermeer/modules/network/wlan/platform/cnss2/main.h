@@ -22,6 +22,7 @@
 #include <linux/pm_qos.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/rwsem.h>
 #include <linux/time64.h>
 #if IS_ENABLED(CONFIG_MSM_QMP)
 #include <linux/mailbox/qmp.h>
@@ -588,6 +589,26 @@ struct cnss_xdump_helper {
 	struct completion wl_over_bt_complete;
 };
 
+/* Per-module boot results survive a failed host driver insertion. */
+enum cnss_boot_step {
+	CNSS_BOOT_PLATFORM,
+	CNSS_BOOT_POWER,
+	CNSS_BOOT_PCI,
+	CNSS_BOOT_MSI,
+	CNSS_BOOT_CONTROLLER,
+	CNSS_BOOT_REGISTER,
+	CNSS_BOOT_MHI,
+	CNSS_BOOT_QMI,
+	CNSS_BOOT_MEMORY,
+	CNSS_BOOT_REGDB,
+	CNSS_BOOT_BDF,
+	CNSS_BOOT_M3,
+	CNSS_BOOT_HDD,
+	CNSS_BOOT_COUNT
+};
+
+void cnss_boot_result(enum cnss_boot_step step, int result);
+
 struct cnss_plat_data {
 	struct platform_device *plat_dev;
 	void *bus_priv;
@@ -616,6 +637,10 @@ struct cnss_plat_data {
 	unsigned long device_id;
 	enum cnss_driver_status driver_status;
 	u32 recovery_count;
+	bool kiwi_recovery_used;
+	bool kiwi_restarting;
+	struct delayed_work kiwi_restart_timeout;
+	struct list_head kiwi_restart_deadline;
 	u8 recovery_enabled;
 	u8 recovery_pcss_enabled;
 	u8 hds_enabled;
@@ -629,6 +654,10 @@ struct cnss_plat_data {
 	struct work_struct recovery_work;
 	struct delayed_work wlan_reg_driver_work;
 	struct work_struct cnss_dms_del_work;
+	/* Serialize WLFW handle replacement with complete transactions. */
+	struct rw_semaphore wlfw_lifetime;
+	bool wlfw_live;
+	bool wlfw_removing;
 	struct qmi_handle qmi_wlfw;
 	struct qmi_handle qmi_dms;
 	struct wlfw_rf_chip_info chip_info;
@@ -745,9 +774,15 @@ struct cnss_plat_data {
 	struct task_struct *cnss_event_work_task;
 	u64 pcie_time_sync_offset;
 	bool is_fw_managed_pwr;
+	bool pwrseq_managed;
 	struct device **pd_devs;
 	int pd_count;
 	bool pm_suspend_in_progress;
+	/* Protected by event_lock. Never wait for recovery in a PM notifier. */
+	unsigned int recovery_running;
+	bool crash_deferred;
+	struct list_head kiwi_crash;
+	struct list_head deferred_recovery;
 	struct notifier_block pm_notifier;
 	struct cnss_xo_trim_config xo_trim_conf;
 	struct cnss_xdump_helper xdump_helper;
@@ -879,6 +914,7 @@ int cnss_get_feature_list(struct cnss_plat_data *plat_priv,
 int cnss_get_input_gpio_value(struct cnss_plat_data *plat_priv, int gpio_num);
 bool cnss_check_driver_loading_allowed(void);
 int cnss_dev_specific_power_on(struct cnss_plat_data *plat_priv);
+int cnss_queue_recovery(struct device *dev, enum cnss_recovery_reason reason);
 void cnss_recovery_handler(struct cnss_plat_data *plat_priv);
 size_t cnss_get_platform_name(struct cnss_plat_data *plat_priv,
 			      char *buf, const size_t buf_len);

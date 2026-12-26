@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _RECEIVE_RSSI_INFO_H_
 #define _RECEIVE_RSSI_INFO_H_
@@ -28,135 +28,135 @@
 
 struct receive_rssi_info {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t rssi_pri20_chain0                                       :  8,  
-                      rssi_ext20_chain0                                       :  8,  
-                      rssi_ext40_low20_chain0                                 :  8,  
-                      rssi_ext40_high20_chain0                                :  8;  
-             uint32_t rssi_ext80_low20_chain0                                 :  8,  
-                      rssi_ext80_low_high20_chain0                            :  8,  
-                      rssi_ext80_high_low20_chain0                            :  8,  
-                      rssi_ext80_high20_chain0                                :  8;  
-             uint32_t rssi_ext160_0_chain0                                    :  8,  
-                      rssi_ext160_1_chain0                                    :  8,  
-                      rssi_ext160_2_chain0                                    :  8,  
-                      rssi_ext160_3_chain0                                    :  8;  
-             uint32_t rssi_ext160_4_chain0                                    :  8,  
-                      rssi_ext160_5_chain0                                    :  8,  
-                      rssi_ext160_6_chain0                                    :  8,  
-                      rssi_ext160_7_chain0                                    :  8;  
-             uint32_t rssi_pri20_chain1                                       :  8,  
-                      rssi_ext20_chain1                                       :  8,  
-                      rssi_ext40_low20_chain1                                 :  8,  
-                      rssi_ext40_high20_chain1                                :  8;  
-             uint32_t rssi_ext80_low20_chain1                                 :  8,  
-                      rssi_ext80_low_high20_chain1                            :  8,  
-                      rssi_ext80_high_low20_chain1                            :  8,  
-                      rssi_ext80_high20_chain1                                :  8;  
-             uint32_t rssi_ext160_0_chain1                                    :  8,  
-                      rssi_ext160_1_chain1                                    :  8,  
-                      rssi_ext160_2_chain1                                    :  8,  
-                      rssi_ext160_3_chain1                                    :  8;  
-             uint32_t rssi_ext160_4_chain1                                    :  8,  
-                      rssi_ext160_5_chain1                                    :  8,  
-                      rssi_ext160_6_chain1                                    :  8,  
-                      rssi_ext160_7_chain1                                    :  8;  
-             uint32_t rssi_pri20_chain2                                       :  8,  
-                      rssi_ext20_chain2                                       :  8,  
-                      rssi_ext40_low20_chain2                                 :  8,  
-                      rssi_ext40_high20_chain2                                :  8;  
-             uint32_t rssi_ext80_low20_chain2                                 :  8,  
-                      rssi_ext80_low_high20_chain2                            :  8,  
-                      rssi_ext80_high_low20_chain2                            :  8,  
-                      rssi_ext80_high20_chain2                                :  8;  
-             uint32_t rssi_ext160_0_chain2                                    :  8,  
-                      rssi_ext160_1_chain2                                    :  8,  
-                      rssi_ext160_2_chain2                                    :  8,  
-                      rssi_ext160_3_chain2                                    :  8;  
-             uint32_t rssi_ext160_4_chain2                                    :  8,  
-                      rssi_ext160_5_chain2                                    :  8,  
-                      rssi_ext160_6_chain2                                    :  8,  
-                      rssi_ext160_7_chain2                                    :  8;  
-             uint32_t rssi_pri20_chain3                                       :  8,  
-                      rssi_ext20_chain3                                       :  8,  
-                      rssi_ext40_low20_chain3                                 :  8,  
-                      rssi_ext40_high20_chain3                                :  8;  
-             uint32_t rssi_ext80_low20_chain3                                 :  8,  
-                      rssi_ext80_low_high20_chain3                            :  8,  
-                      rssi_ext80_high_low20_chain3                            :  8,  
-                      rssi_ext80_high20_chain3                                :  8;  
-             uint32_t rssi_ext160_0_chain3                                    :  8,  
-                      rssi_ext160_1_chain3                                    :  8,  
-                      rssi_ext160_2_chain3                                    :  8,  
-                      rssi_ext160_3_chain3                                    :  8;  
-             uint32_t rssi_ext160_4_chain3                                    :  8,  
-                      rssi_ext160_5_chain3                                    :  8,  
-                      rssi_ext160_6_chain3                                    :  8,  
-                      rssi_ext160_7_chain3                                    :  8;  
+             uint32_t rssi_pri20_chain0                                       :  8,
+                      rssi_ext20_chain0                                       :  8,
+                      rssi_ext40_low20_chain0                                 :  8,
+                      rssi_ext40_high20_chain0                                :  8;
+             uint32_t rssi_ext80_low20_chain0                                 :  8,
+                      rssi_ext80_low_high20_chain0                            :  8,
+                      rssi_ext80_high_low20_chain0                            :  8,
+                      rssi_ext80_high20_chain0                                :  8;
+             uint32_t rssi_ext160_0_chain0                                    :  8,
+                      rssi_ext160_1_chain0                                    :  8,
+                      rssi_ext160_2_chain0                                    :  8,
+                      rssi_ext160_3_chain0                                    :  8;
+             uint32_t rssi_ext160_4_chain0                                    :  8,
+                      rssi_ext160_5_chain0                                    :  8,
+                      rssi_ext160_6_chain0                                    :  8,
+                      rssi_ext160_7_chain0                                    :  8;
+             uint32_t rssi_pri20_chain1                                       :  8,
+                      rssi_ext20_chain1                                       :  8,
+                      rssi_ext40_low20_chain1                                 :  8,
+                      rssi_ext40_high20_chain1                                :  8;
+             uint32_t rssi_ext80_low20_chain1                                 :  8,
+                      rssi_ext80_low_high20_chain1                            :  8,
+                      rssi_ext80_high_low20_chain1                            :  8,
+                      rssi_ext80_high20_chain1                                :  8;
+             uint32_t rssi_ext160_0_chain1                                    :  8,
+                      rssi_ext160_1_chain1                                    :  8,
+                      rssi_ext160_2_chain1                                    :  8,
+                      rssi_ext160_3_chain1                                    :  8;
+             uint32_t rssi_ext160_4_chain1                                    :  8,
+                      rssi_ext160_5_chain1                                    :  8,
+                      rssi_ext160_6_chain1                                    :  8,
+                      rssi_ext160_7_chain1                                    :  8;
+             uint32_t rssi_pri20_chain2                                       :  8,
+                      rssi_ext20_chain2                                       :  8,
+                      rssi_ext40_low20_chain2                                 :  8,
+                      rssi_ext40_high20_chain2                                :  8;
+             uint32_t rssi_ext80_low20_chain2                                 :  8,
+                      rssi_ext80_low_high20_chain2                            :  8,
+                      rssi_ext80_high_low20_chain2                            :  8,
+                      rssi_ext80_high20_chain2                                :  8;
+             uint32_t rssi_ext160_0_chain2                                    :  8,
+                      rssi_ext160_1_chain2                                    :  8,
+                      rssi_ext160_2_chain2                                    :  8,
+                      rssi_ext160_3_chain2                                    :  8;
+             uint32_t rssi_ext160_4_chain2                                    :  8,
+                      rssi_ext160_5_chain2                                    :  8,
+                      rssi_ext160_6_chain2                                    :  8,
+                      rssi_ext160_7_chain2                                    :  8;
+             uint32_t rssi_pri20_chain3                                       :  8,
+                      rssi_ext20_chain3                                       :  8,
+                      rssi_ext40_low20_chain3                                 :  8,
+                      rssi_ext40_high20_chain3                                :  8;
+             uint32_t rssi_ext80_low20_chain3                                 :  8,
+                      rssi_ext80_low_high20_chain3                            :  8,
+                      rssi_ext80_high_low20_chain3                            :  8,
+                      rssi_ext80_high20_chain3                                :  8;
+             uint32_t rssi_ext160_0_chain3                                    :  8,
+                      rssi_ext160_1_chain3                                    :  8,
+                      rssi_ext160_2_chain3                                    :  8,
+                      rssi_ext160_3_chain3                                    :  8;
+             uint32_t rssi_ext160_4_chain3                                    :  8,
+                      rssi_ext160_5_chain3                                    :  8,
+                      rssi_ext160_6_chain3                                    :  8,
+                      rssi_ext160_7_chain3                                    :  8;
 #else
-             uint32_t rssi_ext40_high20_chain0                                :  8,  
-                      rssi_ext40_low20_chain0                                 :  8,  
-                      rssi_ext20_chain0                                       :  8,  
-                      rssi_pri20_chain0                                       :  8;  
-             uint32_t rssi_ext80_high20_chain0                                :  8,  
-                      rssi_ext80_high_low20_chain0                            :  8,  
-                      rssi_ext80_low_high20_chain0                            :  8,  
-                      rssi_ext80_low20_chain0                                 :  8;  
-             uint32_t rssi_ext160_3_chain0                                    :  8,  
-                      rssi_ext160_2_chain0                                    :  8,  
-                      rssi_ext160_1_chain0                                    :  8,  
-                      rssi_ext160_0_chain0                                    :  8;  
-             uint32_t rssi_ext160_7_chain0                                    :  8,  
-                      rssi_ext160_6_chain0                                    :  8,  
-                      rssi_ext160_5_chain0                                    :  8,  
-                      rssi_ext160_4_chain0                                    :  8;  
-             uint32_t rssi_ext40_high20_chain1                                :  8,  
-                      rssi_ext40_low20_chain1                                 :  8,  
-                      rssi_ext20_chain1                                       :  8,  
-                      rssi_pri20_chain1                                       :  8;  
-             uint32_t rssi_ext80_high20_chain1                                :  8,  
-                      rssi_ext80_high_low20_chain1                            :  8,  
-                      rssi_ext80_low_high20_chain1                            :  8,  
-                      rssi_ext80_low20_chain1                                 :  8;  
-             uint32_t rssi_ext160_3_chain1                                    :  8,  
-                      rssi_ext160_2_chain1                                    :  8,  
-                      rssi_ext160_1_chain1                                    :  8,  
-                      rssi_ext160_0_chain1                                    :  8;  
-             uint32_t rssi_ext160_7_chain1                                    :  8,  
-                      rssi_ext160_6_chain1                                    :  8,  
-                      rssi_ext160_5_chain1                                    :  8,  
-                      rssi_ext160_4_chain1                                    :  8;  
-             uint32_t rssi_ext40_high20_chain2                                :  8,  
-                      rssi_ext40_low20_chain2                                 :  8,  
-                      rssi_ext20_chain2                                       :  8,  
-                      rssi_pri20_chain2                                       :  8;  
-             uint32_t rssi_ext80_high20_chain2                                :  8,  
-                      rssi_ext80_high_low20_chain2                            :  8,  
-                      rssi_ext80_low_high20_chain2                            :  8,  
-                      rssi_ext80_low20_chain2                                 :  8;  
-             uint32_t rssi_ext160_3_chain2                                    :  8,  
-                      rssi_ext160_2_chain2                                    :  8,  
-                      rssi_ext160_1_chain2                                    :  8,  
-                      rssi_ext160_0_chain2                                    :  8;  
-             uint32_t rssi_ext160_7_chain2                                    :  8,  
-                      rssi_ext160_6_chain2                                    :  8,  
-                      rssi_ext160_5_chain2                                    :  8,  
-                      rssi_ext160_4_chain2                                    :  8;  
-             uint32_t rssi_ext40_high20_chain3                                :  8,  
-                      rssi_ext40_low20_chain3                                 :  8,  
-                      rssi_ext20_chain3                                       :  8,  
-                      rssi_pri20_chain3                                       :  8;  
-             uint32_t rssi_ext80_high20_chain3                                :  8,  
-                      rssi_ext80_high_low20_chain3                            :  8,  
-                      rssi_ext80_low_high20_chain3                            :  8,  
-                      rssi_ext80_low20_chain3                                 :  8;  
-             uint32_t rssi_ext160_3_chain3                                    :  8,  
-                      rssi_ext160_2_chain3                                    :  8,  
-                      rssi_ext160_1_chain3                                    :  8,  
-                      rssi_ext160_0_chain3                                    :  8;  
-             uint32_t rssi_ext160_7_chain3                                    :  8,  
-                      rssi_ext160_6_chain3                                    :  8,  
-                      rssi_ext160_5_chain3                                    :  8,  
-                      rssi_ext160_4_chain3                                    :  8;  
+             uint32_t rssi_ext40_high20_chain0                                :  8,
+                      rssi_ext40_low20_chain0                                 :  8,
+                      rssi_ext20_chain0                                       :  8,
+                      rssi_pri20_chain0                                       :  8;
+             uint32_t rssi_ext80_high20_chain0                                :  8,
+                      rssi_ext80_high_low20_chain0                            :  8,
+                      rssi_ext80_low_high20_chain0                            :  8,
+                      rssi_ext80_low20_chain0                                 :  8;
+             uint32_t rssi_ext160_3_chain0                                    :  8,
+                      rssi_ext160_2_chain0                                    :  8,
+                      rssi_ext160_1_chain0                                    :  8,
+                      rssi_ext160_0_chain0                                    :  8;
+             uint32_t rssi_ext160_7_chain0                                    :  8,
+                      rssi_ext160_6_chain0                                    :  8,
+                      rssi_ext160_5_chain0                                    :  8,
+                      rssi_ext160_4_chain0                                    :  8;
+             uint32_t rssi_ext40_high20_chain1                                :  8,
+                      rssi_ext40_low20_chain1                                 :  8,
+                      rssi_ext20_chain1                                       :  8,
+                      rssi_pri20_chain1                                       :  8;
+             uint32_t rssi_ext80_high20_chain1                                :  8,
+                      rssi_ext80_high_low20_chain1                            :  8,
+                      rssi_ext80_low_high20_chain1                            :  8,
+                      rssi_ext80_low20_chain1                                 :  8;
+             uint32_t rssi_ext160_3_chain1                                    :  8,
+                      rssi_ext160_2_chain1                                    :  8,
+                      rssi_ext160_1_chain1                                    :  8,
+                      rssi_ext160_0_chain1                                    :  8;
+             uint32_t rssi_ext160_7_chain1                                    :  8,
+                      rssi_ext160_6_chain1                                    :  8,
+                      rssi_ext160_5_chain1                                    :  8,
+                      rssi_ext160_4_chain1                                    :  8;
+             uint32_t rssi_ext40_high20_chain2                                :  8,
+                      rssi_ext40_low20_chain2                                 :  8,
+                      rssi_ext20_chain2                                       :  8,
+                      rssi_pri20_chain2                                       :  8;
+             uint32_t rssi_ext80_high20_chain2                                :  8,
+                      rssi_ext80_high_low20_chain2                            :  8,
+                      rssi_ext80_low_high20_chain2                            :  8,
+                      rssi_ext80_low20_chain2                                 :  8;
+             uint32_t rssi_ext160_3_chain2                                    :  8,
+                      rssi_ext160_2_chain2                                    :  8,
+                      rssi_ext160_1_chain2                                    :  8,
+                      rssi_ext160_0_chain2                                    :  8;
+             uint32_t rssi_ext160_7_chain2                                    :  8,
+                      rssi_ext160_6_chain2                                    :  8,
+                      rssi_ext160_5_chain2                                    :  8,
+                      rssi_ext160_4_chain2                                    :  8;
+             uint32_t rssi_ext40_high20_chain3                                :  8,
+                      rssi_ext40_low20_chain3                                 :  8,
+                      rssi_ext20_chain3                                       :  8,
+                      rssi_pri20_chain3                                       :  8;
+             uint32_t rssi_ext80_high20_chain3                                :  8,
+                      rssi_ext80_high_low20_chain3                            :  8,
+                      rssi_ext80_low_high20_chain3                            :  8,
+                      rssi_ext80_low20_chain3                                 :  8;
+             uint32_t rssi_ext160_3_chain3                                    :  8,
+                      rssi_ext160_2_chain3                                    :  8,
+                      rssi_ext160_1_chain3                                    :  8,
+                      rssi_ext160_0_chain3                                    :  8;
+             uint32_t rssi_ext160_7_chain3                                    :  8,
+                      rssi_ext160_6_chain3                                    :  8,
+                      rssi_ext160_5_chain3                                    :  8,
+                      rssi_ext160_4_chain3                                    :  8;
 #endif
 };
 

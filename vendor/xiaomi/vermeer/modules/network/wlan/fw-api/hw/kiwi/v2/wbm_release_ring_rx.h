@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _WBM_RELEASE_RING_RX_H_
 #define _WBM_RELEASE_RING_RX_H_
@@ -32,44 +32,44 @@
 struct wbm_release_ring_rx {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
              struct   buffer_addr_info                                          released_buff_or_desc_addr_info;
-             uint32_t release_source_module                                   :  3,  
-                      bm_action                                               :  3,  
-                      buffer_or_desc_type                                     :  3,  
-                      first_msdu_index                                        :  4,  
-                      reserved_2a                                             :  2,  
-                      cache_id                                                :  1,  
-                      cookie_conversion_status                                :  1,  
-                      rxdma_push_reason                                       :  2,  
-                      rxdma_error_code                                        :  5,  
-                      reo_push_reason                                         :  2,  
-                      reo_error_code                                          :  5,  
-                      wbm_internal_error                                      :  1;  
+             uint32_t release_source_module                                   :  3,
+                      bm_action                                               :  3,
+                      buffer_or_desc_type                                     :  3,
+                      first_msdu_index                                        :  4,
+                      reserved_2a                                             :  2,
+                      cache_id                                                :  1,
+                      cookie_conversion_status                                :  1,
+                      rxdma_push_reason                                       :  2,
+                      rxdma_error_code                                        :  5,
+                      reo_push_reason                                         :  2,
+                      reo_error_code                                          :  5,
+                      wbm_internal_error                                      :  1;
              struct   rx_mpdu_desc_info                                         rx_mpdu_desc_info_details;
              struct   rx_msdu_desc_info                                         rx_msdu_desc_info_details;
-             uint32_t reserved_6a                                             : 32;  
-             uint32_t reserved_7a                                             : 20,  
-                      ring_id                                                 :  8,  
-                      looping_count                                           :  4;  
+             uint32_t reserved_6a                                             : 32;
+             uint32_t reserved_7a                                             : 20,
+                      ring_id                                                 :  8,
+                      looping_count                                           :  4;
 #else
              struct   buffer_addr_info                                          released_buff_or_desc_addr_info;
-             uint32_t wbm_internal_error                                      :  1,  
-                      reo_error_code                                          :  5,  
-                      reo_push_reason                                         :  2,  
-                      rxdma_error_code                                        :  5,  
-                      rxdma_push_reason                                       :  2,  
-                      cookie_conversion_status                                :  1,  
-                      cache_id                                                :  1,  
-                      reserved_2a                                             :  2,  
-                      first_msdu_index                                        :  4,  
-                      buffer_or_desc_type                                     :  3,  
-                      bm_action                                               :  3,  
-                      release_source_module                                   :  3;  
+             uint32_t wbm_internal_error                                      :  1,
+                      reo_error_code                                          :  5,
+                      reo_push_reason                                         :  2,
+                      rxdma_error_code                                        :  5,
+                      rxdma_push_reason                                       :  2,
+                      cookie_conversion_status                                :  1,
+                      cache_id                                                :  1,
+                      reserved_2a                                             :  2,
+                      first_msdu_index                                        :  4,
+                      buffer_or_desc_type                                     :  3,
+                      bm_action                                               :  3,
+                      release_source_module                                   :  3;
              struct   rx_mpdu_desc_info                                         rx_mpdu_desc_info_details;
              struct   rx_msdu_desc_info                                         rx_msdu_desc_info_details;
-             uint32_t reserved_6a                                             : 32;  
-             uint32_t looping_count                                           :  4,  
-                      ring_id                                                 :  8,  
-                      reserved_7a                                             : 20;  
+             uint32_t reserved_6a                                             : 32;
+             uint32_t looping_count                                           :  4,
+                      ring_id                                                 :  8,
+                      reserved_7a                                             : 20;
 #endif
 };
 

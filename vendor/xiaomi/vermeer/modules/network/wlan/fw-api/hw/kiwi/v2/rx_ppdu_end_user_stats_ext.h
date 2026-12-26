@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _RX_PPDU_END_USER_STATS_EXT_H_
 #define _RX_PPDU_END_USER_STATS_EXT_H_
@@ -32,24 +32,24 @@
 struct rx_ppdu_end_user_stats_ext {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
              struct   rx_rxpcu_classification_overview                          rxpcu_classification_details;
-             uint32_t fcs_ok_bitmap_95_64                                     : 32;  
-             uint32_t fcs_ok_bitmap_127_96                                    : 32;  
-             uint32_t fcs_ok_bitmap_159_128                                   : 32;  
-             uint32_t fcs_ok_bitmap_191_160                                   : 32;  
-             uint32_t fcs_ok_bitmap_223_192                                   : 32;  
-             uint32_t fcs_ok_bitmap_255_224                                   : 32;  
-             uint32_t corrupted_due_to_fifo_delay                             :  1,  
-                      reserved_7a                                             : 31;  
+             uint32_t fcs_ok_bitmap_95_64                                     : 32;
+             uint32_t fcs_ok_bitmap_127_96                                    : 32;
+             uint32_t fcs_ok_bitmap_159_128                                   : 32;
+             uint32_t fcs_ok_bitmap_191_160                                   : 32;
+             uint32_t fcs_ok_bitmap_223_192                                   : 32;
+             uint32_t fcs_ok_bitmap_255_224                                   : 32;
+             uint32_t corrupted_due_to_fifo_delay                             :  1,
+                      reserved_7a                                             : 31;
 #else
              struct   rx_rxpcu_classification_overview                          rxpcu_classification_details;
-             uint32_t fcs_ok_bitmap_95_64                                     : 32;  
-             uint32_t fcs_ok_bitmap_127_96                                    : 32;  
-             uint32_t fcs_ok_bitmap_159_128                                   : 32;  
-             uint32_t fcs_ok_bitmap_191_160                                   : 32;  
-             uint32_t fcs_ok_bitmap_223_192                                   : 32;  
-             uint32_t fcs_ok_bitmap_255_224                                   : 32;  
-             uint32_t reserved_7a                                             : 31,  
-                      corrupted_due_to_fifo_delay                             :  1;  
+             uint32_t fcs_ok_bitmap_95_64                                     : 32;
+             uint32_t fcs_ok_bitmap_127_96                                    : 32;
+             uint32_t fcs_ok_bitmap_159_128                                   : 32;
+             uint32_t fcs_ok_bitmap_191_160                                   : 32;
+             uint32_t fcs_ok_bitmap_223_192                                   : 32;
+             uint32_t fcs_ok_bitmap_255_224                                   : 32;
+             uint32_t reserved_7a                                             : 31,
+                      corrupted_due_to_fifo_delay                             :  1;
 #endif
 };
 

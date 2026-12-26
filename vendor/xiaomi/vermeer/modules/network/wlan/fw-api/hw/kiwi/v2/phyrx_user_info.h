@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _PHYRX_USER_INFO_H_
 #define _PHYRX_USER_INFO_H_

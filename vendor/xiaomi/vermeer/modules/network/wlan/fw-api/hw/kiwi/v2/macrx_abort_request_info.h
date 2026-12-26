@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _MACRX_ABORT_REQUEST_INFO_H_
 #define _MACRX_ABORT_REQUEST_INFO_H_
@@ -28,11 +28,11 @@
 
 struct macrx_abort_request_info {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint16_t macrx_abort_reason                                      :  8,  
-                      reserved_0                                              :  8;  
+             uint16_t macrx_abort_reason                                      :  8,
+                      reserved_0                                              :  8;
 #else
-             uint16_t reserved_0                                              :  8,  
-                      macrx_abort_reason                                      :  8;  
+             uint16_t reserved_0                                              :  8,
+                      macrx_abort_reason                                      :  8;
 #endif
 };
 

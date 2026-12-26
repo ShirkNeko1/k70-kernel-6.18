@@ -271,7 +271,8 @@ static void __hdd_softap_tx_timeout(struct net_device *dev)
 		return;
 	}
 
-	if (hdd_ctx->hdd_wlan_suspended) {
+	if (READ_ONCE(hdd_ctx->tx_pm_transition) ||
+	    READ_ONCE(hdd_ctx->hdd_wlan_suspended)) {
 		hdd_debug("wlan is suspended, ignore timeout");
 		return;
 	}

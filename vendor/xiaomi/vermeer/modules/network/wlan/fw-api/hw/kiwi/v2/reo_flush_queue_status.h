@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _REO_FLUSH_QUEUE_STATUS_H_
 #define _REO_FLUSH_QUEUE_STATUS_H_
@@ -32,60 +32,60 @@
 struct reo_flush_queue_status {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
              struct   uniform_reo_status_header                                 status_header;
-             uint32_t error_detected                                          :  1,  
-                      reserved_2a                                             : 31;  
-             uint32_t reserved_3a                                             : 32;  
-             uint32_t reserved_4a                                             : 32;  
-             uint32_t reserved_5a                                             : 32;  
-             uint32_t reserved_6a                                             : 32;  
-             uint32_t reserved_7a                                             : 32;  
-             uint32_t reserved_8a                                             : 32;  
-             uint32_t reserved_9a                                             : 32;  
-             uint32_t reserved_10a                                            : 32;  
-             uint32_t reserved_11a                                            : 32;  
-             uint32_t reserved_12a                                            : 32;  
-             uint32_t reserved_13a                                            : 32;  
-             uint32_t reserved_14a                                            : 32;  
-             uint32_t reserved_15a                                            : 32;  
-             uint32_t reserved_16a                                            : 32;  
-             uint32_t reserved_17a                                            : 32;  
-             uint32_t reserved_18a                                            : 32;  
-             uint32_t reserved_19a                                            : 32;  
-             uint32_t reserved_20a                                            : 32;  
-             uint32_t reserved_21a                                            : 32;  
-             uint32_t reserved_22a                                            : 32;  
-             uint32_t reserved_23a                                            : 32;  
-             uint32_t reserved_24a                                            : 32;  
-             uint32_t reserved_25a                                            : 28,  
-                      looping_count                                           :  4;  
+             uint32_t error_detected                                          :  1,
+                      reserved_2a                                             : 31;
+             uint32_t reserved_3a                                             : 32;
+             uint32_t reserved_4a                                             : 32;
+             uint32_t reserved_5a                                             : 32;
+             uint32_t reserved_6a                                             : 32;
+             uint32_t reserved_7a                                             : 32;
+             uint32_t reserved_8a                                             : 32;
+             uint32_t reserved_9a                                             : 32;
+             uint32_t reserved_10a                                            : 32;
+             uint32_t reserved_11a                                            : 32;
+             uint32_t reserved_12a                                            : 32;
+             uint32_t reserved_13a                                            : 32;
+             uint32_t reserved_14a                                            : 32;
+             uint32_t reserved_15a                                            : 32;
+             uint32_t reserved_16a                                            : 32;
+             uint32_t reserved_17a                                            : 32;
+             uint32_t reserved_18a                                            : 32;
+             uint32_t reserved_19a                                            : 32;
+             uint32_t reserved_20a                                            : 32;
+             uint32_t reserved_21a                                            : 32;
+             uint32_t reserved_22a                                            : 32;
+             uint32_t reserved_23a                                            : 32;
+             uint32_t reserved_24a                                            : 32;
+             uint32_t reserved_25a                                            : 28,
+                      looping_count                                           :  4;
 #else
              struct   uniform_reo_status_header                                 status_header;
-             uint32_t reserved_2a                                             : 31,  
-                      error_detected                                          :  1;  
-             uint32_t reserved_3a                                             : 32;  
-             uint32_t reserved_4a                                             : 32;  
-             uint32_t reserved_5a                                             : 32;  
-             uint32_t reserved_6a                                             : 32;  
-             uint32_t reserved_7a                                             : 32;  
-             uint32_t reserved_8a                                             : 32;  
-             uint32_t reserved_9a                                             : 32;  
-             uint32_t reserved_10a                                            : 32;  
-             uint32_t reserved_11a                                            : 32;  
-             uint32_t reserved_12a                                            : 32;  
-             uint32_t reserved_13a                                            : 32;  
-             uint32_t reserved_14a                                            : 32;  
-             uint32_t reserved_15a                                            : 32;  
-             uint32_t reserved_16a                                            : 32;  
-             uint32_t reserved_17a                                            : 32;  
-             uint32_t reserved_18a                                            : 32;  
-             uint32_t reserved_19a                                            : 32;  
-             uint32_t reserved_20a                                            : 32;  
-             uint32_t reserved_21a                                            : 32;  
-             uint32_t reserved_22a                                            : 32;  
-             uint32_t reserved_23a                                            : 32;  
-             uint32_t reserved_24a                                            : 32;  
-             uint32_t looping_count                                           :  4,  
-                      reserved_25a                                            : 28;  
+             uint32_t reserved_2a                                             : 31,
+                      error_detected                                          :  1;
+             uint32_t reserved_3a                                             : 32;
+             uint32_t reserved_4a                                             : 32;
+             uint32_t reserved_5a                                             : 32;
+             uint32_t reserved_6a                                             : 32;
+             uint32_t reserved_7a                                             : 32;
+             uint32_t reserved_8a                                             : 32;
+             uint32_t reserved_9a                                             : 32;
+             uint32_t reserved_10a                                            : 32;
+             uint32_t reserved_11a                                            : 32;
+             uint32_t reserved_12a                                            : 32;
+             uint32_t reserved_13a                                            : 32;
+             uint32_t reserved_14a                                            : 32;
+             uint32_t reserved_15a                                            : 32;
+             uint32_t reserved_16a                                            : 32;
+             uint32_t reserved_17a                                            : 32;
+             uint32_t reserved_18a                                            : 32;
+             uint32_t reserved_19a                                            : 32;
+             uint32_t reserved_20a                                            : 32;
+             uint32_t reserved_21a                                            : 32;
+             uint32_t reserved_22a                                            : 32;
+             uint32_t reserved_23a                                            : 32;
+             uint32_t reserved_24a                                            : 32;
+             uint32_t looping_count                                           :  4,
+                      reserved_25a                                            : 28;
 #endif
 };
 

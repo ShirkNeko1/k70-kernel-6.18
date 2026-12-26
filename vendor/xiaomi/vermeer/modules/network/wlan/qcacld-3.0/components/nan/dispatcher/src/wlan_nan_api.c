@@ -135,4 +135,3 @@ qdf_freq_t wlan_nan_get_24ghz_social_ch_freq(struct wlan_objmgr_pdev *pdev)
 
 	return freq;
 }
-

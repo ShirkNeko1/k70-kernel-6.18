@@ -67,4 +67,3 @@ uint32_t qdf_talloc_unit_test(void)
 
 	return errors;
 }
-

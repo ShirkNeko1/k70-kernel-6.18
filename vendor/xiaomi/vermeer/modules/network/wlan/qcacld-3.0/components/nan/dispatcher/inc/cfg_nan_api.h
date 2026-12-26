@@ -230,4 +230,3 @@ bool cfg_nan_get_prefer_nan_chan_for_p2p(struct wlan_objmgr_psoc *psoc)
 #endif
 
 #endif
-

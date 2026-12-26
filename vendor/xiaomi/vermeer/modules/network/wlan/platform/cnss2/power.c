@@ -9,7 +9,6 @@
 #include <linux/of.h>
 #include <linux/of_gpio.h>
 #include <linux/pinctrl/consumer.h>
-#include <linux/pinctrl/qcom-pinctrl.h>
 #include <linux/regulator/consumer.h>
 #if IS_ENABLED(CONFIG_QCOM_COMMAND_DB)
 #include <soc/qcom/cmd-db.h>
@@ -141,7 +140,6 @@ static int cnss_get_vreg_single(struct cnss_plat_data *plat_priv,
 	int len;
 	struct device_node *dt_node;
 
-
 	dev = &plat_priv->plat_dev->dev;
 	dt_node = (plat_priv->dev_node ? plat_priv->dev_node : dev->of_node);
 
@@ -255,7 +253,6 @@ static int cnss_vreg_unvote_single(struct cnss_vreg_info *vreg)
 			    vreg->cfg.name);
 		return 0;
 	}
-
 
 	cnss_pr_dbg("Removing vote for Regulator %s\n", vreg->cfg.name);
 
@@ -645,7 +642,6 @@ static int cnss_clk_on_single(struct cnss_clk_info *clk_info)
 		return 0;
 	}
 
-
 	cnss_pr_dbg("Clock %s is being enabled\n", clk_info->cfg.name);
 
 	if (clk_info->cfg.freq) {
@@ -812,8 +808,6 @@ int cnss_get_pinctrl(struct cnss_plat_data *plat_priv)
 	int ret = 0;
 	struct device *dev;
 	struct cnss_pinctrl_info *pinctrl_info;
-	u32 gpio_id, i;
-	int gpio_id_n;
 
 	dev = &plat_priv->plat_dev->dev;
 	pinctrl_info = &plat_priv->pinctrl_info;
@@ -943,34 +937,6 @@ int cnss_get_pinctrl(struct cnss_plat_data *plat_priv)
 		}
 	}
 
-	/* Find out and configure all those GPIOs which need to be setup
-	 * for interrupt wakeup capable
-	 */
-	gpio_id_n = of_property_count_u32_elems(dev->of_node, "mpm_wake_set_gpios");
-	if (gpio_id_n > 0) {
-		cnss_pr_dbg("Num of GPIOs to be setup for interrupt wakeup capable: %d\n",
-			    gpio_id_n);
-		for (i = 0; i < gpio_id_n; i++) {
-			ret = of_property_read_u32_index(dev->of_node,
-							 "mpm_wake_set_gpios",
-							 i, &gpio_id);
-			if (ret) {
-				cnss_pr_err("Failed to read gpio_id at index: %d\n", i);
-				continue;
-			}
-
-			ret = msm_gpio_mpm_wake_set(gpio_id, 1);
-			if (ret < 0) {
-				cnss_pr_err("Failed to setup gpio_id: %d as interrupt wakeup capable, ret: %d\n",
-					    ret);
-			} else {
-				cnss_pr_dbg("gpio_id: %d successfully setup for interrupt wakeup capable\n",
-					    gpio_id);
-			}
-		}
-	} else {
-		cnss_pr_dbg("No GPIOs to be setup for interrupt wakeup capable\n");
-	}
 
 	return 0;
 out:
@@ -1191,6 +1157,8 @@ static int cnss_pm_notify(struct notifier_block *b,
 			 unsigned long event, void *p)
 {
 	struct cnss_plat_data *plat_priv;
+	unsigned long flags;
+	bool replay = false, crash = false;
 
 	plat_priv = container_of(b, struct cnss_plat_data, pm_notifier);
 
@@ -1202,11 +1170,30 @@ static int cnss_pm_notify(struct notifier_block *b,
 	switch (event) {
 	case PM_SUSPEND_PREPARE:
 	case PM_HIBERNATION_PREPARE:
-		plat_priv->pm_suspend_in_progress = true;
+		spin_lock_irqsave(&plat_priv->event_lock, flags);
+		if (plat_priv->pwrseq_managed &&
+		    (plat_priv->recovery_running || READ_ONCE(plat_priv->kiwi_restarting))) {
+			spin_unlock_irqrestore(&plat_priv->event_lock, flags);
+			return notifier_from_errno(-EBUSY);
+		}
+		WRITE_ONCE(plat_priv->pm_suspend_in_progress, true);
+		spin_unlock_irqrestore(&plat_priv->event_lock, flags);
 		break;
 	case PM_POST_SUSPEND:
 	case PM_POST_HIBERNATION:
-		plat_priv->pm_suspend_in_progress = false;
+		spin_lock_irqsave(&plat_priv->event_lock, flags);
+		WRITE_ONCE(plat_priv->pm_suspend_in_progress, false);
+		replay = !list_empty(&plat_priv->deferred_recovery);
+		list_splice_init(&plat_priv->deferred_recovery, &plat_priv->event_list);
+		crash = plat_priv->crash_deferred;
+		if (crash)
+			list_add_tail(&plat_priv->kiwi_crash, &plat_priv->event_list);
+		plat_priv->crash_deferred = false;
+		spin_unlock_irqrestore(&plat_priv->event_lock, flags);
+		if (replay || crash) {
+			cnss_pr_info("PM ended, replaying deferred WLAN recovery\n");
+			queue_work(plat_priv->event_wq, &plat_priv->event_work);
+		}
 		break;
 	}
 
@@ -1399,7 +1386,7 @@ int cnss_power_on_device(struct cnss_plat_data *plat_priv, bool reset)
 		ret = cnss_scmi_pm_enable(plat_priv);
 		if (ret)
 			goto out;
-	} else {
+	} else if (!plat_priv->pwrseq_managed) {
 		ret = cnss_vreg_on_type(plat_priv, CNSS_VREG_PRIM);
 		if (ret) {
 			cnss_pr_err("Failed to turn on vreg, err = %d\n", ret);
@@ -1571,7 +1558,7 @@ void cnss_power_off_device(struct cnss_plat_data *plat_priv)
 		cnss_fw_managed_power_gpio(plat_priv, false);
 		cnss_fw_managed_power_regulator(plat_priv, false);
 
-	} else {
+	} else if (!plat_priv->pwrseq_managed) {
 		if (plat_priv->device_id == FIG_DEVICE_ID ||
 		    of_property_read_bool(plat_priv->plat_dev->dev.of_node,
 					  "fig-direct-cx")) {
@@ -1904,7 +1891,7 @@ cnss_qmp_send_msg(struct cnss_plat_data *plat_priv, char *mbox_msg)
 		return -ENODEV;
 
 	cnss_pr_dbg("Sending AOP QMP msg: %s\n", mbox_msg);
-	ret = qmp_send(plat_priv->qmp, mbox_msg, CNSS_MBOX_MSG_MAX_LEN);
+	ret = qmp_send(plat_priv->qmp, "%s", mbox_msg);
 	if (ret)
 		cnss_pr_err("Failed to send AOP QMP msg: %d[%s]\n", ret, mbox_msg);
 

@@ -60,4 +60,3 @@ int wlan_hdd_cfg80211_set_ota_test(struct wiphy *wiphy,
 #endif /* FEATURE_OTA_TEST */
 
 #endif /* __WLAN_HDD_OTA_TEST_H */
-

@@ -565,4 +565,3 @@ static void __exit cnss_prealloc_exit(void)
 
 module_init(cnss_prealloc_init);
 module_exit(cnss_prealloc_exit);
-

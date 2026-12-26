@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _CE_SRC_DESC_H_
 #define _CE_SRC_DESC_H_
@@ -28,37 +28,37 @@
 
 struct ce_src_desc {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t src_buffer_low                                          : 32;  
-             uint32_t src_buffer_high                                         :  8,  
-                      toeplitz_en                                             :  1,  
-                      src_swap                                                :  1,  
-                      dest_swap                                               :  1,  
-                      gather                                                  :  1,  
-                      ce_res_0                                                :  1,  
-                      barrier_read                                            :  1,  
-                      ce_res_1                                                :  2,  
-                      length                                                  : 16;  
-             uint32_t fw_metadata                                             : 16,  
-                      ce_res_2                                                : 16;  
-             uint32_t ce_res_3                                                : 20,  
-                      ring_id                                                 :  8,  
-                      looping_count                                           :  4;  
+             uint32_t src_buffer_low                                          : 32;
+             uint32_t src_buffer_high                                         :  8,
+                      toeplitz_en                                             :  1,
+                      src_swap                                                :  1,
+                      dest_swap                                               :  1,
+                      gather                                                  :  1,
+                      ce_res_0                                                :  1,
+                      barrier_read                                            :  1,
+                      ce_res_1                                                :  2,
+                      length                                                  : 16;
+             uint32_t fw_metadata                                             : 16,
+                      ce_res_2                                                : 16;
+             uint32_t ce_res_3                                                : 20,
+                      ring_id                                                 :  8,
+                      looping_count                                           :  4;
 #else
-             uint32_t src_buffer_low                                          : 32;  
-             uint32_t length                                                  : 16,  
-                      ce_res_1                                                :  2,  
-                      barrier_read                                            :  1,  
-                      ce_res_0                                                :  1,  
-                      gather                                                  :  1,  
-                      dest_swap                                               :  1,  
-                      src_swap                                                :  1,  
-                      toeplitz_en                                             :  1,  
-                      src_buffer_high                                         :  8;  
-             uint32_t ce_res_2                                                : 16,  
-                      fw_metadata                                             : 16;  
-             uint32_t looping_count                                           :  4,  
-                      ring_id                                                 :  8,  
-                      ce_res_3                                                : 20;  
+             uint32_t src_buffer_low                                          : 32;
+             uint32_t length                                                  : 16,
+                      ce_res_1                                                :  2,
+                      barrier_read                                            :  1,
+                      ce_res_0                                                :  1,
+                      gather                                                  :  1,
+                      dest_swap                                               :  1,
+                      src_swap                                                :  1,
+                      toeplitz_en                                             :  1,
+                      src_buffer_high                                         :  8;
+             uint32_t ce_res_2                                                : 16,
+                      fw_metadata                                             : 16;
+             uint32_t looping_count                                           :  4,
+                      ring_id                                                 :  8,
+                      ce_res_3                                                : 20;
 #endif
 };
 

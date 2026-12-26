@@ -123,4 +123,3 @@ uint32_t qdf_slist_unit_test(void)
 
 	return errors;
 }
-

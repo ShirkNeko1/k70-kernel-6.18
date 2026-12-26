@@ -737,4 +737,3 @@ static uint16_t hal_rx_msdu_end_da_idx_get_6390(uint8_t *buf)
 
 	return da_idx;
 }
-

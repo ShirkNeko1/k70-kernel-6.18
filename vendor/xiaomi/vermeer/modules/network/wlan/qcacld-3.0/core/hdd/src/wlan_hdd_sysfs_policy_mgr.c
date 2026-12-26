@@ -210,4 +210,3 @@ void hdd_sysfs_pm_cinfo_destroy(struct kobject *driver_kobject)
 {
 	sysfs_remove_file(driver_kobject, &pm_cinfo_attribute.attr);
 }
-

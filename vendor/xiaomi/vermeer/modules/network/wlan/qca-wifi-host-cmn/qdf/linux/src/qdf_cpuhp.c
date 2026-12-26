@@ -116,4 +116,3 @@ void __qdf_cpuhp_os_deinit(void)
 {
 	qdf_cpuhp_unregister_callbacks();
 }
-

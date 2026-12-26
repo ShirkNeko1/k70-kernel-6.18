@@ -62,4 +62,3 @@ void wlan_pre_cac_handle_cac_end(struct wlan_objmgr_vdev *vdev)
 {
 	pre_cac_handle_cac_end(vdev);
 }
-

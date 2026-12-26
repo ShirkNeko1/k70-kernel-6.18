@@ -88,4 +88,3 @@ QDF_STATUS wlan_dcs_psoc_open(struct wlan_objmgr_psoc *psoc);
 
 #endif /* DCS_INTERFERENCE_DETECTION */
 #endif /* __WLAN_DCS_INIT_DEINIT_API_H__ */
-

@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _RX_MSDU_LINK_H_
 #define _RX_MSDU_LINK_H_
@@ -33,13 +33,13 @@ struct rx_msdu_link {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
              struct   uniform_descriptor_header                                 descriptor_header;
              struct   buffer_addr_info                                          next_msdu_link_desc_addr_info;
-             uint32_t receive_queue_number                                    : 16,  
-                      first_rx_msdu_link_struct                               :  1,  
-                      reserved_3a                                             : 15;  
-             uint32_t pn_31_0                                                 : 32;  
-             uint32_t pn_63_32                                                : 32;  
-             uint32_t pn_95_64                                                : 32;  
-             uint32_t pn_127_96                                               : 32;  
+             uint32_t receive_queue_number                                    : 16,
+                      first_rx_msdu_link_struct                               :  1,
+                      reserved_3a                                             : 15;
+             uint32_t pn_31_0                                                 : 32;
+             uint32_t pn_63_32                                                : 32;
+             uint32_t pn_95_64                                                : 32;
+             uint32_t pn_127_96                                               : 32;
              struct   rx_msdu_details                                           msdu_0;
              struct   rx_msdu_details                                           msdu_1;
              struct   rx_msdu_details                                           msdu_2;
@@ -49,13 +49,13 @@ struct rx_msdu_link {
 #else
              struct   uniform_descriptor_header                                 descriptor_header;
              struct   buffer_addr_info                                          next_msdu_link_desc_addr_info;
-             uint32_t reserved_3a                                             : 15,  
-                      first_rx_msdu_link_struct                               :  1,  
-                      receive_queue_number                                    : 16;  
-             uint32_t pn_31_0                                                 : 32;  
-             uint32_t pn_63_32                                                : 32;  
-             uint32_t pn_95_64                                                : 32;  
-             uint32_t pn_127_96                                               : 32;  
+             uint32_t reserved_3a                                             : 15,
+                      first_rx_msdu_link_struct                               :  1,
+                      receive_queue_number                                    : 16;
+             uint32_t pn_31_0                                                 : 32;
+             uint32_t pn_63_32                                                : 32;
+             uint32_t pn_95_64                                                : 32;
+             uint32_t pn_127_96                                               : 32;
              struct   rx_msdu_details                                           msdu_0;
              struct   rx_msdu_details                                           msdu_1;
              struct   rx_msdu_details                                           msdu_2;

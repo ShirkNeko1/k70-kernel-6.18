@@ -62,4 +62,3 @@ QDF_STATUS
 wmi_send_vdev_set_ltf_key_seed_cmd(wmi_unified_t wmi,
 				   struct wlan_crypto_ltf_keyseed_data *data);
 #endif
-

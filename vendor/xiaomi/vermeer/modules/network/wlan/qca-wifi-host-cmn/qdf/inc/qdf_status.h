@@ -167,4 +167,3 @@ int qdf_status_to_os_return(QDF_STATUS status);
 QDF_STATUS qdf_status_from_os_return(int rc);
 
 #endif /* __QDF_STATUS_H */
-

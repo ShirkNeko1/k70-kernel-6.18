@@ -1736,6 +1736,11 @@ struct hal_soc {
 #endif
 #ifdef FEATURE_HAL_DELAYED_REG_WRITE
 	struct hal_reg_write_q_elem *reg_write_queue;
+#if defined(CONFIG_PCIE_QCOM_VERMEER_DRV) && defined(QCA_WIFI_KIWI)
+	atomic_t vermeer_reg_writers;
+	atomic_t vermeer_write_kick;
+	uint8_t vermeer_write_retries; /* ordered worker only */
+#endif
 	qdf_work_t reg_write_work;
 	qdf_workqueue_t *reg_write_wq;
 	qdf_atomic_t write_idx;

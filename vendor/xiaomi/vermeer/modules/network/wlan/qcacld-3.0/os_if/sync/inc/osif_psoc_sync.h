@@ -177,4 +177,3 @@ void __osif_psoc_sync_op_stop(struct osif_psoc_sync *psoc_sync,
 void osif_psoc_sync_wait_for_ops(struct osif_psoc_sync *psoc_sync);
 
 #endif /* __OSIF_PSOC_SYNC_H */
-

@@ -472,4 +472,3 @@ typedef PREPACK struct {
 
 
 #endif /* __HTC_H__ */
-

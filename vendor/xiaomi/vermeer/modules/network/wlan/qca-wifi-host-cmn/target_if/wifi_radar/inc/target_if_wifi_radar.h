@@ -92,4 +92,3 @@ QDF_STATUS wifi_radar_deinit_pdev(struct wlan_objmgr_psoc *psoc,
 void target_if_wifi_radar_set_support(struct wlan_objmgr_psoc *psoc,
 				      uint8_t value);
 #endif /* _TARGET_IF_WIFI_RADAR_H_ */
-

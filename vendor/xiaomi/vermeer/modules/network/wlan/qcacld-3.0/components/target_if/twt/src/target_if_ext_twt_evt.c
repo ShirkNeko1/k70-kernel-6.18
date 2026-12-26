@@ -555,4 +555,3 @@ target_if_twt_deregister_ext_events(struct wlan_objmgr_psoc *psoc)
 
 	return status;
 }
-

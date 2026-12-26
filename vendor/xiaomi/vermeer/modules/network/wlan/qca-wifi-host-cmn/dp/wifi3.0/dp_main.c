@@ -4467,6 +4467,7 @@ static void dp_soc_deinit_wifi3(struct cdp_soc_t *txrx_soc)
 {
 	struct dp_soc *soc = (struct dp_soc *)txrx_soc;
 
+	dp_k618_map_forget(soc, 0xff);	/* k618: Wi-Fi 1 -- every vdev */
 	soc->arch_ops.txrx_soc_deinit(soc);
 }
 
@@ -5791,6 +5792,7 @@ static QDF_STATUS dp_vdev_detach_wifi3(struct cdp_soc_t *cdp_soc,
 	if (!vdev)
 		return QDF_STATUS_E_FAILURE;
 
+	dp_k618_map_forget(soc, vdev_id);	/* k618: Wi-Fi 1 */
 	soc->arch_ops.txrx_vdev_detach(soc, vdev);
 
 	pdev = vdev->pdev;
@@ -6338,6 +6340,10 @@ dp_peer_create_wifi3(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 			dp_peer_update_state(soc, peer, DP_PEER_STATE_INIT);
 
 		dp_vdev_unref_delete(soc, vdev, DP_MOD_ID_CDP);
+		/* k618: Wi-Fi 1 -- a peer map that came before this peer, see dp_k618_map_stash() */
+		dp_err("k618: peer create " QDF_MAC_ADDR_FMT " vdev %u: reused, peer_id %u",
+			   QDF_MAC_ADDR_REF(peer_mac_addr), vdev_id, peer->peer_id);
+		dp_k618_map_replay(soc, vdev_id, peer_mac_addr);
 		return QDF_STATUS_SUCCESS;
 	} else {
 		/*
@@ -6469,6 +6475,11 @@ dp_peer_create_wifi3(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 	dp_peer_update_state(soc, peer, DP_PEER_STATE_INIT);
 
 	dp_vdev_unref_delete(soc, vdev, DP_MOD_ID_CDP);
+
+	/* k618: Wi-Fi 1 -- a peer map that came before this peer, see dp_k618_map_stash() */
+	dp_err("k618: peer create " QDF_MAC_ADDR_FMT " vdev %u: new",
+		   QDF_MAC_ADDR_REF(peer_mac_addr), vdev_id);
+	dp_k618_map_replay(soc, vdev_id, peer_mac_addr);
 
 	return QDF_STATUS_SUCCESS;
 fail:
@@ -7542,6 +7553,7 @@ static QDF_STATUS dp_peer_delete_wifi3(struct cdp_soc_t *soc_hdl,
 		return QDF_STATUS_E_FAILURE;
 	}
 
+	dp_peer_mark_deleting(peer);
 	peer->valid = 0;
 
 	dp_rx_fst_inv_peer_id(soc, peer);

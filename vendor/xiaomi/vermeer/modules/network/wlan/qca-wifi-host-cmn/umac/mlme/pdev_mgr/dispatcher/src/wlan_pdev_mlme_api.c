@@ -55,4 +55,3 @@ mlme_pdev_ext_t *wlan_pdev_mlme_get_ext_hdl(struct wlan_objmgr_pdev *pdev)
 }
 
 qdf_export_symbol(wlan_pdev_mlme_get_ext_hdl);
-

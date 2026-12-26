@@ -506,4 +506,3 @@ void lim_post_reassoc_failure(struct mac_context *mac,
 	lim_post_sme_message(mac,
 			     LIM_MLM_REASSOC_CNF, (uint32_t *) &mlmReassocCnf);
 }
-

@@ -34,4 +34,3 @@ void osif_vdev_sync_init(void);
 void osif_vdev_sync_deinit(void);
 
 #endif /* ____OSIF_VDEV_SYNC_H */
-

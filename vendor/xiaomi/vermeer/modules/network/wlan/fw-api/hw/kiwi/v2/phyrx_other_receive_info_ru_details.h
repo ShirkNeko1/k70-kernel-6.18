@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _PHYRX_OTHER_RECEIVE_INFO_RU_DETAILS_H_
 #define _PHYRX_OTHER_RECEIVE_INFO_RU_DETAILS_H_
@@ -30,15 +30,15 @@
 
 struct phyrx_other_receive_info_ru_details {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t ru_details_channel_0                                    : 32;  
-             uint32_t ru_details_channel_1                                    : 32;  
-             uint32_t spare                                                   : 32;  
-             uint32_t tlv64_padding                                           : 32;  
+             uint32_t ru_details_channel_0                                    : 32;
+             uint32_t ru_details_channel_1                                    : 32;
+             uint32_t spare                                                   : 32;
+             uint32_t tlv64_padding                                           : 32;
 #else
-             uint32_t ru_details_channel_0                                    : 32;  
-             uint32_t ru_details_channel_1                                    : 32;  
-             uint32_t spare                                                   : 32;  
-             uint32_t tlv64_padding                                           : 32;  
+             uint32_t ru_details_channel_0                                    : 32;
+             uint32_t ru_details_channel_1                                    : 32;
+             uint32_t spare                                                   : 32;
+             uint32_t tlv64_padding                                           : 32;
 #endif
 };
 

@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _PHYRX_RSSI_LEGACY_H_
 #define _PHYRX_RSSI_LEGACY_H_
@@ -31,55 +31,55 @@
 
 struct phyrx_rssi_legacy {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t reception_type                                          :  4,  
-                      rx_chain_mask_type                                      :  1,  
-                      receive_bandwidth                                       :  3,  
-                      rx_chain_mask                                           :  8,  
-                      phy_ppdu_id                                             : 16;  
-             uint32_t sw_phy_meta_data                                        : 32;  
-             uint32_t ppdu_start_timestamp_31_0                               : 32;  
-             uint32_t ppdu_start_timestamp_63_32                              : 32;  
-             uint32_t reserved_4a                                             : 32;  
-             uint32_t preamble_time_to_rxframe                                :  8,  
-                      standalone_snifer_mode                                  :  1,  
-                      reserved_5a                                             : 23;  
-             uint32_t reserved_6a                                             : 32;  
-             uint32_t reserved_7a                                             : 32;  
+             uint32_t reception_type                                          :  4,
+                      rx_chain_mask_type                                      :  1,
+                      receive_bandwidth                                       :  3,
+                      rx_chain_mask                                           :  8,
+                      phy_ppdu_id                                             : 16;
+             uint32_t sw_phy_meta_data                                        : 32;
+             uint32_t ppdu_start_timestamp_31_0                               : 32;
+             uint32_t ppdu_start_timestamp_63_32                              : 32;
+             uint32_t reserved_4a                                             : 32;
+             uint32_t preamble_time_to_rxframe                                :  8,
+                      standalone_snifer_mode                                  :  1,
+                      reserved_5a                                             : 23;
+             uint32_t reserved_6a                                             : 32;
+             uint32_t reserved_7a                                             : 32;
              struct   receive_rssi_info                                         pre_rssi_info_details;
              struct   receive_rssi_info                                         preamble_rssi_info_details;
-             uint32_t pre_rssi_comb                                           :  8,  
-                      rssi_comb                                               :  8,  
-                      normalized_pre_rssi_comb                                :  8,  
-                      normalized_rssi_comb                                    :  8;  
-             uint32_t rssi_comb_ppdu                                          :  8,  
-                      rssi_db_to_dbm_offset                                   :  8,  
-                      rssi_for_spatial_reuse                                  :  8,  
-                      rssi_for_trigger_resp                                   :  8;  
+             uint32_t pre_rssi_comb                                           :  8,
+                      rssi_comb                                               :  8,
+                      normalized_pre_rssi_comb                                :  8,
+                      normalized_rssi_comb                                    :  8;
+             uint32_t rssi_comb_ppdu                                          :  8,
+                      rssi_db_to_dbm_offset                                   :  8,
+                      rssi_for_spatial_reuse                                  :  8,
+                      rssi_for_trigger_resp                                   :  8;
 #else
-             uint32_t phy_ppdu_id                                             : 16,  
-                      rx_chain_mask                                           :  8,  
-                      receive_bandwidth                                       :  3,  
-                      rx_chain_mask_type                                      :  1,  
-                      reception_type                                          :  4;  
-             uint32_t sw_phy_meta_data                                        : 32;  
-             uint32_t ppdu_start_timestamp_31_0                               : 32;  
-             uint32_t ppdu_start_timestamp_63_32                              : 32;  
-             uint32_t reserved_4a                                             : 32;  
-             uint32_t reserved_5a                                             : 23,  
-                      standalone_snifer_mode                                  :  1,  
-                      preamble_time_to_rxframe                                :  8;  
-             uint32_t reserved_6a                                             : 32;  
-             uint32_t reserved_7a                                             : 32;  
+             uint32_t phy_ppdu_id                                             : 16,
+                      rx_chain_mask                                           :  8,
+                      receive_bandwidth                                       :  3,
+                      rx_chain_mask_type                                      :  1,
+                      reception_type                                          :  4;
+             uint32_t sw_phy_meta_data                                        : 32;
+             uint32_t ppdu_start_timestamp_31_0                               : 32;
+             uint32_t ppdu_start_timestamp_63_32                              : 32;
+             uint32_t reserved_4a                                             : 32;
+             uint32_t reserved_5a                                             : 23,
+                      standalone_snifer_mode                                  :  1,
+                      preamble_time_to_rxframe                                :  8;
+             uint32_t reserved_6a                                             : 32;
+             uint32_t reserved_7a                                             : 32;
              struct   receive_rssi_info                                         pre_rssi_info_details;
              struct   receive_rssi_info                                         preamble_rssi_info_details;
-             uint32_t normalized_rssi_comb                                    :  8,  
-                      normalized_pre_rssi_comb                                :  8,  
-                      rssi_comb                                               :  8,  
-                      pre_rssi_comb                                           :  8;  
-             uint32_t rssi_for_trigger_resp                                   :  8,  
-                      rssi_for_spatial_reuse                                  :  8,  
-                      rssi_db_to_dbm_offset                                   :  8,  
-                      rssi_comb_ppdu                                          :  8;  
+             uint32_t normalized_rssi_comb                                    :  8,
+                      normalized_pre_rssi_comb                                :  8,
+                      rssi_comb                                               :  8,
+                      pre_rssi_comb                                           :  8;
+             uint32_t rssi_for_trigger_resp                                   :  8,
+                      rssi_for_spatial_reuse                                  :  8,
+                      rssi_db_to_dbm_offset                                   :  8,
+                      rssi_comb_ppdu                                          :  8;
 #endif
 };
 

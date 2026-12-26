@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _VHT_SIG_A_INFO_H_
 #define _VHT_SIG_A_INFO_H_
@@ -28,43 +28,43 @@
 
 struct vht_sig_a_info {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t bandwidth                                               :  2,  
-                      vhta_reserved_0                                         :  1,  
-                      stbc                                                    :  1,  
-                      group_id                                                :  6,  
-                      n_sts                                                   : 12,  
-                      txop_ps_not_allowed                                     :  1,  
-                      vhta_reserved_0b                                        :  1,  
-                      reserved_0                                              :  8;  
-             uint32_t gi_setting                                              :  2,  
-                      su_mu_coding                                            :  1,  
-                      ldpc_extra_symbol                                       :  1,  
-                      mcs                                                     :  4,  
-                      beamformed                                              :  1,  
-                      vhta_reserved_1                                         :  1,  
-                      crc                                                     :  8,  
-                      tail                                                    :  6,  
-                      reserved_1                                              :  7,  
-                      rx_integrity_check_passed                               :  1;  
+             uint32_t bandwidth                                               :  2,
+                      vhta_reserved_0                                         :  1,
+                      stbc                                                    :  1,
+                      group_id                                                :  6,
+                      n_sts                                                   : 12,
+                      txop_ps_not_allowed                                     :  1,
+                      vhta_reserved_0b                                        :  1,
+                      reserved_0                                              :  8;
+             uint32_t gi_setting                                              :  2,
+                      su_mu_coding                                            :  1,
+                      ldpc_extra_symbol                                       :  1,
+                      mcs                                                     :  4,
+                      beamformed                                              :  1,
+                      vhta_reserved_1                                         :  1,
+                      crc                                                     :  8,
+                      tail                                                    :  6,
+                      reserved_1                                              :  7,
+                      rx_integrity_check_passed                               :  1;
 #else
-             uint32_t reserved_0                                              :  8,  
-                      vhta_reserved_0b                                        :  1,  
-                      txop_ps_not_allowed                                     :  1,  
-                      n_sts                                                   : 12,  
-                      group_id                                                :  6,  
-                      stbc                                                    :  1,  
-                      vhta_reserved_0                                         :  1,  
-                      bandwidth                                               :  2;  
-             uint32_t rx_integrity_check_passed                               :  1,  
-                      reserved_1                                              :  7,  
-                      tail                                                    :  6,  
-                      crc                                                     :  8,  
-                      vhta_reserved_1                                         :  1,  
-                      beamformed                                              :  1,  
-                      mcs                                                     :  4,  
-                      ldpc_extra_symbol                                       :  1,  
-                      su_mu_coding                                            :  1,  
-                      gi_setting                                              :  2;  
+             uint32_t reserved_0                                              :  8,
+                      vhta_reserved_0b                                        :  1,
+                      txop_ps_not_allowed                                     :  1,
+                      n_sts                                                   : 12,
+                      group_id                                                :  6,
+                      stbc                                                    :  1,
+                      vhta_reserved_0                                         :  1,
+                      bandwidth                                               :  2;
+             uint32_t rx_integrity_check_passed                               :  1,
+                      reserved_1                                              :  7,
+                      tail                                                    :  6,
+                      crc                                                     :  8,
+                      vhta_reserved_1                                         :  1,
+                      beamformed                                              :  1,
+                      mcs                                                     :  4,
+                      ldpc_extra_symbol                                       :  1,
+                      su_mu_coding                                            :  1,
+                      gi_setting                                              :  2;
 #endif
 };
 

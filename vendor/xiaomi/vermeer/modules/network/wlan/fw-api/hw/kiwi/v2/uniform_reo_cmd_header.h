@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _UNIFORM_REO_CMD_HEADER_H_
 #define _UNIFORM_REO_CMD_HEADER_H_
@@ -28,13 +28,13 @@
 
 struct uniform_reo_cmd_header {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t reo_cmd_number                                          : 16,  
-                      reo_status_required                                     :  1,  
-                      reserved_0a                                             : 15;  
+             uint32_t reo_cmd_number                                          : 16,
+                      reo_status_required                                     :  1,
+                      reserved_0a                                             : 15;
 #else
-             uint32_t reserved_0a                                             : 15,  
-                      reo_status_required                                     :  1,  
-                      reo_cmd_number                                          : 16;  
+             uint32_t reserved_0a                                             : 15,
+                      reo_status_required                                     :  1,
+                      reo_cmd_number                                          : 16;
 #endif
 };
 

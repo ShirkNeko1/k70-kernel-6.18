@@ -2050,7 +2050,7 @@ static inline void __qdf_nbuf_flow_get_ports(const struct sk_buff *skb,
 					     struct flow_keys *flow)
 {
 	flow->ports.ports = skb_flow_get_ports(skb, flow->control.thoff,
-				  flow->basic.ip_proto);
+				  flow->basic.ip_proto, NULL, 0);
 }
 
 /**

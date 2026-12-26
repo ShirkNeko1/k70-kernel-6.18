@@ -51,4 +51,3 @@ target_if_dfs_get_rx_ops(struct wlan_objmgr_psoc *psoc)
 
 	return &rx_ops->dfs_rx_ops;
 }
-

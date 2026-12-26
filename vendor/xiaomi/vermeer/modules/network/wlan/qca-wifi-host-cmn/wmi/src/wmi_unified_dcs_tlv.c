@@ -153,4 +153,3 @@ void wmi_dcs_attach_tlv(wmi_unified_t wmi_handle)
 	ops->extract_dcs_im_tgt_stats = extract_dcs_im_tgt_stats_tlv;
 	ops->extract_dcs_awgn_info = extract_dcs_awgn_info_tlv;
 }
-

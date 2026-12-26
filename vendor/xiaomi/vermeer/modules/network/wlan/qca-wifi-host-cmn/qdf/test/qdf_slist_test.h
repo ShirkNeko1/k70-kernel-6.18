@@ -34,4 +34,3 @@ static inline uint32_t qdf_slist_unit_test(void)
 #endif /* WLAN_SLIST_TEST */
 
 #endif /* __QDF_SLIST_TEST_H */
-

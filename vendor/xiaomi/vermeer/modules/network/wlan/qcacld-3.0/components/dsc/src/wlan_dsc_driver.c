@@ -369,4 +369,3 @@ void dsc_driver_wait_for_ops(struct dsc_driver *driver)
 {
 	__dsc_driver_wait_for_ops(driver);
 }
-

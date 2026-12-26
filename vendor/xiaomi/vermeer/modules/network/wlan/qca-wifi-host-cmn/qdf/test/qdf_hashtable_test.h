@@ -34,4 +34,3 @@ static inline uint32_t qdf_ht_unit_test(void)
 #endif /* WLAN_HASHTABLE_TEST */
 
 #endif /* __QDF_HASHTABLE_TEST */
-

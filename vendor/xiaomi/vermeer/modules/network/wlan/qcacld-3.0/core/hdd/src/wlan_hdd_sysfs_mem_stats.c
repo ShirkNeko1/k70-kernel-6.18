@@ -150,4 +150,3 @@ void hdd_sysfs_mem_stats_destroy(struct kobject *wlan_kobject)
 	sysfs_remove_file(wlan_kobject, &mem_dp_stats_attribute.attr);
 	sysfs_remove_file(wlan_kobject, &mem_stats_attribute.attr);
 }
-

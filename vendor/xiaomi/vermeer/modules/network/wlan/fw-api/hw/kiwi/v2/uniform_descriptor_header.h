@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _UNIFORM_DESCRIPTOR_HEADER_H_
 #define _UNIFORM_DESCRIPTOR_HEADER_H_
@@ -28,13 +28,13 @@
 
 struct uniform_descriptor_header {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t owner                                                   :  4,  
-                      buffer_type                                             :  4,  
-                      reserved_0a                                             : 24;  
+             uint32_t owner                                                   :  4,
+                      buffer_type                                             :  4,
+                      reserved_0a                                             : 24;
 #else
-             uint32_t reserved_0a                                             : 24,  
-                      buffer_type                                             :  4,  
-                      owner                                                   :  4;  
+             uint32_t reserved_0a                                             : 24,
+                      buffer_type                                             :  4,
+                      owner                                                   :  4;
 #endif
 };
 

@@ -120,6 +120,50 @@ static atomic_t plat_env_count;
 static struct cnss_plat_data *plat_env;
 #endif
 
+/* Single Kiwi endpoint. Report only completed stages, never device data. */
+static int boot_results[CNSS_BOOT_COUNT] = {
+	[0 ... CNSS_BOOT_COUNT - 1] = INT_MAX,
+};
+
+void cnss_boot_result(enum cnss_boot_step step, int result)
+{
+	WRITE_ONCE(boot_results[step], result);
+}
+
+static int cnss_boot_status_get(char *buf, const struct kernel_param *kp)
+{
+	static const char * const names[] = {
+		[CNSS_BOOT_PLATFORM] = "platform",
+		[CNSS_BOOT_POWER] = "power",
+		[CNSS_BOOT_PCI] = "pci",
+		[CNSS_BOOT_MSI] = "msi",
+		[CNSS_BOOT_CONTROLLER] = "controller",
+		[CNSS_BOOT_REGISTER] = "register",
+		[CNSS_BOOT_MHI] = "mhi",
+		[CNSS_BOOT_QMI] = "qmi",
+		[CNSS_BOOT_MEMORY] = "memory",
+		[CNSS_BOOT_REGDB] = "regdb",
+		[CNSS_BOOT_BDF] = "bdf",
+		[CNSS_BOOT_M3] = "m3",
+		[CNSS_BOOT_HDD] = "hdd",
+	};
+	int i, len = 0;
+
+	for (i = 0; i < CNSS_BOOT_COUNT; i++) {
+		int result = READ_ONCE(boot_results[i]);
+
+		if (result != INT_MAX)
+			len += scnprintf(buf + len, PAGE_SIZE - len, "%s%s=%d",
+					 len ? " " : "", names[i], result);
+	}
+	return len + scnprintf(buf + len, PAGE_SIZE - len, "\n");
+}
+
+static const struct kernel_param_ops cnss_boot_status_ops = {
+	.get = cnss_boot_status_get,
+};
+module_param_cb(boot_status, &cnss_boot_status_ops, NULL, 0444);
+
 static bool cnss_allow_driver_loading;
 
 static struct cnss_fw_files FW_FILES_QCA6174_FW_3_0 = {
@@ -1204,13 +1248,15 @@ static int cnss_fw_mem_ready_hdlr(struct cnss_plat_data *plat_priv)
 	if (plat_priv->hds_enabled)
 		cnss_wlfw_bdf_dnld_send_sync(plat_priv, CNSS_BDF_HDS);
 
-	cnss_wlfw_bdf_dnld_send_sync(plat_priv, CNSS_BDF_REGDB);
+	cnss_boot_result(CNSS_BOOT_REGDB,
+			 cnss_wlfw_bdf_dnld_send_sync(plat_priv, CNSS_BDF_REGDB));
 
 	if (plat_priv->device_id == QCN7605_DEVICE_ID)
 		plat_priv->ctrl_params.bdf_type = CNSS_BDF_BIN;
 
 	ret = cnss_wlfw_bdf_dnld_send_sync(plat_priv,
 					   plat_priv->ctrl_params.bdf_type);
+	cnss_boot_result(CNSS_BOOT_BDF, ret);
 	if (ret)
 		goto out;
 
@@ -1218,10 +1264,9 @@ static int cnss_fw_mem_ready_hdlr(struct cnss_plat_data *plat_priv)
 		return 0;
 
 	ret = cnss_bus_load_m3(plat_priv);
-	if (ret)
-		goto out;
-
-	ret = cnss_wlfw_m3_dnld_send_sync(plat_priv);
+	if (!ret)
+		ret = cnss_wlfw_m3_dnld_send_sync(plat_priv);
+	cnss_boot_result(CNSS_BOOT_M3, ret);
 	if (ret)
 		goto out;
 
@@ -1408,6 +1453,28 @@ static int cnss_cal_file_download_to_mem(struct cnss_plat_data *plat_priv,
 				      cal_file_size);
 }
 
+/* CNSS driver events serialize FW_READY, crash and timeout handling. */
+static void cnss_kiwi_recovery_failed(struct cnss_plat_data *plat_priv,
+				      int error)
+{
+	cnss_pr_err("Kiwi recovery stopped, error %d\n", error);
+	plat_priv->power_up_error = error;
+	clear_bit(CNSS_DRIVER_RECOVERY, &plat_priv->driver_state);
+	__pm_relax(plat_priv->recovery_ws);
+	complete_all(&plat_priv->recovery_complete);
+	WRITE_ONCE(plat_priv->kiwi_restarting, false);
+}
+
+/* The old host instance was already shut down before MHI restart. */
+static void cnss_kiwi_abort_restart(struct cnss_plat_data *plat_priv, int error)
+{
+	cnss_timer_delete(&plat_priv->fw_boot_timer);
+	set_bit(CNSS_FW_BOOT_RECOVERY, &plat_priv->driver_state);
+	cnss_bus_dev_shutdown(plat_priv);
+	clear_bit(CNSS_FW_BOOT_RECOVERY, &plat_priv->driver_state);
+	cnss_kiwi_recovery_failed(plat_priv, error);
+}
+
 static int cnss_fw_ready_hdlr(struct cnss_plat_data *plat_priv)
 {
 	int ret = 0;
@@ -1447,6 +1514,14 @@ static int cnss_fw_ready_hdlr(struct cnss_plat_data *plat_priv)
 	} else {
 		ret = cnss_setup_dms_mac(plat_priv);
 		ret = cnss_bus_call_driver_probe(plat_priv);
+		cnss_boot_result(CNSS_BOOT_HDD, ret);
+		if (plat_priv->kiwi_restarting) {
+			if (ret) {
+				cnss_kiwi_abort_restart(plat_priv, ret);
+				return ret;
+			}
+			cnss_pr_info("Kiwi recovery completed after host reinit\n");
+		}
 	}
 
 	if (ret && test_bit(CNSS_DEV_ERR_NOTIFY, &plat_priv->driver_state))
@@ -1539,6 +1614,12 @@ int cnss_driver_event_post(struct cnss_plat_data *plat_priv,
 
 	if (!plat_priv)
 		return -ENODEV;
+
+	/* event_work is the sole consumer, including during HDD reinit. */
+	if ((flags & CNSS_EVENT_SYNC) && current_work() == &plat_priv->event_work) {
+		cnss_pr_err("Reject synchronous CNSS event %d from event_work\n", type);
+		return -EDEADLK;
+	}
 
 	cnss_pr_dbg("Posting event: %s(%d)%s, state: 0x%lx flags: 0x%0x\n",
 		    cnss_driver_event_to_str(type), type,
@@ -1669,8 +1750,12 @@ int cnss_power_up(struct device *dev)
 		return -ENODEV;
 	}
 
+	if (current_work() == &plat_priv->event_work)
+		return -EDEADLK;
+
 	cnss_pr_dbg("Powering up device\n");
 
+	reinit_completion(&plat_priv->power_up_complete);
 	ret = cnss_driver_event_post(plat_priv,
 				     CNSS_DRIVER_EVENT_POWER_UP,
 				     CNSS_EVENT_SYNC, NULL);
@@ -1682,7 +1767,6 @@ int cnss_power_up(struct device *dev)
 
 	timeout = cnss_get_timeout(plat_priv, CNSS_TIMEOUT_POWER_UP);
 
-	reinit_completion(&plat_priv->power_up_complete);
 	ret = wait_for_completion_timeout(&plat_priv->power_up_complete,
 					  msecs_to_jiffies(timeout));
 	if (!ret) {
@@ -1726,6 +1810,9 @@ int cnss_idle_restart(struct device *dev)
 		cnss_pr_err("plat_priv is NULL\n");
 		return -ENODEV;
 	}
+
+	if (current_work() == &plat_priv->event_work)
+		return -EDEADLK;
 
 	if (!mutex_trylock(&plat_priv->driver_ops_lock)) {
 		cnss_pr_dbg("Another driver operation is in progress, ignore idle restart\n");
@@ -1926,9 +2013,32 @@ static int cnss_xo_trim_perform(struct cnss_xo_trim_config *xo_trim_conf)
 	return 0;
 }
 
+/* Vermeer delegates the shared WCN7850 rails and WLAN_EN to PCI pwrseq. */
+static bool cnss_pwrseq_managed(struct cnss_plat_data *plat_priv)
+{
+	struct device_node *np = plat_priv->plat_dev->dev.of_node;
+	u32 mode;
+
+	return plat_priv->device_id == KIWI_DEVICE_ID &&
+	       !plat_priv->is_fw_managed_pwr &&
+	       of_machine_is_compatible("xiaomi,vermeer") &&
+	       !of_property_read_u32(np, "power-ctrl-mode", &mode) && mode == 2;
+}
+
 static int cnss_get_resources(struct cnss_plat_data *plat_priv)
 {
 	int ret = 0;
+
+	if (plat_priv->pwrseq_managed) {
+		struct cnss_pinctrl_info *pins = &plat_priv->pinctrl_info;
+
+		pins->bt_en_gpio = -EINVAL;
+		pins->wlan_en_gpio = -EINVAL;
+		pins->xo_clk_gpio = -EINVAL;
+		pins->sw_ctrl_gpio = -EINVAL;
+		pins->wlan_sw_ctrl_gpio = -EINVAL;
+		return 0;
+	}
 
 	if (plat_priv->is_fw_managed_pwr) {
 		ret = cnss_fw_managed_domain_attach(plat_priv);
@@ -1967,6 +2077,9 @@ out:
 
 static void cnss_put_resources(struct cnss_plat_data *plat_priv)
 {
+	if (plat_priv->pwrseq_managed)
+		return;
+
 	cnss_xo_trim_deinit(plat_priv);
 
 	if (plat_priv->is_fw_managed_pwr) {
@@ -2558,7 +2671,7 @@ static int cnss_set_cx_voltage_corner_sdam(struct cnss_plat_data *plat_priv,
 	return 0;
 }
 
-u8 *cnss_read_debug_register(struct cnss_plat_data *plat_priv)
+static u8 *cnss_read_debug_register(struct cnss_plat_data *plat_priv)
 {
 	u8 *buf;
 	size_t len;
@@ -2711,7 +2824,7 @@ static int cnss_set_cx_voltage_corner_sdam(struct cnss_plat_data *plat_priv,
 	return 0;
 }
 
-u8 *cnss_read_debug_register(struct cnss_plat_data *plat_priv)
+static u8 *cnss_read_debug_register(struct cnss_plat_data *plat_priv)
 {
 	cnss_pr_info("Entering negative cnss_read_debug_register function\n");
 	return NULL;
@@ -3104,11 +3217,39 @@ void cnss_recovery_handler(struct cnss_plat_data *plat_priv)
 
 	set_bit(CNSS_DRIVER_RECOVERY, &plat_priv->driver_state);
 
-	if (!plat_priv->recovery_enabled)
-		panic("subsys-restart: Resetting the SoC wlan crashed\n");
+	if (!plat_priv->recovery_enabled ||
+	    (plat_priv->pwrseq_managed && !plat_priv->kiwi_restarting)) {
+		/* A firmware assertion must not turn a WLAN fault into a device
+		 * reboot loop.  Keep the dump and leave the device powered down.
+		 */
+		cnss_pr_err("WLAN restart not permitted, keeping the crashed device down\n");
+		ret = cnss_bus_dev_shutdown(plat_priv);
+		if (!ret || !plat_priv->pwrseq_managed)
+			cnss_bus_dev_ramdump(plat_priv);
+		/* No subsequent FW_READY will complete an outstanding open. */
+		if (plat_priv->pwrseq_managed &&
+		    test_bit(CNSS_DRIVER_IDLE_RESTART, &plat_priv->driver_state)) {
+			plat_priv->power_up_error = -EIO;
+			complete_all(&plat_priv->power_up_complete);
+		}
+		clear_bit(CNSS_DRIVER_RECOVERY, &plat_priv->driver_state);
+		if (plat_priv->pwrseq_managed) {
+			WRITE_ONCE(plat_priv->kiwi_restarting, false);
+			__pm_relax(plat_priv->recovery_ws);
+			complete_all(&plat_priv->recovery_complete);
+		}
+		return;
+	}
 
-	cnss_bus_dev_shutdown(plat_priv);
-	cnss_bus_dev_ramdump(plat_priv);
+	ret = cnss_bus_dev_shutdown(plat_priv);
+	if (!ret && plat_priv->kiwi_restarting)
+		ret = cnss_bus_dev_ramdump(plat_priv);
+	else if (!plat_priv->kiwi_restarting)
+		cnss_bus_dev_ramdump(plat_priv);
+	if (plat_priv->kiwi_restarting && ret) {
+		cnss_kiwi_recovery_failed(plat_priv, ret);
+		return;
+	}
 
 	if (test_bit(CNSS_IN_SUSPEND_RESUME, &plat_priv->driver_state))
 		clear_bit(CNSS_IN_SUSPEND_RESUME, &plat_priv->driver_state);
@@ -3119,15 +3260,28 @@ void cnss_recovery_handler(struct cnss_plat_data *plat_priv)
 	 */
 	if (!test_bit(CNSS_DRIVER_REGISTER, &plat_priv->driver_state) ||
 	    !test_bit(CNSS_DRIVER_REGISTERED, &plat_priv->driver_state)) {
+		if (plat_priv->kiwi_restarting)
+			cnss_kiwi_recovery_failed(plat_priv, -ENODEV);
 		cnss_pr_dbg("Host driver not registered yet, ignore Device Power Up, 0x%lx\n",
 			    plat_priv->driver_state);
 		return;
 	}
 
 	msleep(POWER_RESET_MIN_DELAY_MS);
+	if (plat_priv->kiwi_restarting &&
+	    (test_bit(CNSS_IN_REBOOT, &plat_priv->driver_state) ||
+	     test_bit(CNSS_DRIVER_UNLOADING, &plat_priv->driver_state) ||
+	     READ_ONCE(plat_priv->pm_suspend_in_progress))) {
+		cnss_kiwi_recovery_failed(plat_priv, -ESHUTDOWN);
+		return;
+	}
 
 	ret = cnss_bus_dev_powerup(plat_priv);
 	if (ret) {
+		if (plat_priv->kiwi_restarting) {
+			cnss_kiwi_recovery_failed(plat_priv, ret);
+			return;
+		}
 		__pm_relax(plat_priv->recovery_ws);
 		clear_bit(CNSS_DRIVER_RECOVERY, &plat_priv->driver_state);
 	}
@@ -3146,12 +3300,27 @@ static void cnss_recovery_work_handler(struct work_struct *work)
 void cnss_device_crashed(struct device *dev)
 {
 	struct cnss_plat_data *plat_priv = cnss_bus_dev_to_plat_priv(dev);
+	unsigned long flags;
 
 	if (!plat_priv)
 		return;
 
-	set_bit(CNSS_DRIVER_RECOVERY, &plat_priv->driver_state);
-	schedule_work(&plat_priv->recovery_work);
+	if (!plat_priv->pwrseq_managed) {
+		set_bit(CNSS_DRIVER_RECOVERY, &plat_priv->driver_state);
+		schedule_work(&plat_priv->recovery_work);
+		return;
+	}
+
+	/* Use the same consumer as FW_READY, timeout and normal recovery.
+	 * The embedded entry also works in IRQ context under memory pressure.
+	 */
+	spin_lock_irqsave(&plat_priv->event_lock, flags);
+	if (list_empty(&plat_priv->kiwi_crash) && !plat_priv->crash_deferred &&
+	    (!plat_priv->recovery_running || READ_ONCE(plat_priv->kiwi_restarting))) {
+		list_add_tail(&plat_priv->kiwi_crash, &plat_priv->event_list);
+		queue_work(plat_priv->event_wq, &plat_priv->event_work);
+	}
+	spin_unlock_irqrestore(&plat_priv->event_lock, flags);
 }
 EXPORT_SYMBOL(cnss_device_crashed);
 #endif /* CONFIG_MSM_SUBSYSTEM_RESTART */
@@ -3191,6 +3360,27 @@ static const char *cnss_recovery_reason_to_str(enum cnss_recovery_reason reason)
 	return "UNKNOWN";
 };
 
+/* One automatic attempt per probe. Never loop on a broken boot or
+ * restart the shared radio during suspend, teardown or an idle open.
+ */
+static bool cnss_kiwi_can_restart(struct cnss_plat_data *plat_priv,
+				   enum cnss_recovery_reason reason)
+{
+	unsigned long state = READ_ONCE(plat_priv->driver_state);
+	unsigned long ready = BIT(CNSS_DRIVER_REGISTER) |
+			      BIT(CNSS_DRIVER_REGISTERED) | BIT(CNSS_DRIVER_PROBED) |
+			      BIT(CNSS_FW_READY);
+	unsigned long busy = BIT(CNSS_IN_REBOOT) | BIT(CNSS_IN_SUSPEND_RESUME) |
+			     BIT(CNSS_DRIVER_UNLOADING) | BIT(CNSS_DRIVER_LOADING) |
+			     BIT(CNSS_DRIVER_IDLE_SHUTDOWN) | BIT(CNSS_DRIVER_IDLE_RESTART) |
+			     BIT(CNSS_IN_COLD_BOOT_CAL) | BIT(CNSS_FW_BOOT_RECOVERY);
+
+	return plat_priv->pwrseq_managed && READ_ONCE(plat_priv->recovery_enabled) &&
+	       !plat_priv->kiwi_recovery_used && !READ_ONCE(plat_priv->pm_suspend_in_progress) &&
+	       (reason == CNSS_REASON_RDDM || reason == CNSS_REASON_FATAL_ERROR) &&
+	       (state & ready) == ready && !(state & busy);
+}
+
 static int cnss_do_recovery(struct cnss_plat_data *plat_priv,
 			    enum cnss_recovery_reason reason)
 {
@@ -3220,8 +3410,14 @@ static int cnss_do_recovery(struct cnss_plat_data *plat_priv,
 	case CNSS_REASON_LINK_DOWN:
 		if (!cnss_bus_check_link_status(plat_priv)) {
 			cnss_pr_dbg("Skip link down recovery as link is already up\n");
+			if (plat_priv->pwrseq_managed) {
+				clear_bit(CNSS_DRIVER_RECOVERY, &plat_priv->driver_state);
+				__pm_relax(plat_priv->recovery_ws);
+				complete_all(&plat_priv->recovery_complete);
+			}
 			return 0;
 		}
+		cnss_bus_notify_mhi_error(plat_priv);
 		if (test_bit(LINK_DOWN_SELF_RECOVERY,
 			     &plat_priv->ctrl_params.quirks))
 			goto self_recovery;
@@ -3268,13 +3464,28 @@ static int cnss_do_recovery(struct cnss_plat_data *plat_priv,
 	if (collect_wl_dump_over_bt)
 		cnss_xdump_wl_over_bt_req(plat_priv);
 
+	if (cnss_kiwi_can_restart(plat_priv, reason)) {
+		plat_priv->kiwi_recovery_used = true;
+		WRITE_ONCE(plat_priv->kiwi_restarting, true);
+		cnss_pr_info("Kiwi recovery starting, reason %d\n", reason);
+	}
 	cnss_bus_device_crashed(plat_priv);
+	/* The MHI boot timer can be cancelled by an error indication. Keep
+	 * an independent deadline until the host reinit event finishes.
+	 */
+	if (READ_ONCE(plat_priv->kiwi_restarting))
+		queue_delayed_work(plat_priv->event_wq, &plat_priv->kiwi_restart_timeout,
+				   msecs_to_jiffies(RECOVERY_TIMEOUT));
 
 	return 0;
 
 self_recovery:
 	cnss_pr_dbg("Going for self recovery\n");
-	cnss_bus_dev_shutdown(plat_priv);
+	ret = cnss_bus_dev_shutdown(plat_priv);
+	if (ret && plat_priv->pwrseq_managed) {
+		cnss_kiwi_recovery_failed(plat_priv, ret);
+		return ret;
+	}
 
 	if (test_bit(CNSS_IN_SUSPEND_RESUME, &plat_priv->driver_state))
 		clear_bit(CNSS_IN_SUSPEND_RESUME, &plat_priv->driver_state);
@@ -3325,10 +3536,17 @@ static int cnss_driver_recovery_hdlr(struct cnss_plat_data *plat_priv,
 	}
 
 	if (test_bit(CNSS_DRIVER_RECOVERY, &plat_priv->driver_state)) {
+		if (plat_priv->kiwi_restarting) {
+			ret = recovery_data->reason == CNSS_REASON_TIMEOUT ?
+				-ETIMEDOUT : -EIO;
+			cnss_kiwi_abort_restart(plat_priv, ret);
+			goto out;
+		}
 		cnss_pr_err("Recovery is already in progress, driver state 0x%lx\n",
 			    plat_priv->driver_state);
 		/* PCIe link down can happen at any time */
-		if (recovery_data->reason != CNSS_REASON_LINK_DOWN)
+		if (!plat_priv->pwrseq_managed &&
+		    recovery_data->reason != CNSS_REASON_LINK_DOWN)
 			CNSS_ASSERT(0);
 
 		ret = -EINVAL;
@@ -3376,12 +3594,16 @@ int cnss_self_recovery(struct device *dev,
 }
 EXPORT_SYMBOL(cnss_self_recovery);
 
-void cnss_schedule_recovery(struct device *dev,
+int cnss_queue_recovery(struct device *dev,
 			    enum cnss_recovery_reason reason)
 {
 	struct cnss_plat_data *plat_priv = cnss_bus_dev_to_plat_priv(dev);
 	struct cnss_recovery_data *data;
 	int gfp = GFP_KERNEL;
+	int ret;
+
+	if (!plat_priv)
+		return -ENODEV;
 
 	if (!test_bit(CNSS_DEV_ERR_NOTIFY, &plat_priv->driver_state))
 		cnss_bus_update_status(plat_priv, CNSS_FW_DOWN);
@@ -3389,7 +3611,7 @@ void cnss_schedule_recovery(struct device *dev,
 	if (test_bit(CNSS_DRIVER_UNLOADING, &plat_priv->driver_state) ||
 	    test_bit(CNSS_DRIVER_IDLE_SHUTDOWN, &plat_priv->driver_state)) {
 		cnss_pr_dbg("Driver unload or idle shutdown is in progress, ignore schedule recovery\n");
-		return;
+		return -ESHUTDOWN;
 	}
 
 	if (in_interrupt() || irqs_disabled())
@@ -3397,12 +3619,19 @@ void cnss_schedule_recovery(struct device *dev,
 
 	data = kzalloc(sizeof(*data), gfp);
 	if (!data)
-		return;
+		return -ENOMEM;
 
 	data->reason = reason;
-	cnss_driver_event_post(plat_priv,
-			       CNSS_DRIVER_EVENT_RECOVERY,
-			       0, data);
+	ret = cnss_driver_event_post(plat_priv, CNSS_DRIVER_EVENT_RECOVERY, 0, data);
+	if (ret)
+		kfree(data);
+	return ret;
+}
+
+void cnss_schedule_recovery(struct device *dev,
+			    enum cnss_recovery_reason reason)
+{
+	cnss_queue_recovery(dev, reason);
 }
 EXPORT_SYMBOL(cnss_schedule_recovery);
 
@@ -3500,8 +3729,13 @@ int cnss_qmi_send_get(struct device *dev)
 {
 	struct cnss_plat_data *plat_priv = cnss_bus_dev_to_plat_priv(dev);
 
+	if (!plat_priv)
+		return -ENODEV;
 	if (!test_bit(CNSS_QMI_WLFW_CONNECTED, &plat_priv->driver_state))
-		return 0;
+		return plat_priv->pwrseq_managed ? -ENOTCONN : 0;
+	if (plat_priv->pwrseq_managed &&
+	    test_bit(CNSS_QMI_DEL_SERVER, &plat_priv->driver_state))
+		return -ENOTCONN;
 
 	return cnss_bus_qmi_send_get(plat_priv);
 }
@@ -3511,7 +3745,13 @@ int cnss_qmi_send_put(struct device *dev)
 {
 	struct cnss_plat_data *plat_priv = cnss_bus_dev_to_plat_priv(dev);
 
-	if (!test_bit(CNSS_QMI_WLFW_CONNECTED, &plat_priv->driver_state))
+	if (!plat_priv)
+		return -ENODEV;
+	/* A successful Kiwi get still owns a PCI runtime PM reference
+	 * after DEL_SERVER. The PCI put checks the count under bus_lock.
+	 */
+	if (!plat_priv->pwrseq_managed &&
+	    !test_bit(CNSS_QMI_WLFW_CONNECTED, &plat_priv->driver_state))
 		return 0;
 
 	return cnss_bus_qmi_send_put(plat_priv);
@@ -3724,9 +3964,7 @@ static int cnss_power_up_hdlr(struct cnss_plat_data *plat_priv)
 
 static int cnss_power_down_hdlr(struct cnss_plat_data *plat_priv)
 {
-	cnss_bus_dev_shutdown(plat_priv);
-
-	return 0;
+	return cnss_bus_dev_shutdown(plat_priv);
 }
 
 static int cnss_qdss_trace_req_mem_hdlr(struct cnss_plat_data *plat_priv)
@@ -4119,11 +4357,48 @@ ignore:
 	return cnss_genl_send_xdump_bt_over_wl_resp(ret);
 }
 
+/* event_lock held. Recovery payloads contain only a reason. Keep one
+ * asynchronous event per reason, preserving the order of first occurrence.
+ */
+static void cnss_defer_recovery(struct cnss_plat_data *plat_priv,
+				struct cnss_driver_event *event)
+{
+	struct cnss_recovery_data *data = event->data;
+	struct cnss_driver_event *pending;
+
+	list_for_each_entry(pending, &plat_priv->deferred_recovery, list) {
+		struct cnss_recovery_data *old = pending->data;
+
+		if (old->reason == data->reason) {
+			list_del(&event->list);
+			kfree(data);
+			kfree(event);
+			return;
+		}
+	}
+	list_move_tail(&event->list, &plat_priv->deferred_recovery);
+}
+
+/* Only event_work may shut the device down. Never wait for it here. */
+static void cnss_kiwi_restart_timeout(struct work_struct *work)
+{
+	struct cnss_plat_data *plat = container_of(to_delayed_work(work),
+					struct cnss_plat_data, kiwi_restart_timeout);
+	unsigned long flags;
+
+	spin_lock_irqsave(&plat->event_lock, flags);
+	/* Order the deadline with FW_READY, even if more events keep arriving. */
+	list_add_tail(&plat->kiwi_restart_deadline, &plat->event_list);
+	spin_unlock_irqrestore(&plat->event_lock, flags);
+	queue_work(plat->event_wq, &plat->event_work);
+}
+
 static void cnss_driver_event_work(struct work_struct *work)
 {
 	struct cnss_plat_data *plat_priv =
 		container_of(work, struct cnss_plat_data, event_work);
 	struct cnss_driver_event *event;
+	bool recovery;
 	unsigned long flags;
 	int ret = 0;
 
@@ -4139,8 +4414,60 @@ static void cnss_driver_event_work(struct work_struct *work)
 	plat_priv->cnss_event_work_task = current;
 
 	while (!list_empty(&plat_priv->event_list)) {
+		if (plat_priv->event_list.next == &plat_priv->kiwi_crash) {
+			list_del_init(&plat_priv->kiwi_crash);
+			if (plat_priv->pm_suspend_in_progress) {
+				plat_priv->crash_deferred = true;
+				spin_unlock_irqrestore(&plat_priv->event_lock, flags);
+				pm_system_wakeup();
+				spin_lock_irqsave(&plat_priv->event_lock, flags);
+				continue;
+			}
+			plat_priv->recovery_running++;
+			spin_unlock_irqrestore(&plat_priv->event_lock, flags);
+			if (READ_ONCE(plat_priv->kiwi_restarting)) {
+				cancel_delayed_work(&plat_priv->kiwi_restart_timeout);
+				cnss_kiwi_abort_restart(plat_priv, -EIO);
+			} else if (!test_bit(CNSS_SHUTDOWN_DEVICE, &plat_priv->driver_state) &&
+				   !test_bit(CNSS_DRIVER_UNLOADING, &plat_priv->driver_state) &&
+				   !test_bit(CNSS_IN_REBOOT, &plat_priv->driver_state)) {
+				cnss_recovery_handler(plat_priv);
+			}
+			spin_lock_irqsave(&plat_priv->event_lock, flags);
+			plat_priv->recovery_running--;
+			continue;
+		}
+		if (plat_priv->event_list.next == &plat_priv->kiwi_restart_deadline) {
+			list_del_init(&plat_priv->kiwi_restart_deadline);
+			if (!READ_ONCE(plat_priv->kiwi_restarting))
+				continue;
+			spin_unlock_irqrestore(&plat_priv->event_lock, flags);
+			cnss_kiwi_abort_restart(plat_priv, -ETIMEDOUT);
+			spin_lock_irqsave(&plat_priv->event_lock, flags);
+			continue;
+		}
 		event = list_first_entry(&plat_priv->event_list,
 					 struct cnss_driver_event, list);
+		recovery = plat_priv->pwrseq_managed &&
+			   event->type == CNSS_DRIVER_EVENT_RECOVERY;
+		if (recovery && plat_priv->pm_suspend_in_progress) {
+			/* RECOVERY is posted asynchronously. Do not block other
+			 * events behind a wait for the PM transaction to end.
+			 */
+			if (event->sync) {
+				list_del(&event->list);
+				event->ret = -EBUSY;
+				complete(&event->complete);
+				continue;
+			}
+			cnss_defer_recovery(plat_priv, event);
+			spin_unlock_irqrestore(&plat_priv->event_lock, flags);
+			pm_system_wakeup();
+			spin_lock_irqsave(&plat_priv->event_lock, flags);
+			continue;
+		}
+		if (recovery)
+			plat_priv->recovery_running++;
 		list_del(&event->list);
 		spin_unlock_irqrestore(&plat_priv->event_lock, flags);
 
@@ -4152,21 +4479,36 @@ static void cnss_driver_event_work(struct work_struct *work)
 		switch (event->type) {
 		case CNSS_DRIVER_EVENT_SERVER_ARRIVE:
 			ret = cnss_wlfw_server_arrive(plat_priv, event->data);
+			cnss_boot_result(CNSS_BOOT_QMI, ret);
 			break;
 		case CNSS_DRIVER_EVENT_SERVER_EXIT:
 			ret = cnss_wlfw_server_exit(plat_priv);
 			break;
 		case CNSS_DRIVER_EVENT_REQUEST_MEM:
 			ret = cnss_bus_alloc_fw_mem(plat_priv);
-			if (ret)
-				break;
-			ret = cnss_wlfw_respond_mem_send_sync(plat_priv);
+			if (!ret)
+				ret = cnss_wlfw_respond_mem_send_sync(plat_priv);
+			cnss_boot_result(CNSS_BOOT_MEMORY, ret);
 			break;
 		case CNSS_DRIVER_EVENT_FW_MEM_READY:
 			ret = cnss_fw_mem_ready_hdlr(plat_priv);
 			break;
 		case CNSS_DRIVER_EVENT_FW_READY:
+			/* A new PCI power-up clears power_up_error. Do not let
+			 * a late indication reinitialize an aborted restart.
+			 */
+			if (plat_priv->kiwi_recovery_used && plat_priv->power_up_error &&
+			    !READ_ONCE(plat_priv->kiwi_restarting)) {
+				ret = -ESTALE;
+				break;
+			}
 			ret = cnss_fw_ready_hdlr(plat_priv);
+			if (READ_ONCE(plat_priv->kiwi_restarting)) {
+				if (ret)
+					cnss_kiwi_abort_restart(plat_priv, ret);
+				else
+					WRITE_ONCE(plat_priv->kiwi_restarting, false);
+			}
 			break;
 		case CNSS_DRIVER_EVENT_COLD_BOOT_CAL_START:
 			ret = cnss_cold_boot_cal_start_hdlr(plat_priv);
@@ -4248,7 +4590,12 @@ static void cnss_driver_event_work(struct work_struct *work)
 			continue;
 		}
 
+		if ((recovery || event->type == CNSS_DRIVER_EVENT_FW_READY) &&
+		    !READ_ONCE(plat_priv->kiwi_restarting))
+			cancel_delayed_work(&plat_priv->kiwi_restart_timeout);
 		spin_lock_irqsave(&plat_priv->event_lock, flags);
+		if (recovery)
+			plat_priv->recovery_running--;
 		if (event->sync) {
 			event->ret = ret;
 			complete(&event->complete);
@@ -4260,6 +4607,7 @@ static void cnss_driver_event_work(struct work_struct *work)
 
 		spin_lock_irqsave(&plat_priv->event_lock, flags);
 	}
+	plat_priv->cnss_event_work_task = NULL;
 	spin_unlock_irqrestore(&plat_priv->event_lock, flags);
 
 	cnss_pm_relax(plat_priv);
@@ -4581,10 +4929,11 @@ static int cnss_qcom_devcd_dump(struct device *dev, void *data, size_t datalen,
 	ret = wait_for_completion_timeout(&dump_done,
 					  msecs_to_jiffies(timeout));
 	if (!ret)
-		cnss_pr_err("Timeout waiting (%dms) for saving dump to file system\n",
+		cnss_pr_err("Timeout waiting (%dms) for saving dump to file system, continuing recovery\n",
 			    timeout);
 
-	return ret ? 0 : -ETIMEDOUT;
+	/* devcoredump retains ownership of desc/data and calls freev later. */
+	return 0;
 }
 
 /* Since the elf32 and elf64 identification is identical apart from
@@ -6187,6 +6536,7 @@ static void cnss_remove_sysfs(struct cnss_plat_data *plat_priv)
 
 static int cnss_event_work_init(struct cnss_plat_data *plat_priv)
 {
+	init_rwsem(&plat_priv->wlfw_lifetime);
 	spin_lock_init(&plat_priv->event_lock);
 	plat_priv->event_wq = alloc_workqueue("cnss_driver_event",
 					      WQ_UNBOUND, 1);
@@ -6196,14 +6546,26 @@ static int cnss_event_work_init(struct cnss_plat_data *plat_priv)
 	}
 
 	INIT_WORK(&plat_priv->event_work, cnss_driver_event_work);
+	INIT_DELAYED_WORK(&plat_priv->kiwi_restart_timeout, cnss_kiwi_restart_timeout);
 	INIT_LIST_HEAD(&plat_priv->event_list);
+	INIT_LIST_HEAD(&plat_priv->kiwi_restart_deadline);
+	INIT_LIST_HEAD(&plat_priv->kiwi_crash);
+	INIT_LIST_HEAD(&plat_priv->deferred_recovery);
 
 	return 0;
 }
 
 static void cnss_event_work_deinit(struct cnss_plat_data *plat_priv)
 {
+	struct cnss_driver_event *event, *next;
+
 	destroy_workqueue(plat_priv->event_wq);
+	/* The notifier is gone. No POST can replay these async events. */
+	list_for_each_entry_safe(event, next, &plat_priv->deferred_recovery, list) {
+		list_del(&event->list);
+		kfree(event->data);
+		kfree(event);
+	}
 }
 
 static int cnss_reboot_notifier(struct notifier_block *nb,
@@ -6705,6 +7067,7 @@ static int cnss_wlan_device_init(struct cnss_plat_data *plat_priv)
 
 retry:
 	ret = cnss_power_on_device(plat_priv, true);
+	cnss_boot_result(CNSS_BOOT_POWER, ret);
 	if (ret)
 		goto end;
 
@@ -7075,6 +7438,9 @@ static int cnss_probe(struct platform_device *plat_dev)
 		cnss_use_fw_path_with_prefix(plat_priv);
 
 	plat_priv->is_fw_managed_pwr = cnss_resource_is_fw_managed(plat_priv);
+	plat_priv->pwrseq_managed = cnss_pwrseq_managed(plat_priv);
+	if (plat_priv->pwrseq_managed)
+		plat_priv->recovery_enabled = 1;
 
 	ret = cnss_get_dev_cfg_node(plat_priv);
 	if (ret) {
@@ -7118,7 +7484,6 @@ static int cnss_probe(struct platform_device *plat_dev)
 	cnss_aop_interface_init(plat_priv);
 	cnss_init_control_params(plat_priv);
 	cnss_get_cpumask_for_wlan_txrx_intr(plat_priv);
-	cnss_pm_notifier_init(plat_priv);
 
 	ret = cnss_get_resources(plat_priv);
 	if (ret)
@@ -7145,6 +7510,7 @@ static int cnss_probe(struct platform_device *plat_dev)
 	if (ret)
 		goto unreg_bus_scale;
 
+	cnss_pm_notifier_init(plat_priv);
 	ret = cnss_create_sysfs(plat_priv);
 	if (ret)
 		goto deinit_event_work;
@@ -7187,6 +7553,9 @@ static int cnss_probe(struct platform_device *plat_dev)
 	return 0;
 
 deinit_misc:
+	disable_delayed_work_sync(&plat_priv->kiwi_restart_timeout);
+	cnss_qmi_deinit(plat_priv);
+	flush_work(&plat_priv->event_work);
 	cnss_misc_deinit(plat_priv);
 destroy_debugfs:
 	cnss_debugfs_destroy(plat_priv);
@@ -7196,6 +7565,7 @@ deinit_dms:
 remove_sysfs:
 	cnss_remove_sysfs(plat_priv);
 deinit_event_work:
+	cnss_pm_notifier_deinit(plat_priv);
 	cnss_event_work_deinit(plat_priv);
 unreg_bus_scale:
 	cnss_unregister_bus_scale(plat_priv);
@@ -7204,7 +7574,6 @@ unreg_esoc:
 free_res:
 	cnss_put_resources(plat_priv);
 reset_ctx:
-	cnss_pm_notifier_deinit(plat_priv);
 	cnss_aop_interface_deinit(plat_priv);
 	platform_set_drvdata(plat_dev, NULL);
 reset_plat_dev:
@@ -7243,16 +7612,19 @@ static void cnss_remove(struct platform_device *plat_dev)
 	}
 
 	plat_priv->audio_iommu_domain = NULL;
-	cnss_genl_exit();
 	cnss_pm_notifier_deinit(plat_priv);
+	disable_delayed_work_sync(&plat_priv->kiwi_restart_timeout);
+	cancel_work_sync(&plat_priv->recovery_work);
+	flush_work(&plat_priv->event_work);
 	cnss_unregister_ims_service(plat_priv);
 	cnss_unregister_coex_service(plat_priv);
 	cnss_bus_deinit(plat_priv);
+	cnss_qmi_deinit(plat_priv);
+	flush_work(&plat_priv->event_work);
 	cnss_misc_deinit(plat_priv);
 	cnss_debugfs_destroy(plat_priv);
 	cnss_cancel_dms_work(plat_priv);
 	cnss_dms_deinit(plat_priv);
-	cnss_qmi_deinit(plat_priv);
 	cnss_event_work_deinit(plat_priv);
 	cnss_remove_sysfs(plat_priv);
 	cnss_unregister_bus_scale(plat_priv);
@@ -7306,6 +7678,7 @@ static bool cnss_check_compatible_node(void)
 
 	for_each_matching_node(dn, cnss_of_match_table) {
 		if (of_device_is_available(dn)) {
+			of_node_put(dn);
 			cnss_allow_driver_loading = true;
 			return true;
 		}
@@ -7314,49 +7687,30 @@ static bool cnss_check_compatible_node(void)
 	return false;
 }
 
-/**
- * cnss_is_valid_dt_node_found - Check if valid device tree node present
- *
- * Valid device tree node means a node with "compatible" property from the
- * device match table and "status" property is not disabled.
- *
- * Return: true if valid device tree node found, false if not found
- */
-static bool cnss_is_valid_dt_node_found(void)
-{
-	struct device_node *dn = NULL;
-
-	for_each_matching_node(dn, cnss_of_match_table) {
-		if (of_device_is_available(dn))
-			break;
-	}
-
-	if (dn)
-		return true;
-
-	return false;
-}
-
 static int __init cnss_initialize(void)
 {
-	int ret = 0;
-
-	if (!cnss_is_valid_dt_node_found())
-		return -ENODEV;
+	int ret;
 
 	if (!cnss_check_compatible_node())
-		return ret;
-
-	cnss_debug_init();
-	ret = platform_driver_register(&cnss_platform_driver);
-	if (ret)
-		cnss_debug_deinit();
-
-	ret = cnss_genl_init();
-	if (ret < 0)
-		cnss_pr_err("CNSS genl init failed %d\n", ret);
+		return -ENODEV;
 
 	cnss_init_plat_env_count();
+	ret = cnss_debug_init();
+	if (ret)
+		return ret;
+
+	ret = platform_driver_register(&cnss_platform_driver);
+	if (ret)
+		goto deinit_debug;
+
+	/* The family is shared by all devices and owned by the module. */
+	ret = cnss_genl_init();
+	if (!ret)
+		return 0;
+
+	platform_driver_unregister(&cnss_platform_driver);
+deinit_debug:
+	cnss_debug_deinit();
 	return ret;
 }
 

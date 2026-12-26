@@ -204,4 +204,3 @@ wlan_serialization_remove_cmd_from_vdev_queue(
 
 	return status;
 }
-

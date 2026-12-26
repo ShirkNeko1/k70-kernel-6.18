@@ -217,5 +217,3 @@ QDF_STATUS target_if_pmo_clear_multiple_mc_filter_req(
 
 	return status;
 }
-
-

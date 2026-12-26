@@ -190,4 +190,3 @@ cleanup:
 	osif_request_put(request);
 	return ret;
 }
-

@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _BUFFER_ADDR_INFO_H_
 #define _BUFFER_ADDR_INFO_H_
@@ -28,15 +28,15 @@
 
 struct buffer_addr_info {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t buffer_addr_31_0                                        : 32;  
-             uint32_t buffer_addr_39_32                                       :  8,  
-                      return_buffer_manager                                   :  4,  
-                      sw_buffer_cookie                                        : 20;  
+             uint32_t buffer_addr_31_0                                        : 32;
+             uint32_t buffer_addr_39_32                                       :  8,
+                      return_buffer_manager                                   :  4,
+                      sw_buffer_cookie                                        : 20;
 #else
-             uint32_t buffer_addr_31_0                                        : 32;  
-             uint32_t sw_buffer_cookie                                        : 20,  
-                      return_buffer_manager                                   :  4,  
-                      buffer_addr_39_32                                       :  8;  
+             uint32_t buffer_addr_31_0                                        : 32;
+             uint32_t sw_buffer_cookie                                        : 20,
+                      return_buffer_manager                                   :  4,
+                      buffer_addr_39_32                                       :  8;
 #endif
 };
 

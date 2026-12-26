@@ -481,4 +481,3 @@ QDF_STATUS hif_dummy_bus_get_device_handle(struct hif_softc *hif_ctx,
 {
 	return QDF_STATUS_E_NOSUPPORT;
 }
-

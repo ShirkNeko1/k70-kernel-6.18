@@ -158,4 +158,3 @@ tdls_process_mlo_choice_tdls_vdev(struct wlan_objmgr_vdev *vdev);
  */
 QDF_STATUS tdls_set_link_mode(struct tdls_action_frame_request *req);
 #endif
-

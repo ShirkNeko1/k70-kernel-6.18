@@ -63,4 +63,3 @@ QDF_STATUS target_if_pmo_send_ns_offload_req(
 
 	return status;
 }
-

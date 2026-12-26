@@ -87,4 +87,3 @@ wlan_hdd_mpta_helper_enable(struct coex_config_params *coex_cfg_params,
 #endif /* FEATURE_MPTA_HELPER */
 
 #endif /* __WLAN_HDD_MPTA_HELPER_H */
-

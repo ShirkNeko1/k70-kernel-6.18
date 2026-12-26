@@ -304,4 +304,3 @@ cfg_string_in_range(const char *value, qdf_size_t min_len, qdf_size_t max_len)
 #define cfg_clamp(id, value) __cfg_clamp(value, cfg_min(id), cfg_max(id))
 
 #endif /* __CFG_UCFG_H */
-

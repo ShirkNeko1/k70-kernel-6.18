@@ -108,4 +108,3 @@ QDF_STATUS sme_ps_close(mac_handle_t mac_handle);
 QDF_STATUS sme_ps_close_per_session(mac_handle_t mac_handle,
 				    uint32_t session_id);
 #endif /* #if !defined(__SME_POWER_SAVE_API_H) */
-

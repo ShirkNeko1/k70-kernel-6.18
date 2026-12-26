@@ -27,4 +27,3 @@ config CNSS_OUT_OF_TREE
 config FEATURE_SMEM_MAILBOX
 	bool "Enable Feature SMEM Mailbox"
 	default n
-

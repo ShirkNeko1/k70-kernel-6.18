@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _WBM_BUFFER_RING_H_
 #define _WBM_BUFFER_RING_H_

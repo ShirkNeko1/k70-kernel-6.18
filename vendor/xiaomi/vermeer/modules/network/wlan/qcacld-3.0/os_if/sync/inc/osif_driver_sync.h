@@ -157,4 +157,3 @@ void __osif_driver_sync_op_stop(struct osif_driver_sync *driver_sync,
 void osif_driver_sync_wait_for_ops(struct osif_driver_sync *driver_sync);
 
 #endif /* __OSIF_DRIVER_SYNC_H */
-

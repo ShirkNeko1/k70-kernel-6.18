@@ -85,4 +85,3 @@
 	CFG(CFG_VDEV_DOT11_MODE) \
 
 #endif /* __CFG_MLME_DOT11MODE_H */
-

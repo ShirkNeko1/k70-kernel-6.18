@@ -1652,4 +1652,3 @@ QDF_STATUS tgt_set_pdev_stats_update_period(struct wlan_objmgr_psoc *psoc,
 
 	return status;
 }
-

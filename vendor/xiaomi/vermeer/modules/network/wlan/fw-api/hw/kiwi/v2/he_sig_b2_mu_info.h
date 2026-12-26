@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _HE_SIG_B2_MU_INFO_H_
 #define _HE_SIG_B2_MU_INFO_H_
@@ -28,29 +28,29 @@
 
 struct he_sig_b2_mu_info {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t sta_id                                                  : 11,  
-                      sta_spatial_config                                      :  4,  
-                      sta_mcs                                                 :  4,  
-                      reserved_set_to_1                                       :  1,  
-                      sta_coding                                              :  1,  
-                      reserved_0a                                             :  7,  
-                      nsts                                                    :  3,  
-                      rx_integrity_check_passed                               :  1;  
-             uint32_t user_order                                              :  8,  
-                      cc_mask                                                 :  8,  
-                      reserved_1a                                             : 16;  
+             uint32_t sta_id                                                  : 11,
+                      sta_spatial_config                                      :  4,
+                      sta_mcs                                                 :  4,
+                      reserved_set_to_1                                       :  1,
+                      sta_coding                                              :  1,
+                      reserved_0a                                             :  7,
+                      nsts                                                    :  3,
+                      rx_integrity_check_passed                               :  1;
+             uint32_t user_order                                              :  8,
+                      cc_mask                                                 :  8,
+                      reserved_1a                                             : 16;
 #else
-             uint32_t rx_integrity_check_passed                               :  1,  
-                      nsts                                                    :  3,  
-                      reserved_0a                                             :  7,  
-                      sta_coding                                              :  1,  
-                      reserved_set_to_1                                       :  1,  
-                      sta_mcs                                                 :  4,  
-                      sta_spatial_config                                      :  4,  
-                      sta_id                                                  : 11;  
-             uint32_t reserved_1a                                             : 16,  
-                      cc_mask                                                 :  8,  
-                      user_order                                              :  8;  
+             uint32_t rx_integrity_check_passed                               :  1,
+                      nsts                                                    :  3,
+                      reserved_0a                                             :  7,
+                      sta_coding                                              :  1,
+                      reserved_set_to_1                                       :  1,
+                      sta_mcs                                                 :  4,
+                      sta_spatial_config                                      :  4,
+                      sta_id                                                  : 11;
+             uint32_t reserved_1a                                             : 16,
+                      cc_mask                                                 :  8,
+                      user_order                                              :  8;
 #endif
 };
 

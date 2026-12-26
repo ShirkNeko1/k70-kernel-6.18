@@ -58,4 +58,3 @@ hdd_sysfs_rf_test_mode_destroy(struct kobject *driver_kobject)
 }
 #endif
 #endif
-

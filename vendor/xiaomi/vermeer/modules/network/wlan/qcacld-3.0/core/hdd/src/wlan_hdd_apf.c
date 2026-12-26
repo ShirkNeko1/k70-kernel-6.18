@@ -720,4 +720,3 @@ wlan_hdd_cfg80211_apf_offload(struct wiphy *wiphy, struct wireless_dev *wdev,
 
 	return errno;
 }
-

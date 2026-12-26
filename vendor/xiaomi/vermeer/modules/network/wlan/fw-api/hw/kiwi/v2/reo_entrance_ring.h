@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _REO_ENTRANCE_RING_H_
 #define _REO_ENTRANCE_RING_H_
@@ -30,48 +30,48 @@
 struct reo_entrance_ring {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
              struct   rx_mpdu_details                                           reo_level_mpdu_frame_info;
-             uint32_t rx_reo_queue_desc_addr_31_0                             : 32;  
-             uint32_t rx_reo_queue_desc_addr_39_32                            :  8,  
-                      rounded_mpdu_byte_count                                 : 14,  
-                      reo_destination_indication                              :  5,  
-                      frameless_bar                                           :  1,  
-                      reserved_5a                                             :  4;  
-             uint32_t rxdma_push_reason                                       :  2,  
-                      rxdma_error_code                                        :  5,  
-                      mpdu_fragment_number                                    :  4,  
-                      sw_exception                                            :  1,  
-                      sw_exception_mpdu_delink                                :  1,  
-                      sw_exception_destination_ring_valid                     :  1,  
-                      sw_exception_destination_ring                           :  5,  
-                      mpdu_sequence_number                                    : 12,  
-                      reserved_6a                                             :  1;  
-             uint32_t phy_ppdu_id                                             : 16,  
-                      src_link_id                                             :  3,  
-                      reserved_7a                                             :  1,  
-                      ring_id                                                 :  8,  
-                      looping_count                                           :  4;  
+             uint32_t rx_reo_queue_desc_addr_31_0                             : 32;
+             uint32_t rx_reo_queue_desc_addr_39_32                            :  8,
+                      rounded_mpdu_byte_count                                 : 14,
+                      reo_destination_indication                              :  5,
+                      frameless_bar                                           :  1,
+                      reserved_5a                                             :  4;
+             uint32_t rxdma_push_reason                                       :  2,
+                      rxdma_error_code                                        :  5,
+                      mpdu_fragment_number                                    :  4,
+                      sw_exception                                            :  1,
+                      sw_exception_mpdu_delink                                :  1,
+                      sw_exception_destination_ring_valid                     :  1,
+                      sw_exception_destination_ring                           :  5,
+                      mpdu_sequence_number                                    : 12,
+                      reserved_6a                                             :  1;
+             uint32_t phy_ppdu_id                                             : 16,
+                      src_link_id                                             :  3,
+                      reserved_7a                                             :  1,
+                      ring_id                                                 :  8,
+                      looping_count                                           :  4;
 #else
              struct   rx_mpdu_details                                           reo_level_mpdu_frame_info;
-             uint32_t rx_reo_queue_desc_addr_31_0                             : 32;  
-             uint32_t reserved_5a                                             :  4,  
-                      frameless_bar                                           :  1,  
-                      reo_destination_indication                              :  5,  
-                      rounded_mpdu_byte_count                                 : 14,  
-                      rx_reo_queue_desc_addr_39_32                            :  8;  
-             uint32_t reserved_6a                                             :  1,  
-                      mpdu_sequence_number                                    : 12,  
-                      sw_exception_destination_ring                           :  5,  
-                      sw_exception_destination_ring_valid                     :  1,  
-                      sw_exception_mpdu_delink                                :  1,  
-                      sw_exception                                            :  1,  
-                      mpdu_fragment_number                                    :  4,  
-                      rxdma_error_code                                        :  5,  
-                      rxdma_push_reason                                       :  2;  
-             uint32_t looping_count                                           :  4,  
-                      ring_id                                                 :  8,  
-                      reserved_7a                                             :  1,  
-                      src_link_id                                             :  3,  
-                      phy_ppdu_id                                             : 16;  
+             uint32_t rx_reo_queue_desc_addr_31_0                             : 32;
+             uint32_t reserved_5a                                             :  4,
+                      frameless_bar                                           :  1,
+                      reo_destination_indication                              :  5,
+                      rounded_mpdu_byte_count                                 : 14,
+                      rx_reo_queue_desc_addr_39_32                            :  8;
+             uint32_t reserved_6a                                             :  1,
+                      mpdu_sequence_number                                    : 12,
+                      sw_exception_destination_ring                           :  5,
+                      sw_exception_destination_ring_valid                     :  1,
+                      sw_exception_mpdu_delink                                :  1,
+                      sw_exception                                            :  1,
+                      mpdu_fragment_number                                    :  4,
+                      rxdma_error_code                                        :  5,
+                      rxdma_push_reason                                       :  2;
+             uint32_t looping_count                                           :  4,
+                      ring_id                                                 :  8,
+                      reserved_7a                                             :  1,
+                      src_link_id                                             :  3,
+                      phy_ppdu_id                                             : 16;
 #endif
 };
 

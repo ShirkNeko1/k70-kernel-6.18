@@ -34,4 +34,3 @@ static inline uint32_t qdf_delayed_work_unit_test(void)
 #endif /* WLAN_DELAYED_WORK_TEST */
 
 #endif /* __QDF_DELAYED_WORK_TEST */
-

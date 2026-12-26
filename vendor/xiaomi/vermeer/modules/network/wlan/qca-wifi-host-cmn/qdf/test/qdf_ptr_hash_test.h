@@ -34,4 +34,3 @@ static inline uint32_t qdf_ptr_hash_unit_test(void)
 #endif /* WLAN_PTR_HASH_TEST */
 
 #endif /* __QDF_PTR_HASH_TEST */
-

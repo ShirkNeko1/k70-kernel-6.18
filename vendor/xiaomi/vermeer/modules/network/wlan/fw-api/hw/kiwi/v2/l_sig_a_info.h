@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _L_SIG_A_INFO_H_
 #define _L_SIG_A_INFO_H_
@@ -28,25 +28,25 @@
 
 struct l_sig_a_info {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t rate                                                    :  4,  
-                      lsig_reserved                                           :  1,  
-                      length                                                  : 12,  
-                      parity                                                  :  1,  
-                      tail                                                    :  6,  
-                      pkt_type                                                :  4,  
-                      captured_implicit_sounding                              :  1,  
-                      reserved                                                :  2,  
-                      rx_integrity_check_passed                               :  1;  
+             uint32_t rate                                                    :  4,
+                      lsig_reserved                                           :  1,
+                      length                                                  : 12,
+                      parity                                                  :  1,
+                      tail                                                    :  6,
+                      pkt_type                                                :  4,
+                      captured_implicit_sounding                              :  1,
+                      reserved                                                :  2,
+                      rx_integrity_check_passed                               :  1;
 #else
-             uint32_t rx_integrity_check_passed                               :  1,  
-                      reserved                                                :  2,  
-                      captured_implicit_sounding                              :  1,  
-                      pkt_type                                                :  4,  
-                      tail                                                    :  6,  
-                      parity                                                  :  1,  
-                      length                                                  : 12,  
-                      lsig_reserved                                           :  1,  
-                      rate                                                    :  4;  
+             uint32_t rx_integrity_check_passed                               :  1,
+                      reserved                                                :  2,
+                      captured_implicit_sounding                              :  1,
+                      pkt_type                                                :  4,
+                      tail                                                    :  6,
+                      parity                                                  :  1,
+                      length                                                  : 12,
+                      lsig_reserved                                           :  1,
+                      rate                                                    :  4;
 #endif
 };
 

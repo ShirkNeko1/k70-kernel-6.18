@@ -161,4 +161,3 @@ void hdd_sysfs_destroy_dump_in_progress_interface(struct kobject *wifi_kobject)
 	sysfs_remove_file(wifi_kobject,
 			  &dump_in_progress_attribute.attr);
 }
-

@@ -1092,4 +1092,3 @@ enum twt_disable_reason {
 };
 
 #endif /* _WLAN_TWT_PUBLIC_STRUCTS_H_ */
-

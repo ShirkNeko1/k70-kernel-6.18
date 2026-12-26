@@ -36,4 +36,3 @@
 QDF_STATUS
 target_if_mgmt_txrx_tx_ops_register(struct wlan_lmac_if_tx_ops *tx_ops);
 #endif /*_TARGET_IF_MGMT_TXRX_H_ */
-

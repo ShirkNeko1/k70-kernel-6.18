@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _RXPCU_PPDU_END_LAYOUT_INFO_H_
 #define _RXPCU_PPDU_END_LAYOUT_INFO_H_
@@ -28,95 +28,95 @@
 
 struct rxpcu_ppdu_end_layout_info {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t rssi_legacy_offset                                      :  2,  
-                      l_sig_a_offset                                          :  6,  
-                      l_sig_b_offset                                          :  6,  
-                      ht_sig_offset                                           :  6,  
-                      vht_sig_a_offset                                        :  6,  
-                      repeat_l_sig_a_offset                                   :  6;  
-             uint32_t he_sig_a_su_offset                                      :  6,  
-                      he_sig_a_mu_dl_offset                                   :  6,  
-                      he_sig_a_mu_ul_offset                                   :  6,  
-                      generic_u_sig_offset                                    :  6,  
-                      rssi_ht_offset                                          :  7,  
-                      reserved_1a                                             :  1;  
-             uint32_t vht_sig_b_su20_offset                                   :  7,  
-                      vht_sig_b_su40_offset                                   :  7,  
-                      vht_sig_b_su80_offset                                   :  7,  
-                      vht_sig_b_su160_offset                                  :  7,  
-                      reserved_2a                                             :  4;  
-             uint32_t vht_sig_b_mu20_offset                                   :  7,  
-                      vht_sig_b_mu40_offset                                   :  7,  
-                      vht_sig_b_mu80_offset                                   :  7,  
-                      vht_sig_b_mu160_offset                                  :  7,  
-                      reserved_3a                                             :  4;  
-             uint32_t he_sig_b1_mu_offset                                     :  7,  
-                      he_sig_b2_mu_offset                                     :  7,  
-                      he_sig_b2_ofdma_offset                                  :  7,  
-                      first_generic_eht_sig_offset                            :  7,  
-                      multiple_generic_eht_sig_included                       :  1,  
-                      reserved_4a                                             :  3;  
-             uint32_t common_user_info_offset                                 :  7,  
-                      first_debug_info_offset                                 :  8,  
-                      multiple_debug_info_included                            :  1,  
-                      first_other_receive_info_offset                         :  8,  
-                      multiple_other_receive_info_included                    :  1,  
-                      reserved_5a                                             :  7;  
-             uint32_t data_done_offset                                        :  8,  
-                      generated_cbf_details_offset                            :  8,  
-                      pkt_end_part1_offset                                    :  8,  
-                      location_offset                                         :  8;  
-             uint32_t __reserved_g_0011                                       :  8,  
-                      pkt_end_offset                                          :  8,  
-                      abort_request_ack_offset                                :  8,  
-                      reserved_7a                                             :  8;  
-             uint32_t reserved_8a                                             : 32;  
-             uint32_t reserved_9a                                             : 32;  
+             uint32_t rssi_legacy_offset                                      :  2,
+                      l_sig_a_offset                                          :  6,
+                      l_sig_b_offset                                          :  6,
+                      ht_sig_offset                                           :  6,
+                      vht_sig_a_offset                                        :  6,
+                      repeat_l_sig_a_offset                                   :  6;
+             uint32_t he_sig_a_su_offset                                      :  6,
+                      he_sig_a_mu_dl_offset                                   :  6,
+                      he_sig_a_mu_ul_offset                                   :  6,
+                      generic_u_sig_offset                                    :  6,
+                      rssi_ht_offset                                          :  7,
+                      reserved_1a                                             :  1;
+             uint32_t vht_sig_b_su20_offset                                   :  7,
+                      vht_sig_b_su40_offset                                   :  7,
+                      vht_sig_b_su80_offset                                   :  7,
+                      vht_sig_b_su160_offset                                  :  7,
+                      reserved_2a                                             :  4;
+             uint32_t vht_sig_b_mu20_offset                                   :  7,
+                      vht_sig_b_mu40_offset                                   :  7,
+                      vht_sig_b_mu80_offset                                   :  7,
+                      vht_sig_b_mu160_offset                                  :  7,
+                      reserved_3a                                             :  4;
+             uint32_t he_sig_b1_mu_offset                                     :  7,
+                      he_sig_b2_mu_offset                                     :  7,
+                      he_sig_b2_ofdma_offset                                  :  7,
+                      first_generic_eht_sig_offset                            :  7,
+                      multiple_generic_eht_sig_included                       :  1,
+                      reserved_4a                                             :  3;
+             uint32_t common_user_info_offset                                 :  7,
+                      first_debug_info_offset                                 :  8,
+                      multiple_debug_info_included                            :  1,
+                      first_other_receive_info_offset                         :  8,
+                      multiple_other_receive_info_included                    :  1,
+                      reserved_5a                                             :  7;
+             uint32_t data_done_offset                                        :  8,
+                      generated_cbf_details_offset                            :  8,
+                      pkt_end_part1_offset                                    :  8,
+                      location_offset                                         :  8;
+             uint32_t __reserved_g_0011                                       :  8,
+                      pkt_end_offset                                          :  8,
+                      abort_request_ack_offset                                :  8,
+                      reserved_7a                                             :  8;
+             uint32_t reserved_8a                                             : 32;
+             uint32_t reserved_9a                                             : 32;
 #else
-             uint32_t repeat_l_sig_a_offset                                   :  6,  
-                      vht_sig_a_offset                                        :  6,  
-                      ht_sig_offset                                           :  6,  
-                      l_sig_b_offset                                          :  6,  
-                      l_sig_a_offset                                          :  6,  
-                      rssi_legacy_offset                                      :  2;  
-             uint32_t reserved_1a                                             :  1,  
-                      rssi_ht_offset                                          :  7,  
-                      generic_u_sig_offset                                    :  6,  
-                      he_sig_a_mu_ul_offset                                   :  6,  
-                      he_sig_a_mu_dl_offset                                   :  6,  
-                      he_sig_a_su_offset                                      :  6;  
-             uint32_t reserved_2a                                             :  4,  
-                      vht_sig_b_su160_offset                                  :  7,  
-                      vht_sig_b_su80_offset                                   :  7,  
-                      vht_sig_b_su40_offset                                   :  7,  
-                      vht_sig_b_su20_offset                                   :  7;  
-             uint32_t reserved_3a                                             :  4,  
-                      vht_sig_b_mu160_offset                                  :  7,  
-                      vht_sig_b_mu80_offset                                   :  7,  
-                      vht_sig_b_mu40_offset                                   :  7,  
-                      vht_sig_b_mu20_offset                                   :  7;  
-             uint32_t reserved_4a                                             :  3,  
-                      multiple_generic_eht_sig_included                       :  1,  
-                      first_generic_eht_sig_offset                            :  7,  
-                      he_sig_b2_ofdma_offset                                  :  7,  
-                      he_sig_b2_mu_offset                                     :  7,  
-                      he_sig_b1_mu_offset                                     :  7;  
-             uint32_t reserved_5a                                             :  7,  
-                      multiple_other_receive_info_included                    :  1,  
-                      first_other_receive_info_offset                         :  8,  
-                      multiple_debug_info_included                            :  1,  
-                      first_debug_info_offset                                 :  8,  
-                      common_user_info_offset                                 :  7;  
-             uint32_t location_offset                                         :  8,  
-                      pkt_end_part1_offset                                    :  8,  
-                      generated_cbf_details_offset                            :  8,  
-                      data_done_offset                                        :  8;  
-             uint32_t reserved_7a                                             :  8,  
-                      abort_request_ack_offset                                :  8,  
-                      pkt_end_offset                                          :  8,  
-                      __reserved_g_0011                                       :  8;  
-             uint32_t reserved_8a                                             : 32;  
-             uint32_t reserved_9a                                             : 32;  
+             uint32_t repeat_l_sig_a_offset                                   :  6,
+                      vht_sig_a_offset                                        :  6,
+                      ht_sig_offset                                           :  6,
+                      l_sig_b_offset                                          :  6,
+                      l_sig_a_offset                                          :  6,
+                      rssi_legacy_offset                                      :  2;
+             uint32_t reserved_1a                                             :  1,
+                      rssi_ht_offset                                          :  7,
+                      generic_u_sig_offset                                    :  6,
+                      he_sig_a_mu_ul_offset                                   :  6,
+                      he_sig_a_mu_dl_offset                                   :  6,
+                      he_sig_a_su_offset                                      :  6;
+             uint32_t reserved_2a                                             :  4,
+                      vht_sig_b_su160_offset                                  :  7,
+                      vht_sig_b_su80_offset                                   :  7,
+                      vht_sig_b_su40_offset                                   :  7,
+                      vht_sig_b_su20_offset                                   :  7;
+             uint32_t reserved_3a                                             :  4,
+                      vht_sig_b_mu160_offset                                  :  7,
+                      vht_sig_b_mu80_offset                                   :  7,
+                      vht_sig_b_mu40_offset                                   :  7,
+                      vht_sig_b_mu20_offset                                   :  7;
+             uint32_t reserved_4a                                             :  3,
+                      multiple_generic_eht_sig_included                       :  1,
+                      first_generic_eht_sig_offset                            :  7,
+                      he_sig_b2_ofdma_offset                                  :  7,
+                      he_sig_b2_mu_offset                                     :  7,
+                      he_sig_b1_mu_offset                                     :  7;
+             uint32_t reserved_5a                                             :  7,
+                      multiple_other_receive_info_included                    :  1,
+                      first_other_receive_info_offset                         :  8,
+                      multiple_debug_info_included                            :  1,
+                      first_debug_info_offset                                 :  8,
+                      common_user_info_offset                                 :  7;
+             uint32_t location_offset                                         :  8,
+                      pkt_end_part1_offset                                    :  8,
+                      generated_cbf_details_offset                            :  8,
+                      data_done_offset                                        :  8;
+             uint32_t reserved_7a                                             :  8,
+                      abort_request_ack_offset                                :  8,
+                      pkt_end_offset                                          :  8,
+                      __reserved_g_0011                                       :  8;
+             uint32_t reserved_8a                                             : 32;
+             uint32_t reserved_9a                                             : 32;
 #endif
 };
 

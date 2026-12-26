@@ -417,4 +417,3 @@ void dsc_vdev_cache_command(struct dsc_vdev *vdev, uint8_t cmd_id)
 {
 	vdev->nb_cmd_during_ssr = cmd_id;
 }
-

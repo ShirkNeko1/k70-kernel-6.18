@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _TCL_GSE_CMD_H_
 #define _TCL_GSE_CMD_H_
@@ -28,43 +28,43 @@
 
 struct tcl_gse_cmd {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t control_buffer_addr_31_0                                : 32;  
-             uint32_t control_buffer_addr_39_32                               :  8,  
-                      gse_ctrl                                                :  4,  
-                      gse_sel                                                 :  1,  
-                      status_destination_ring_id                              :  1,  
-                      swap                                                    :  1,  
-                      index_search_en                                         :  1,  
-                      cache_set_num                                           :  4,  
-                      reserved_1a                                             : 12;  
-             uint32_t tcl_cmd_type                                            :  1,  
-                      reserved_2a                                             : 31;  
-             uint32_t cmd_meta_data_31_0                                      : 32;  
-             uint32_t cmd_meta_data_63_32                                     : 32;  
-             uint32_t reserved_5a                                             : 32;  
-             uint32_t reserved_6a                                             : 32;  
-             uint32_t reserved_7a                                             : 20,  
-                      ring_id                                                 :  8,  
-                      looping_count                                           :  4;  
+             uint32_t control_buffer_addr_31_0                                : 32;
+             uint32_t control_buffer_addr_39_32                               :  8,
+                      gse_ctrl                                                :  4,
+                      gse_sel                                                 :  1,
+                      status_destination_ring_id                              :  1,
+                      swap                                                    :  1,
+                      index_search_en                                         :  1,
+                      cache_set_num                                           :  4,
+                      reserved_1a                                             : 12;
+             uint32_t tcl_cmd_type                                            :  1,
+                      reserved_2a                                             : 31;
+             uint32_t cmd_meta_data_31_0                                      : 32;
+             uint32_t cmd_meta_data_63_32                                     : 32;
+             uint32_t reserved_5a                                             : 32;
+             uint32_t reserved_6a                                             : 32;
+             uint32_t reserved_7a                                             : 20,
+                      ring_id                                                 :  8,
+                      looping_count                                           :  4;
 #else
-             uint32_t control_buffer_addr_31_0                                : 32;  
-             uint32_t reserved_1a                                             : 12,  
-                      cache_set_num                                           :  4,  
-                      index_search_en                                         :  1,  
-                      swap                                                    :  1,  
-                      status_destination_ring_id                              :  1,  
-                      gse_sel                                                 :  1,  
-                      gse_ctrl                                                :  4,  
-                      control_buffer_addr_39_32                               :  8;  
-             uint32_t reserved_2a                                             : 31,  
-                      tcl_cmd_type                                            :  1;  
-             uint32_t cmd_meta_data_31_0                                      : 32;  
-             uint32_t cmd_meta_data_63_32                                     : 32;  
-             uint32_t reserved_5a                                             : 32;  
-             uint32_t reserved_6a                                             : 32;  
-             uint32_t looping_count                                           :  4,  
-                      ring_id                                                 :  8,  
-                      reserved_7a                                             : 20;  
+             uint32_t control_buffer_addr_31_0                                : 32;
+             uint32_t reserved_1a                                             : 12,
+                      cache_set_num                                           :  4,
+                      index_search_en                                         :  1,
+                      swap                                                    :  1,
+                      status_destination_ring_id                              :  1,
+                      gse_sel                                                 :  1,
+                      gse_ctrl                                                :  4,
+                      control_buffer_addr_39_32                               :  8;
+             uint32_t reserved_2a                                             : 31,
+                      tcl_cmd_type                                            :  1;
+             uint32_t cmd_meta_data_31_0                                      : 32;
+             uint32_t cmd_meta_data_63_32                                     : 32;
+             uint32_t reserved_5a                                             : 32;
+             uint32_t reserved_6a                                             : 32;
+             uint32_t looping_count                                           :  4,
+                      ring_id                                                 :  8,
+                      reserved_7a                                             : 20;
 #endif
 };
 

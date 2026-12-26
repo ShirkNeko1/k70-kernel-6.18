@@ -3209,7 +3209,7 @@ QDF_STATUS hdd_hostapd_sap_event_cb(struct sap_context *sap_ctx,
 			if (notify_new_sta &&
 			    hdd_sap_is_recv_assoc_link(hdd_ctx->psoc,
 						       event->staMac.bytes))
-				cfg80211_new_sta(dev,
+				cfg80211_new_sta(dev->ieee80211_ptr,
 						 (const u8 *)&event->
 						 staMac.bytes[0],
 						 sta_info, GFP_KERNEL);
@@ -3394,7 +3394,7 @@ QDF_STATUS hdd_hostapd_sap_event_cb(struct sap_context *sap_ctx,
 		if ((adapter->device_mode != QDF_P2P_GO_MODE ||
 		     (!cds_is_driver_recovering())) &&
 		     is_last_sta_info) {
-			cfg80211_del_sta(dev,
+			cfg80211_del_sta(dev->ieee80211_ptr,
 					 (const u8 *)&sta_addr.bytes[0],
 					 GFP_KERNEL);
 			hdd_debug("indicate sta deletion event");
@@ -8841,45 +8841,45 @@ hdd_sap_nan_check_and_disable_unsupported_ndi(struct wlan_objmgr_psoc *psoc,
  */
 static QDF_STATUS
 wlan_hdd_configure_twt_responder_disable_by_mode(struct wlan_objmgr_psoc *psoc,
- 						uint8_t vdev_id, uint8_t mode,
- 						uint8_t twt_resp_cfg,
- 						bool twt_responder)
+						uint8_t vdev_id, uint8_t mode,
+						uint8_t twt_resp_cfg,
+						bool twt_responder)
 {
 	bool sap_resp_enable = true;
- 	bool ll_lt_sap_resp_enable = true;
- 	bool p2p_go_resp_enable = true;
- 	bool twt_rsp_disable_svc;
- 	QDF_STATUS status = QDF_STATUS_SUCCESS;
+	bool ll_lt_sap_resp_enable = true;
+	bool p2p_go_resp_enable = true;
+	bool twt_rsp_disable_svc;
+	QDF_STATUS status = QDF_STATUS_SUCCESS;
 
- 	ucfg_twt_tgt_caps_get_resp_disable_per_vdev(psoc, &twt_rsp_disable_svc);
- 	if (!twt_rsp_disable_svc && !twt_resp_cfg)
- 		return QDF_STATUS_E_NOSUPPORT;
+	ucfg_twt_tgt_caps_get_resp_disable_per_vdev(psoc, &twt_rsp_disable_svc);
+	if (!twt_rsp_disable_svc && !twt_resp_cfg)
+		return QDF_STATUS_E_NOSUPPORT;
 
- 	switch (mode) {
- 	case QDF_SAP_MODE:
- 		if (policy_mgr_is_vdev_ll_lt_sap(psoc, vdev_id))
- 			ll_lt_sap_resp_enable =
- 			QDF_MIN((twt_resp_cfg & BIT(TWT_RESPONDER_LL_LT_SAP_MODE)),
- 			twt_responder);
- 		else
- 			sap_resp_enable =
- 			QDF_MIN((twt_resp_cfg & BIT(TWT_RESPONDER_SAP_MODE)),
- 			twt_responder);
- 		break;
- 	case QDF_P2P_GO_MODE:
- 		p2p_go_resp_enable =
- 		QDF_MIN((twt_resp_cfg & BIT(TWT_RESPONDER_P2P_GO_MODE)),
- 		twt_responder);
- 		break;
- 	default:
- 		hdd_err("TWT responder is not supported for mode %d", mode);
- 		return QDF_STATUS_E_INVAL;
- 	}
+	switch (mode) {
+	case QDF_SAP_MODE:
+		if (policy_mgr_is_vdev_ll_lt_sap(psoc, vdev_id))
+			ll_lt_sap_resp_enable =
+			QDF_MIN((twt_resp_cfg & BIT(TWT_RESPONDER_LL_LT_SAP_MODE)),
+			twt_responder);
+		else
+			sap_resp_enable =
+			QDF_MIN((twt_resp_cfg & BIT(TWT_RESPONDER_SAP_MODE)),
+			twt_responder);
+		break;
+	case QDF_P2P_GO_MODE:
+		p2p_go_resp_enable =
+		QDF_MIN((twt_resp_cfg & BIT(TWT_RESPONDER_P2P_GO_MODE)),
+		twt_responder);
+		break;
+	default:
+		hdd_err("TWT responder is not supported for mode %d", mode);
+		return QDF_STATUS_E_INVAL;
+	}
 
- 	if (!sap_resp_enable || !ll_lt_sap_resp_enable || !p2p_go_resp_enable)
- 		status = ucfg_twt_send_responder_disable_per_vdev(psoc,
-   								vdev_id);
- 	return status;
+	if (!sap_resp_enable || !ll_lt_sap_resp_enable || !p2p_go_resp_enable)
+		status = ucfg_twt_send_responder_disable_per_vdev(psoc,
+								vdev_id);
+	return status;
 }
 
 void wlan_hdd_configure_twt_responder(struct hdd_context *hdd_ctx,

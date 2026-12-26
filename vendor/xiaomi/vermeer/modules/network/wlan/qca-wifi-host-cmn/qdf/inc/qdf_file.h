@@ -114,4 +114,3 @@ void qdf_module_param_file_free(char *file_buf)
 }
 #endif
 #endif /* __QDF_FILE_H */
-

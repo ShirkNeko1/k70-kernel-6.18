@@ -3041,4 +3041,3 @@ void wlan_mlo_ap_delete_assoc_list_entries(void *ctx)
 	}
 	qdf_spin_unlock_bh(&assoc_list->list_lock);
 }
-

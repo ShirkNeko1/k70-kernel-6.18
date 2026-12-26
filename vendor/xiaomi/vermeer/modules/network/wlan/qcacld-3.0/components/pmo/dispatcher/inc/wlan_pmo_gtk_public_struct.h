@@ -102,4 +102,3 @@ struct pmo_gtk_rsp_req {
 };
 
 #endif /* end  of _WLAN_PMO_GTK_PUBLIC_STRUCT_H */
-

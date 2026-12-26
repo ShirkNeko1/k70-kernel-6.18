@@ -63,4 +63,3 @@ void osif_sync_init(void);
 void osif_sync_deinit(void);
 
 #endif /* __OSIF_SYNC_H */
-

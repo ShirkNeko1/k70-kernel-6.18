@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _RX_MPDU_DETAILS_H_
 #define _RX_MPDU_DETAILS_H_

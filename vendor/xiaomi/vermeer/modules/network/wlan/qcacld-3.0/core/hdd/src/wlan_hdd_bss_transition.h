@@ -68,4 +68,3 @@ extern const struct nla_policy
 #endif /* FEATURE_BSS_TRANSITION */
 
 #endif /* __WLAN_HDD_BSS_TRANSITION_H */
-

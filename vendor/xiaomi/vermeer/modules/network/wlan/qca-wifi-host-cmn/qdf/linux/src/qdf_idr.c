@@ -140,4 +140,3 @@ QDF_STATUS qdf_idr_find(qdf_idr *idp, int32_t id, void **ptr)
 }
 
 qdf_export_symbol(qdf_idr_find);
-

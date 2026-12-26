@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _RX_MSDU_START_H_
 #define _RX_MSDU_START_H_
@@ -30,87 +30,87 @@
 
 struct rx_msdu_start {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t rxpcu_mpdu_filter_in_category                           :  2,  
-                      sw_frame_group_id                                       :  7,  
-                      reserved_0                                              :  7,  
-                      phy_ppdu_id                                             : 16;  
-             uint32_t msdu_length                                             : 14,  
-                      stbc                                                    :  1,  
-                      ipsec_esp                                               :  1,  
-                      l3_offset                                               :  7,  
-                      ipsec_ah                                                :  1,  
-                      l4_offset                                               :  8;  
-             uint32_t msdu_number                                             :  8,  
-                      decap_format                                            :  2,  
-                      ipv4_proto                                              :  1,  
-                      ipv6_proto                                              :  1,  
-                      tcp_proto                                               :  1,  
-                      udp_proto                                               :  1,  
-                      ip_frag                                                 :  1,  
-                      tcp_only_ack                                            :  1,  
-                      da_is_bcast_mcast                                       :  1,  
-                      toeplitz_hash_sel                                       :  2,  
-                      ip_fixed_header_valid                                   :  1,  
-                      ip_extn_header_valid                                    :  1,  
-                      tcp_udp_header_valid                                    :  1,  
-                      mesh_control_present                                    :  1,  
-                      ldpc                                                    :  1,  
-                      ip4_protocol_ip6_next_header                            :  8;  
-             uint32_t toeplitz_hash_2_or_4                                    : 32;  
-             uint32_t flow_id_toeplitz                                        : 32;  
-             uint32_t user_rssi                                               :  8,  
-                      pkt_type                                                :  4,  
-                      sgi                                                     :  2,  
-                      rate_mcs                                                :  4,  
-                      receive_bandwidth                                       :  3,  
-                      reception_type                                          :  3,  
-                      mimo_ss_bitmap                                          :  8;  
-             uint32_t ppdu_start_timestamp_31_0                               : 32;  
-             uint32_t ppdu_start_timestamp_63_32                              : 32;  
-             uint32_t sw_phy_meta_data                                        : 32;  
-             uint32_t vlan_ctag_ci                                            : 16,  
-                      vlan_stag_ci                                            : 16;  
+             uint32_t rxpcu_mpdu_filter_in_category                           :  2,
+                      sw_frame_group_id                                       :  7,
+                      reserved_0                                              :  7,
+                      phy_ppdu_id                                             : 16;
+             uint32_t msdu_length                                             : 14,
+                      stbc                                                    :  1,
+                      ipsec_esp                                               :  1,
+                      l3_offset                                               :  7,
+                      ipsec_ah                                                :  1,
+                      l4_offset                                               :  8;
+             uint32_t msdu_number                                             :  8,
+                      decap_format                                            :  2,
+                      ipv4_proto                                              :  1,
+                      ipv6_proto                                              :  1,
+                      tcp_proto                                               :  1,
+                      udp_proto                                               :  1,
+                      ip_frag                                                 :  1,
+                      tcp_only_ack                                            :  1,
+                      da_is_bcast_mcast                                       :  1,
+                      toeplitz_hash_sel                                       :  2,
+                      ip_fixed_header_valid                                   :  1,
+                      ip_extn_header_valid                                    :  1,
+                      tcp_udp_header_valid                                    :  1,
+                      mesh_control_present                                    :  1,
+                      ldpc                                                    :  1,
+                      ip4_protocol_ip6_next_header                            :  8;
+             uint32_t toeplitz_hash_2_or_4                                    : 32;
+             uint32_t flow_id_toeplitz                                        : 32;
+             uint32_t user_rssi                                               :  8,
+                      pkt_type                                                :  4,
+                      sgi                                                     :  2,
+                      rate_mcs                                                :  4,
+                      receive_bandwidth                                       :  3,
+                      reception_type                                          :  3,
+                      mimo_ss_bitmap                                          :  8;
+             uint32_t ppdu_start_timestamp_31_0                               : 32;
+             uint32_t ppdu_start_timestamp_63_32                              : 32;
+             uint32_t sw_phy_meta_data                                        : 32;
+             uint32_t vlan_ctag_ci                                            : 16,
+                      vlan_stag_ci                                            : 16;
 #else
-             uint32_t phy_ppdu_id                                             : 16,  
-                      reserved_0                                              :  7,  
-                      sw_frame_group_id                                       :  7,  
-                      rxpcu_mpdu_filter_in_category                           :  2;  
-             uint32_t l4_offset                                               :  8,  
-                      ipsec_ah                                                :  1,  
-                      l3_offset                                               :  7,  
-                      ipsec_esp                                               :  1,  
-                      stbc                                                    :  1,  
-                      msdu_length                                             : 14;  
-             uint32_t ip4_protocol_ip6_next_header                            :  8,  
-                      ldpc                                                    :  1,  
-                      mesh_control_present                                    :  1,  
-                      tcp_udp_header_valid                                    :  1,  
-                      ip_extn_header_valid                                    :  1,  
-                      ip_fixed_header_valid                                   :  1,  
-                      toeplitz_hash_sel                                       :  2,  
-                      da_is_bcast_mcast                                       :  1,  
-                      tcp_only_ack                                            :  1,  
-                      ip_frag                                                 :  1,  
-                      udp_proto                                               :  1,  
-                      tcp_proto                                               :  1,  
-                      ipv6_proto                                              :  1,  
-                      ipv4_proto                                              :  1,  
-                      decap_format                                            :  2,  
-                      msdu_number                                             :  8;  
-             uint32_t toeplitz_hash_2_or_4                                    : 32;  
-             uint32_t flow_id_toeplitz                                        : 32;  
-             uint32_t mimo_ss_bitmap                                          :  8,  
-                      reception_type                                          :  3,  
-                      receive_bandwidth                                       :  3,  
-                      rate_mcs                                                :  4,  
-                      sgi                                                     :  2,  
-                      pkt_type                                                :  4,  
-                      user_rssi                                               :  8;  
-             uint32_t ppdu_start_timestamp_31_0                               : 32;  
-             uint32_t ppdu_start_timestamp_63_32                              : 32;  
-             uint32_t sw_phy_meta_data                                        : 32;  
-             uint32_t vlan_stag_ci                                            : 16,  
-                      vlan_ctag_ci                                            : 16;  
+             uint32_t phy_ppdu_id                                             : 16,
+                      reserved_0                                              :  7,
+                      sw_frame_group_id                                       :  7,
+                      rxpcu_mpdu_filter_in_category                           :  2;
+             uint32_t l4_offset                                               :  8,
+                      ipsec_ah                                                :  1,
+                      l3_offset                                               :  7,
+                      ipsec_esp                                               :  1,
+                      stbc                                                    :  1,
+                      msdu_length                                             : 14;
+             uint32_t ip4_protocol_ip6_next_header                            :  8,
+                      ldpc                                                    :  1,
+                      mesh_control_present                                    :  1,
+                      tcp_udp_header_valid                                    :  1,
+                      ip_extn_header_valid                                    :  1,
+                      ip_fixed_header_valid                                   :  1,
+                      toeplitz_hash_sel                                       :  2,
+                      da_is_bcast_mcast                                       :  1,
+                      tcp_only_ack                                            :  1,
+                      ip_frag                                                 :  1,
+                      udp_proto                                               :  1,
+                      tcp_proto                                               :  1,
+                      ipv6_proto                                              :  1,
+                      ipv4_proto                                              :  1,
+                      decap_format                                            :  2,
+                      msdu_number                                             :  8;
+             uint32_t toeplitz_hash_2_or_4                                    : 32;
+             uint32_t flow_id_toeplitz                                        : 32;
+             uint32_t mimo_ss_bitmap                                          :  8,
+                      reception_type                                          :  3,
+                      receive_bandwidth                                       :  3,
+                      rate_mcs                                                :  4,
+                      sgi                                                     :  2,
+                      pkt_type                                                :  4,
+                      user_rssi                                               :  8;
+             uint32_t ppdu_start_timestamp_31_0                               : 32;
+             uint32_t ppdu_start_timestamp_63_32                              : 32;
+             uint32_t sw_phy_meta_data                                        : 32;
+             uint32_t vlan_stag_ci                                            : 16,
+                      vlan_ctag_ci                                            : 16;
 #endif
 };
 

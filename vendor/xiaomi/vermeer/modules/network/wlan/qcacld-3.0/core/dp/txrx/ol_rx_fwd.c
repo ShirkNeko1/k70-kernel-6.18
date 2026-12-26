@@ -297,4 +297,3 @@ A_STATUS ol_get_intra_bss_fwd_pkts_count(struct cdp_soc_t *soc_hdl,
 	*fwd_rx_packets = vdev->fwd_rx_packets;
 	return A_OK;
 }
-

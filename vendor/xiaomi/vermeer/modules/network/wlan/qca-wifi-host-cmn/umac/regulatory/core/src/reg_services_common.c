@@ -11030,4 +11030,3 @@ reg_process_txpb_event(struct wlan_objmgr_psoc *psoc,
 	return QDF_STATUS_SUCCESS;
 }
 #endif
-

@@ -117,4 +117,3 @@ int wlan_hdd_cfg80211_get_reg_tpc_info(struct wiphy *wiphy,
 #endif /* FEATURE_TX_POWER */
 
 #endif /* __WLAN_HDD_TX_POWER_H */
-

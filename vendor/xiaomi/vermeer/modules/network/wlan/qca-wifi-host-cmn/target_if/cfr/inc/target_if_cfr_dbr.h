@@ -65,4 +65,3 @@ QDF_STATUS cfr_dbr_deinit_pdev(struct wlan_objmgr_psoc *psoc,
 }
 #endif
 #endif
-

@@ -688,4 +688,3 @@ void lim_process_mlm_ft_reassoc_req(struct mac_context *mac,
 	session->ftPEContext.pAddBssReq = NULL;
 	return;
 }
-

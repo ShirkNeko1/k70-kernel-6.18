@@ -419,4 +419,3 @@ QDF_STATUS __dsc_tran_wait(struct dsc_tran *tran)
 
 	return QDF_STATUS_SUCCESS;
 }
-

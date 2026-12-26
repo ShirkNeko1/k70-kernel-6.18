@@ -162,4 +162,3 @@ enum cfg_fallback_behavior {
 #endif /* WLAN_USE_CONFIG_PARAMS */
 
 #endif /* __CFG_DEFINE_H */
-

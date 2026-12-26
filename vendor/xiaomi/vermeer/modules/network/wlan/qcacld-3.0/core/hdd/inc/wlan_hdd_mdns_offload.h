@@ -52,4 +52,3 @@ int wlan_hdd_cfg80211_set_mdns_offload(struct wiphy *wiphy,
 static inline void wlan_hdd_cfg80211_set_mdns_offload(void) {}
 #endif
 #endif
-

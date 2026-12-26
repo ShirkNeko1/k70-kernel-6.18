@@ -99,4 +99,3 @@ uint32_t qdf_periodic_work_unit_test(void)
 
 	return errors;
 }
-

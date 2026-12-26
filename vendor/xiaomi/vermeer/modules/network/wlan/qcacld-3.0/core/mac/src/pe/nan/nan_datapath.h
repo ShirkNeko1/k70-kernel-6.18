@@ -115,4 +115,3 @@ void lim_ndp_add_sta_rsp(struct mac_context *mac_ctx,
 #endif /* WLAN_FEATURE_NAN */
 
 #endif /* __MAC_NAN_DATAPATH_H */
-

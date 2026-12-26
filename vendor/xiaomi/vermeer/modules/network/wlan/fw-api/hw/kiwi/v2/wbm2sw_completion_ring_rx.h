@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _WBM2SW_COMPLETION_RING_RX_H_
 #define _WBM2SW_COMPLETION_RING_RX_H_
@@ -30,47 +30,47 @@
 
 struct wbm2sw_completion_ring_rx {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t buffer_virt_addr_31_0                                   : 32;  
-             uint32_t buffer_virt_addr_63_32                                  : 32;  
-             uint32_t release_source_module                                   :  3,  
-                      bm_action                                               :  3,  
-                      buffer_or_desc_type                                     :  3,  
-                      return_buffer_manager                                   :  4,  
-                      reserved_2a                                             :  2,  
-                      cache_id                                                :  1,  
-                      cookie_conversion_status                                :  1,  
-                      rxdma_push_reason                                       :  2,  
-                      rxdma_error_code                                        :  5,  
-                      reo_push_reason                                         :  2,  
-                      reo_error_code                                          :  5,  
-                      wbm_internal_error                                      :  1;  
+             uint32_t buffer_virt_addr_31_0                                   : 32;
+             uint32_t buffer_virt_addr_63_32                                  : 32;
+             uint32_t release_source_module                                   :  3,
+                      bm_action                                               :  3,
+                      buffer_or_desc_type                                     :  3,
+                      return_buffer_manager                                   :  4,
+                      reserved_2a                                             :  2,
+                      cache_id                                                :  1,
+                      cookie_conversion_status                                :  1,
+                      rxdma_push_reason                                       :  2,
+                      rxdma_error_code                                        :  5,
+                      reo_push_reason                                         :  2,
+                      reo_error_code                                          :  5,
+                      wbm_internal_error                                      :  1;
              struct   rx_mpdu_desc_info                                         rx_mpdu_desc_info_details;
              struct   rx_msdu_desc_info                                         rx_msdu_desc_info_details;
-             uint32_t buffer_phys_addr_31_0                                   : 32;  
-             uint32_t buffer_phys_addr_39_32                                  :  8,  
-                      sw_buffer_cookie                                        : 20,  
-                      looping_count                                           :  4;  
+             uint32_t buffer_phys_addr_31_0                                   : 32;
+             uint32_t buffer_phys_addr_39_32                                  :  8,
+                      sw_buffer_cookie                                        : 20,
+                      looping_count                                           :  4;
 #else
-             uint32_t buffer_virt_addr_31_0                                   : 32;  
-             uint32_t buffer_virt_addr_63_32                                  : 32;  
-             uint32_t wbm_internal_error                                      :  1,  
-                      reo_error_code                                          :  5,  
-                      reo_push_reason                                         :  2,  
-                      rxdma_error_code                                        :  5,  
-                      rxdma_push_reason                                       :  2,  
-                      cookie_conversion_status                                :  1,  
-                      cache_id                                                :  1,  
-                      reserved_2a                                             :  2,  
-                      return_buffer_manager                                   :  4,  
-                      buffer_or_desc_type                                     :  3,  
-                      bm_action                                               :  3,  
-                      release_source_module                                   :  3;  
+             uint32_t buffer_virt_addr_31_0                                   : 32;
+             uint32_t buffer_virt_addr_63_32                                  : 32;
+             uint32_t wbm_internal_error                                      :  1,
+                      reo_error_code                                          :  5,
+                      reo_push_reason                                         :  2,
+                      rxdma_error_code                                        :  5,
+                      rxdma_push_reason                                       :  2,
+                      cookie_conversion_status                                :  1,
+                      cache_id                                                :  1,
+                      reserved_2a                                             :  2,
+                      return_buffer_manager                                   :  4,
+                      buffer_or_desc_type                                     :  3,
+                      bm_action                                               :  3,
+                      release_source_module                                   :  3;
              struct   rx_mpdu_desc_info                                         rx_mpdu_desc_info_details;
              struct   rx_msdu_desc_info                                         rx_msdu_desc_info_details;
-             uint32_t buffer_phys_addr_31_0                                   : 32;  
-             uint32_t looping_count                                           :  4,  
-                      sw_buffer_cookie                                        : 20,  
-                      buffer_phys_addr_39_32                                  :  8;  
+             uint32_t buffer_phys_addr_31_0                                   : 32;
+             uint32_t looping_count                                           :  4,
+                      sw_buffer_cookie                                        : 20,
+                      buffer_phys_addr_39_32                                  :  8;
 #endif
 };
 

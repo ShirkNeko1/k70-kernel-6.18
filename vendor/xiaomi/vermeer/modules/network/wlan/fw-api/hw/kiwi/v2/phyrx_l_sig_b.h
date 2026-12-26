@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _PHYRX_L_SIG_B_H_
 #define _PHYRX_L_SIG_B_H_
@@ -32,10 +32,10 @@
 struct phyrx_l_sig_b {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
              struct   l_sig_b_info                                              phyrx_l_sig_b_info_details;
-             uint32_t tlv64_padding                                           : 32;  
+             uint32_t tlv64_padding                                           : 32;
 #else
              struct   l_sig_b_info                                              phyrx_l_sig_b_info_details;
-             uint32_t tlv64_padding                                           : 32;  
+             uint32_t tlv64_padding                                           : 32;
 #endif
 };
 

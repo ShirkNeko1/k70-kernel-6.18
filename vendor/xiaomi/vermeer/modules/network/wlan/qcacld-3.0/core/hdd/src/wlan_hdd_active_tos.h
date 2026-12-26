@@ -63,4 +63,3 @@ extern const struct nla_policy
 #endif /* FEATURE_ACTIVE_TOS */
 
 #endif /* __WLAN_HDD_ACTIVE_TOS_H */
-

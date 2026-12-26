@@ -207,4 +207,3 @@ void osif_vdev_cache_command(struct osif_vdev_sync *vdev_sync, uint8_t cmd_id);
 struct osif_vdev_sync *osif_get_vdev_sync_arr(void);
 
 #endif /* __OSIF_VDEV_SYNC_H */
-

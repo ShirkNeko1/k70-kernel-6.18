@@ -32,6 +32,7 @@
 #include "qdf_status.h"
 #include "osif_cm_util.h"
 #include <wlan_cfg80211.h>
+#include "osif_link_reconfig.h"
 
 enum links_reconfig_op {
 	LINKS_RECONFIG_OP_ADD,
@@ -395,4 +396,3 @@ end:
 	return status;
 }
 #endif
-

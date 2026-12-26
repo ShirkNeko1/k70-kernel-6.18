@@ -134,4 +134,3 @@ void lim_deactivate_and_change_timer_host_roam(struct mac_context *mac_ctx,
 		break;
 	}
 }
-

@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _PHYRX_PKT_END_INFO_H_
 #define _PHYRX_PKT_END_INFO_H_
@@ -30,41 +30,41 @@
 
 struct phyrx_pkt_end_info {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t __reserved_g_0001                                        :  1,  
-                      location_info_valid                                     :  1,  
-                      timing_info_valid                                       :  1,  
-                      rssi_info_valid                                         :  1,  
-                      reserved_0a                                             :  1,  
-                      frameless_frame_received                                :  1,  
-                      reserved_0b                                             :  2,  
-                      rssi_comb                                               :  8,  
-                      reserved_0c                                             : 16;  
-             uint32_t phy_timestamp_1_lower_32                                : 32;  
-             uint32_t phy_timestamp_1_upper_32                                : 32;  
-             uint32_t phy_timestamp_2_lower_32                                : 32;  
-             uint32_t phy_timestamp_2_upper_32                                : 32;  
+             uint32_t __reserved_g_0001                                        :  1,
+                      location_info_valid                                     :  1,
+                      timing_info_valid                                       :  1,
+                      rssi_info_valid                                         :  1,
+                      reserved_0a                                             :  1,
+                      frameless_frame_received                                :  1,
+                      reserved_0b                                             :  2,
+                      rssi_comb                                               :  8,
+                      reserved_0c                                             : 16;
+             uint32_t phy_timestamp_1_lower_32                                : 32;
+             uint32_t phy_timestamp_1_upper_32                                : 32;
+             uint32_t phy_timestamp_2_lower_32                                : 32;
+             uint32_t phy_timestamp_2_upper_32                                : 32;
              struct   rx_timing_offset_info                                     rx_timing_offset_info_details;
              struct   receive_rssi_info                                         post_rssi_info_details;
-             uint32_t phy_sw_status_31_0                                      : 32;  
-             uint32_t phy_sw_status_63_32                                     : 32;  
+             uint32_t phy_sw_status_31_0                                      : 32;
+             uint32_t phy_sw_status_63_32                                     : 32;
 #else
-             uint32_t reserved_0c                                             : 16,  
-                      rssi_comb                                               :  8,  
-                      reserved_0b                                             :  2,  
-                      frameless_frame_received                                :  1,  
-                      reserved_0a                                             :  1,  
-                      rssi_info_valid                                         :  1,  
-                      timing_info_valid                                       :  1,  
-                      location_info_valid                                     :  1,  
-                      __reserved_g_0001                                        :  1;  
-             uint32_t phy_timestamp_1_lower_32                                : 32;  
-             uint32_t phy_timestamp_1_upper_32                                : 32;  
-             uint32_t phy_timestamp_2_lower_32                                : 32;  
-             uint32_t phy_timestamp_2_upper_32                                : 32;  
+             uint32_t reserved_0c                                             : 16,
+                      rssi_comb                                               :  8,
+                      reserved_0b                                             :  2,
+                      frameless_frame_received                                :  1,
+                      reserved_0a                                             :  1,
+                      rssi_info_valid                                         :  1,
+                      timing_info_valid                                       :  1,
+                      location_info_valid                                     :  1,
+                      __reserved_g_0001                                        :  1;
+             uint32_t phy_timestamp_1_lower_32                                : 32;
+             uint32_t phy_timestamp_1_upper_32                                : 32;
+             uint32_t phy_timestamp_2_lower_32                                : 32;
+             uint32_t phy_timestamp_2_upper_32                                : 32;
              struct   rx_timing_offset_info                                     rx_timing_offset_info_details;
              struct   receive_rssi_info                                         post_rssi_info_details;
-             uint32_t phy_sw_status_31_0                                      : 32;  
-             uint32_t phy_sw_status_63_32                                     : 32;  
+             uint32_t phy_sw_status_31_0                                      : 32;
+             uint32_t phy_sw_status_63_32                                     : 32;
 #endif
 };
 

@@ -233,10 +233,7 @@ void cnss_pci_update_drv_supported(struct cnss_pci_data *pci_priv)
 	pci_priv->drv_supported = false;
 }
 
-int cnss_pci_get_link_status(struct cnss_pci_data *pci_priv)
-{
-	return 0;
-}
+/* k618: pci.c has this one, from generic PCIe calls and with no CONFIG_PCI_MSM guard */
 #endif /* CONFIG_PCI_MSM */
 
 static inline bool cnss_pci_get_drv_supported(struct cnss_pci_data *pci_priv)

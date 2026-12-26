@@ -24,4 +24,3 @@
 #define __qdf_opaque_delayed_work delayed_work
 
 #endif /* __I_QDF_PERIODIC_WORK_H */
-

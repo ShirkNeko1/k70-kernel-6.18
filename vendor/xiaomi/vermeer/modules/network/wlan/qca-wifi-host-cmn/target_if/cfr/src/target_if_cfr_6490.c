@@ -121,5 +121,3 @@ target_if_cfr_subscribe_ppdu_desc(struct wlan_objmgr_pdev *pdev,
 }
 #endif
 #endif
-
-

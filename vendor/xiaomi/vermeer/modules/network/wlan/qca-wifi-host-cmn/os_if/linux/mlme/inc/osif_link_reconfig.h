@@ -87,4 +87,3 @@ osif_link_reconfig_status_cb(void *ctx)
 }
 #endif
 #endif
-

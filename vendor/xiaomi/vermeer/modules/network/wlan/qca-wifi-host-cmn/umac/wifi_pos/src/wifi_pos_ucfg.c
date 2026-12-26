@@ -227,4 +227,3 @@ bool ucfg_wifi_pos_is_nl_rsp(struct wlan_objmgr_psoc *psoc)
 		return false;
 
 }
-

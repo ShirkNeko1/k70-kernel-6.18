@@ -170,4 +170,3 @@ void hdd_sysfs_unit_test_target_destroy(struct hdd_adapter *adapter)
 {
 	device_remove_file(&adapter->dev->dev, &dev_attr_unit_test_target);
 }
-

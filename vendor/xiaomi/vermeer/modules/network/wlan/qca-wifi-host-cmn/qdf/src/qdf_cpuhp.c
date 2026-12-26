@@ -155,4 +155,3 @@ void qdf_cpuhp_unregister(struct qdf_cpuhp_handler **out_handler)
 	qdf_mem_free(handler);
 	*out_handler = NULL;
 }
-

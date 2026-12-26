@@ -75,4 +75,3 @@ QDF_STATUS cfr_adrastea_deinit_pdev(struct wlan_objmgr_psoc *psoc,
 #endif
 
 #endif /* _TARGET_IF_CFR_ADRASTEA_H */
-

@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _RX_TIMING_OFFSET_INFO_H_
 #define _RX_TIMING_OFFSET_INFO_H_
@@ -28,11 +28,11 @@
 
 struct rx_timing_offset_info {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t residual_phase_offset                                   : 12,  
-                      reserved                                                : 20;  
+             uint32_t residual_phase_offset                                   : 12,
+                      reserved                                                : 20;
 #else
-             uint32_t reserved                                                : 20,  
-                      residual_phase_offset                                   : 12;  
+             uint32_t reserved                                                : 20,
+                      residual_phase_offset                                   : 12;
 #endif
 };
 

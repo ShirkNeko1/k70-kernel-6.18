@@ -38,4 +38,3 @@ QDF_STATUS
 target_if_ipa_register_tx_ops(struct wlan_lmac_if_tx_ops *tx_ops);
 #endif /* IPA_OFFLOAD */
 #endif /* _TARGET_IF_IPA_H_ */
-

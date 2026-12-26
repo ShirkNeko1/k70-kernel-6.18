@@ -68,4 +68,3 @@ QDF_STATUS pmo_core_clear_pkt_filter(struct wlan_objmgr_psoc *psoc,
 #endif /* WLAN_POWER_MANAGEMENT_OFFLOAD */
 
 #endif /* _WLAN_PMO_PKT_FILTER_H_ */
-

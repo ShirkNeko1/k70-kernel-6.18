@@ -825,4 +825,3 @@ void wlan_action_oui_extension_dump(struct action_oui_extension *oui_ext)
 				   oui_ext->data_mask,
 				   oui_ext->data_mask_length);
 }
-

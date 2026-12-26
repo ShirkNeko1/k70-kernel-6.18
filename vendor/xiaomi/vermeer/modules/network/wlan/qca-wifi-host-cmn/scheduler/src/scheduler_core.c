@@ -501,4 +501,3 @@ void scheduler_queues_flush(struct scheduler_ctx *sched_ctx)
 		scheduler_flush_single_queue(mq);
 	}
 }
-

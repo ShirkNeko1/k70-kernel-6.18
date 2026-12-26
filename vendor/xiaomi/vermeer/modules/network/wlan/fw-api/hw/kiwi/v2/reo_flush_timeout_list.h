@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _REO_FLUSH_TIMEOUT_LIST_H_
 #define _REO_FLUSH_TIMEOUT_LIST_H_
@@ -32,30 +32,30 @@
 struct reo_flush_timeout_list {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
              struct   uniform_reo_cmd_header                                    cmd_header;
-             uint32_t ac_timout_list                                          :  2,  
-                      reserved_1                                              : 30;  
-             uint32_t minimum_release_desc_count                              : 16,  
-                      minimum_forward_buf_count                               : 16;  
-             uint32_t reserved_3a                                             : 32;  
-             uint32_t reserved_4a                                             : 32;  
-             uint32_t reserved_5a                                             : 32;  
-             uint32_t reserved_6a                                             : 32;  
-             uint32_t reserved_7a                                             : 32;  
-             uint32_t reserved_8a                                             : 32;  
-             uint32_t tlv64_padding                                           : 32;  
+             uint32_t ac_timout_list                                          :  2,
+                      reserved_1                                              : 30;
+             uint32_t minimum_release_desc_count                              : 16,
+                      minimum_forward_buf_count                               : 16;
+             uint32_t reserved_3a                                             : 32;
+             uint32_t reserved_4a                                             : 32;
+             uint32_t reserved_5a                                             : 32;
+             uint32_t reserved_6a                                             : 32;
+             uint32_t reserved_7a                                             : 32;
+             uint32_t reserved_8a                                             : 32;
+             uint32_t tlv64_padding                                           : 32;
 #else
              struct   uniform_reo_cmd_header                                    cmd_header;
-             uint32_t reserved_1                                              : 30,  
-                      ac_timout_list                                          :  2;  
-             uint32_t minimum_forward_buf_count                               : 16,  
-                      minimum_release_desc_count                              : 16;  
-             uint32_t reserved_3a                                             : 32;  
-             uint32_t reserved_4a                                             : 32;  
-             uint32_t reserved_5a                                             : 32;  
-             uint32_t reserved_6a                                             : 32;  
-             uint32_t reserved_7a                                             : 32;  
-             uint32_t reserved_8a                                             : 32;  
-             uint32_t tlv64_padding                                           : 32;  
+             uint32_t reserved_1                                              : 30,
+                      ac_timout_list                                          :  2;
+             uint32_t minimum_forward_buf_count                               : 16,
+                      minimum_release_desc_count                              : 16;
+             uint32_t reserved_3a                                             : 32;
+             uint32_t reserved_4a                                             : 32;
+             uint32_t reserved_5a                                             : 32;
+             uint32_t reserved_6a                                             : 32;
+             uint32_t reserved_7a                                             : 32;
+             uint32_t reserved_8a                                             : 32;
+             uint32_t tlv64_padding                                           : 32;
 #endif
 };
 

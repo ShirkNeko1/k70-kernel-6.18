@@ -53,4 +53,3 @@
 irqreturn_t hif_ahb_interrupt_handler(int irq, void *context);
 
 #endif
-

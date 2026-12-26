@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _HE_SIG_A_MU_DL_INFO_H_
 #define _HE_SIG_A_MU_DL_INFO_H_
@@ -28,51 +28,51 @@
 
 struct he_sig_a_mu_dl_info {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t dl_ul_flag                                              :  1,  
-                      mcs_of_sig_b                                            :  3,  
-                      dcm_of_sig_b                                            :  1,  
-                      bss_color_id                                            :  6,  
-                      spatial_reuse                                           :  4,  
-                      transmit_bw                                             :  3,  
-                      num_sig_b_symbols                                       :  4,  
-                      comp_mode_sig_b                                         :  1,  
-                      cp_ltf_size                                             :  2,  
-                      doppler_indication                                      :  1,  
-                      reserved_0a                                             :  6;  
-             uint32_t txop_duration                                           :  7,  
-                      reserved_1a                                             :  1,  
-                      num_ltf_symbols                                         :  3,  
-                      ldpc_extra_symbol                                       :  1,  
-                      stbc                                                    :  1,  
-                      packet_extension_a_factor                               :  2,  
-                      packet_extension_pe_disambiguity                        :  1,  
-                      crc                                                     :  4,  
-                      tail                                                    :  6,  
-                      reserved_1b                                             :  5,  
-                      rx_integrity_check_passed                               :  1;  
+             uint32_t dl_ul_flag                                              :  1,
+                      mcs_of_sig_b                                            :  3,
+                      dcm_of_sig_b                                            :  1,
+                      bss_color_id                                            :  6,
+                      spatial_reuse                                           :  4,
+                      transmit_bw                                             :  3,
+                      num_sig_b_symbols                                       :  4,
+                      comp_mode_sig_b                                         :  1,
+                      cp_ltf_size                                             :  2,
+                      doppler_indication                                      :  1,
+                      reserved_0a                                             :  6;
+             uint32_t txop_duration                                           :  7,
+                      reserved_1a                                             :  1,
+                      num_ltf_symbols                                         :  3,
+                      ldpc_extra_symbol                                       :  1,
+                      stbc                                                    :  1,
+                      packet_extension_a_factor                               :  2,
+                      packet_extension_pe_disambiguity                        :  1,
+                      crc                                                     :  4,
+                      tail                                                    :  6,
+                      reserved_1b                                             :  5,
+                      rx_integrity_check_passed                               :  1;
 #else
-             uint32_t reserved_0a                                             :  6,  
-                      doppler_indication                                      :  1,  
-                      cp_ltf_size                                             :  2,  
-                      comp_mode_sig_b                                         :  1,  
-                      num_sig_b_symbols                                       :  4,  
-                      transmit_bw                                             :  3,  
-                      spatial_reuse                                           :  4,  
-                      bss_color_id                                            :  6,  
-                      dcm_of_sig_b                                            :  1,  
-                      mcs_of_sig_b                                            :  3,  
-                      dl_ul_flag                                              :  1;  
-             uint32_t rx_integrity_check_passed                               :  1,  
-                      reserved_1b                                             :  5,  
-                      tail                                                    :  6,  
-                      crc                                                     :  4,  
-                      packet_extension_pe_disambiguity                        :  1,  
-                      packet_extension_a_factor                               :  2,  
-                      stbc                                                    :  1,  
-                      ldpc_extra_symbol                                       :  1,  
-                      num_ltf_symbols                                         :  3,  
-                      reserved_1a                                             :  1,  
-                      txop_duration                                           :  7;  
+             uint32_t reserved_0a                                             :  6,
+                      doppler_indication                                      :  1,
+                      cp_ltf_size                                             :  2,
+                      comp_mode_sig_b                                         :  1,
+                      num_sig_b_symbols                                       :  4,
+                      transmit_bw                                             :  3,
+                      spatial_reuse                                           :  4,
+                      bss_color_id                                            :  6,
+                      dcm_of_sig_b                                            :  1,
+                      mcs_of_sig_b                                            :  3,
+                      dl_ul_flag                                              :  1;
+             uint32_t rx_integrity_check_passed                               :  1,
+                      reserved_1b                                             :  5,
+                      tail                                                    :  6,
+                      crc                                                     :  4,
+                      packet_extension_pe_disambiguity                        :  1,
+                      packet_extension_a_factor                               :  2,
+                      stbc                                                    :  1,
+                      ldpc_extra_symbol                                       :  1,
+                      num_ltf_symbols                                         :  3,
+                      reserved_1a                                             :  1,
+                      txop_duration                                           :  7;
 #endif
 };
 

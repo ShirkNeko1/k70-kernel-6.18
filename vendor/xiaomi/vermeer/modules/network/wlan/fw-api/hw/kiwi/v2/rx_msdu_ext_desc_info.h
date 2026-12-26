@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _RX_MSDU_EXT_DESC_INFO_H_
 #define _RX_MSDU_EXT_DESC_INFO_H_
@@ -28,19 +28,19 @@
 
 struct rx_msdu_ext_desc_info {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t reo_destination_indication                              :  5,  
-                      service_code                                            :  9,  
-                      priority_valid                                          :  1,  
-                      data_offset                                             : 12,  
-                      src_link_id                                             :  3,  
-                      reserved_0a                                             :  2;  
+             uint32_t reo_destination_indication                              :  5,
+                      service_code                                            :  9,
+                      priority_valid                                          :  1,
+                      data_offset                                             : 12,
+                      src_link_id                                             :  3,
+                      reserved_0a                                             :  2;
 #else
-             uint32_t reserved_0a                                             :  2,  
-                      src_link_id                                             :  3,  
-                      data_offset                                             : 12,  
-                      priority_valid                                          :  1,  
-                      service_code                                            :  9,  
-                      reo_destination_indication                              :  5;  
+             uint32_t reserved_0a                                             :  2,
+                      src_link_id                                             :  3,
+                      data_offset                                             : 12,
+                      priority_valid                                          :  1,
+                      service_code                                            :  9,
+                      reo_destination_indication                              :  5;
 #endif
 };
 

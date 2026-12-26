@@ -88,4 +88,3 @@ void tgt_twt_register_ext_rx_ops(struct wlan_lmac_if_rx_ops *rx_ops)
 	twt_rx_ops->twt_notify_comp_cb = tgt_twt_notify_complete_resp_handler;
 	twt_rx_ops->twt_ack_comp_cb = tgt_twt_ack_complete_resp_handler;
 }
-

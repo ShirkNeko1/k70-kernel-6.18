@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _RX_PPDU_END_USER_STATS_H_
 #define _RX_PPDU_END_USER_STATS_H_
@@ -32,152 +32,152 @@
 struct rx_ppdu_end_user_stats {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
              struct   rx_rxpcu_classification_overview                          rxpcu_classification_details;
-             uint32_t sta_full_aid                                            : 13,  
-                      mcs                                                     :  4,  
-                      nss                                                     :  3,  
-                      expected_response_ack_or_ba                             :  1,  
-                      reserved_1a                                             : 11;  
-             uint32_t sw_peer_id                                              : 16,  
-                      mpdu_cnt_fcs_err                                        : 11,  
-                      sw2rxdma0_buf_source_used                               :  1,  
-                      fw2rxdma_pmac0_buf_source_used                          :  1,  
-                      sw2rxdma1_buf_source_used                               :  1,  
-                      sw2rxdma_exception_buf_source_used                      :  1,  
-                      fw2rxdma_pmac1_buf_source_used                          :  1;  
-             uint32_t mpdu_cnt_fcs_ok                                         : 11,  
-                      frame_control_info_valid                                :  1,  
-                      qos_control_info_valid                                  :  1,  
-                      ht_control_info_valid                                   :  1,  
-                      data_sequence_control_info_valid                        :  1,  
-                      ht_control_info_null_valid                              :  1,  
-                      rxdma2fw_pmac1_ring_used                                :  1,  
-                      rxdma2reo_ring_used                                     :  1,  
-                      rxdma2fw_pmac0_ring_used                                :  1,  
-                      rxdma2sw_ring_used                                      :  1,  
-                      rxdma_release_ring_used                                 :  1,  
-                      ht_control_field_pkt_type                               :  4,  
-                      rxdma2reo_remote0_ring_used                             :  1,  
-                      rxdma2reo_remote1_ring_used                             :  1,  
-                      reserved_3b                                             :  5;  
-             uint32_t ast_index                                               : 16,  
-                      frame_control_field                                     : 16;  
-             uint32_t first_data_seq_ctrl                                     : 16,  
-                      qos_control_field                                       : 16;  
-             uint32_t ht_control_field                                        : 32;  
-             uint32_t fcs_ok_bitmap_31_0                                      : 32;  
-             uint32_t fcs_ok_bitmap_63_32                                     : 32;  
-             uint32_t udp_msdu_count                                          : 16,  
-                      tcp_msdu_count                                          : 16;  
-             uint32_t other_msdu_count                                        : 16,  
-                      tcp_ack_msdu_count                                      : 16;  
-             uint32_t sw_response_reference_ptr                               : 32;  
-             uint32_t received_qos_data_tid_bitmap                            : 16,  
-                      received_qos_data_tid_eosp_bitmap                       : 16;  
-             uint32_t qosctrl_15_8_tid0                                       :  8,  
-                      qosctrl_15_8_tid1                                       :  8,  
-                      qosctrl_15_8_tid2                                       :  8,  
-                      qosctrl_15_8_tid3                                       :  8;  
-             uint32_t qosctrl_15_8_tid4                                       :  8,  
-                      qosctrl_15_8_tid5                                       :  8,  
-                      qosctrl_15_8_tid6                                       :  8,  
-                      qosctrl_15_8_tid7                                       :  8;  
-             uint32_t qosctrl_15_8_tid8                                       :  8,  
-                      qosctrl_15_8_tid9                                       :  8,  
-                      qosctrl_15_8_tid10                                      :  8,  
-                      qosctrl_15_8_tid11                                      :  8;  
-             uint32_t qosctrl_15_8_tid12                                      :  8,  
-                      qosctrl_15_8_tid13                                      :  8,  
-                      qosctrl_15_8_tid14                                      :  8,  
-                      qosctrl_15_8_tid15                                      :  8;  
-             uint32_t mpdu_ok_byte_count                                      : 25,  
-                      ampdu_delim_ok_count_6_0                                :  7;  
-             uint32_t ampdu_delim_err_count                                   : 25,  
-                      ampdu_delim_ok_count_13_7                               :  7;  
-             uint32_t mpdu_err_byte_count                                     : 25,  
-                      ampdu_delim_ok_count_20_14                              :  7;  
-             uint32_t non_consecutive_delimiter_err                           : 16,  
-                      retried_msdu_count                                      : 16;  
-             uint32_t ht_control_null_field                                   : 32;  
-             uint32_t sw_response_reference_ptr_ext                           : 32;  
-             uint32_t corrupted_due_to_fifo_delay                             :  1,  
-                      frame_control_info_null_valid                           :  1,  
-                      frame_control_field_null                                : 16,  
-                      retried_mpdu_count                                      : 11,  
-                      reserved_23a                                            :  3;  
+             uint32_t sta_full_aid                                            : 13,
+                      mcs                                                     :  4,
+                      nss                                                     :  3,
+                      expected_response_ack_or_ba                             :  1,
+                      reserved_1a                                             : 11;
+             uint32_t sw_peer_id                                              : 16,
+                      mpdu_cnt_fcs_err                                        : 11,
+                      sw2rxdma0_buf_source_used                               :  1,
+                      fw2rxdma_pmac0_buf_source_used                          :  1,
+                      sw2rxdma1_buf_source_used                               :  1,
+                      sw2rxdma_exception_buf_source_used                      :  1,
+                      fw2rxdma_pmac1_buf_source_used                          :  1;
+             uint32_t mpdu_cnt_fcs_ok                                         : 11,
+                      frame_control_info_valid                                :  1,
+                      qos_control_info_valid                                  :  1,
+                      ht_control_info_valid                                   :  1,
+                      data_sequence_control_info_valid                        :  1,
+                      ht_control_info_null_valid                              :  1,
+                      rxdma2fw_pmac1_ring_used                                :  1,
+                      rxdma2reo_ring_used                                     :  1,
+                      rxdma2fw_pmac0_ring_used                                :  1,
+                      rxdma2sw_ring_used                                      :  1,
+                      rxdma_release_ring_used                                 :  1,
+                      ht_control_field_pkt_type                               :  4,
+                      rxdma2reo_remote0_ring_used                             :  1,
+                      rxdma2reo_remote1_ring_used                             :  1,
+                      reserved_3b                                             :  5;
+             uint32_t ast_index                                               : 16,
+                      frame_control_field                                     : 16;
+             uint32_t first_data_seq_ctrl                                     : 16,
+                      qos_control_field                                       : 16;
+             uint32_t ht_control_field                                        : 32;
+             uint32_t fcs_ok_bitmap_31_0                                      : 32;
+             uint32_t fcs_ok_bitmap_63_32                                     : 32;
+             uint32_t udp_msdu_count                                          : 16,
+                      tcp_msdu_count                                          : 16;
+             uint32_t other_msdu_count                                        : 16,
+                      tcp_ack_msdu_count                                      : 16;
+             uint32_t sw_response_reference_ptr                               : 32;
+             uint32_t received_qos_data_tid_bitmap                            : 16,
+                      received_qos_data_tid_eosp_bitmap                       : 16;
+             uint32_t qosctrl_15_8_tid0                                       :  8,
+                      qosctrl_15_8_tid1                                       :  8,
+                      qosctrl_15_8_tid2                                       :  8,
+                      qosctrl_15_8_tid3                                       :  8;
+             uint32_t qosctrl_15_8_tid4                                       :  8,
+                      qosctrl_15_8_tid5                                       :  8,
+                      qosctrl_15_8_tid6                                       :  8,
+                      qosctrl_15_8_tid7                                       :  8;
+             uint32_t qosctrl_15_8_tid8                                       :  8,
+                      qosctrl_15_8_tid9                                       :  8,
+                      qosctrl_15_8_tid10                                      :  8,
+                      qosctrl_15_8_tid11                                      :  8;
+             uint32_t qosctrl_15_8_tid12                                      :  8,
+                      qosctrl_15_8_tid13                                      :  8,
+                      qosctrl_15_8_tid14                                      :  8,
+                      qosctrl_15_8_tid15                                      :  8;
+             uint32_t mpdu_ok_byte_count                                      : 25,
+                      ampdu_delim_ok_count_6_0                                :  7;
+             uint32_t ampdu_delim_err_count                                   : 25,
+                      ampdu_delim_ok_count_13_7                               :  7;
+             uint32_t mpdu_err_byte_count                                     : 25,
+                      ampdu_delim_ok_count_20_14                              :  7;
+             uint32_t non_consecutive_delimiter_err                           : 16,
+                      retried_msdu_count                                      : 16;
+             uint32_t ht_control_null_field                                   : 32;
+             uint32_t sw_response_reference_ptr_ext                           : 32;
+             uint32_t corrupted_due_to_fifo_delay                             :  1,
+                      frame_control_info_null_valid                           :  1,
+                      frame_control_field_null                                : 16,
+                      retried_mpdu_count                                      : 11,
+                      reserved_23a                                            :  3;
 #else
              struct   rx_rxpcu_classification_overview                          rxpcu_classification_details;
-             uint32_t reserved_1a                                             : 11,  
-                      expected_response_ack_or_ba                             :  1,  
-                      nss                                                     :  3,  
-                      mcs                                                     :  4,  
-                      sta_full_aid                                            : 13;  
-             uint32_t fw2rxdma_pmac1_buf_source_used                          :  1,  
-                      sw2rxdma_exception_buf_source_used                      :  1,  
-                      sw2rxdma1_buf_source_used                               :  1,  
-                      fw2rxdma_pmac0_buf_source_used                          :  1,  
-                      sw2rxdma0_buf_source_used                               :  1,  
-                      mpdu_cnt_fcs_err                                        : 11,  
-                      sw_peer_id                                              : 16;  
-             uint32_t reserved_3b                                             :  5,  
-                      rxdma2reo_remote1_ring_used                             :  1,  
-                      rxdma2reo_remote0_ring_used                             :  1,  
-                      ht_control_field_pkt_type                               :  4,  
-                      rxdma_release_ring_used                                 :  1,  
-                      rxdma2sw_ring_used                                      :  1,  
-                      rxdma2fw_pmac0_ring_used                                :  1,  
-                      rxdma2reo_ring_used                                     :  1,  
-                      rxdma2fw_pmac1_ring_used                                :  1,  
-                      ht_control_info_null_valid                              :  1,  
-                      data_sequence_control_info_valid                        :  1,  
-                      ht_control_info_valid                                   :  1,  
-                      qos_control_info_valid                                  :  1,  
-                      frame_control_info_valid                                :  1,  
-                      mpdu_cnt_fcs_ok                                         : 11;  
-             uint32_t frame_control_field                                     : 16,  
-                      ast_index                                               : 16;  
-             uint32_t qos_control_field                                       : 16,  
-                      first_data_seq_ctrl                                     : 16;  
-             uint32_t ht_control_field                                        : 32;  
-             uint32_t fcs_ok_bitmap_31_0                                      : 32;  
-             uint32_t fcs_ok_bitmap_63_32                                     : 32;  
-             uint32_t tcp_msdu_count                                          : 16,  
-                      udp_msdu_count                                          : 16;  
-             uint32_t tcp_ack_msdu_count                                      : 16,  
-                      other_msdu_count                                        : 16;  
-             uint32_t sw_response_reference_ptr                               : 32;  
-             uint32_t received_qos_data_tid_eosp_bitmap                       : 16,  
-                      received_qos_data_tid_bitmap                            : 16;  
-             uint32_t qosctrl_15_8_tid3                                       :  8,  
-                      qosctrl_15_8_tid2                                       :  8,  
-                      qosctrl_15_8_tid1                                       :  8,  
-                      qosctrl_15_8_tid0                                       :  8;  
-             uint32_t qosctrl_15_8_tid7                                       :  8,  
-                      qosctrl_15_8_tid6                                       :  8,  
-                      qosctrl_15_8_tid5                                       :  8,  
-                      qosctrl_15_8_tid4                                       :  8;  
-             uint32_t qosctrl_15_8_tid11                                      :  8,  
-                      qosctrl_15_8_tid10                                      :  8,  
-                      qosctrl_15_8_tid9                                       :  8,  
-                      qosctrl_15_8_tid8                                       :  8;  
-             uint32_t qosctrl_15_8_tid15                                      :  8,  
-                      qosctrl_15_8_tid14                                      :  8,  
-                      qosctrl_15_8_tid13                                      :  8,  
-                      qosctrl_15_8_tid12                                      :  8;  
-             uint32_t ampdu_delim_ok_count_6_0                                :  7,  
-                      mpdu_ok_byte_count                                      : 25;  
-             uint32_t ampdu_delim_ok_count_13_7                               :  7,  
-                      ampdu_delim_err_count                                   : 25;  
-             uint32_t ampdu_delim_ok_count_20_14                              :  7,  
-                      mpdu_err_byte_count                                     : 25;  
-             uint32_t retried_msdu_count                                      : 16,  
-                      non_consecutive_delimiter_err                           : 16;  
-             uint32_t ht_control_null_field                                   : 32;  
-             uint32_t sw_response_reference_ptr_ext                           : 32;  
-             uint32_t reserved_23a                                            :  3,  
-                      retried_mpdu_count                                      : 11,  
-                      frame_control_field_null                                : 16,  
-                      frame_control_info_null_valid                           :  1,  
-                      corrupted_due_to_fifo_delay                             :  1;  
+             uint32_t reserved_1a                                             : 11,
+                      expected_response_ack_or_ba                             :  1,
+                      nss                                                     :  3,
+                      mcs                                                     :  4,
+                      sta_full_aid                                            : 13;
+             uint32_t fw2rxdma_pmac1_buf_source_used                          :  1,
+                      sw2rxdma_exception_buf_source_used                      :  1,
+                      sw2rxdma1_buf_source_used                               :  1,
+                      fw2rxdma_pmac0_buf_source_used                          :  1,
+                      sw2rxdma0_buf_source_used                               :  1,
+                      mpdu_cnt_fcs_err                                        : 11,
+                      sw_peer_id                                              : 16;
+             uint32_t reserved_3b                                             :  5,
+                      rxdma2reo_remote1_ring_used                             :  1,
+                      rxdma2reo_remote0_ring_used                             :  1,
+                      ht_control_field_pkt_type                               :  4,
+                      rxdma_release_ring_used                                 :  1,
+                      rxdma2sw_ring_used                                      :  1,
+                      rxdma2fw_pmac0_ring_used                                :  1,
+                      rxdma2reo_ring_used                                     :  1,
+                      rxdma2fw_pmac1_ring_used                                :  1,
+                      ht_control_info_null_valid                              :  1,
+                      data_sequence_control_info_valid                        :  1,
+                      ht_control_info_valid                                   :  1,
+                      qos_control_info_valid                                  :  1,
+                      frame_control_info_valid                                :  1,
+                      mpdu_cnt_fcs_ok                                         : 11;
+             uint32_t frame_control_field                                     : 16,
+                      ast_index                                               : 16;
+             uint32_t qos_control_field                                       : 16,
+                      first_data_seq_ctrl                                     : 16;
+             uint32_t ht_control_field                                        : 32;
+             uint32_t fcs_ok_bitmap_31_0                                      : 32;
+             uint32_t fcs_ok_bitmap_63_32                                     : 32;
+             uint32_t tcp_msdu_count                                          : 16,
+                      udp_msdu_count                                          : 16;
+             uint32_t tcp_ack_msdu_count                                      : 16,
+                      other_msdu_count                                        : 16;
+             uint32_t sw_response_reference_ptr                               : 32;
+             uint32_t received_qos_data_tid_eosp_bitmap                       : 16,
+                      received_qos_data_tid_bitmap                            : 16;
+             uint32_t qosctrl_15_8_tid3                                       :  8,
+                      qosctrl_15_8_tid2                                       :  8,
+                      qosctrl_15_8_tid1                                       :  8,
+                      qosctrl_15_8_tid0                                       :  8;
+             uint32_t qosctrl_15_8_tid7                                       :  8,
+                      qosctrl_15_8_tid6                                       :  8,
+                      qosctrl_15_8_tid5                                       :  8,
+                      qosctrl_15_8_tid4                                       :  8;
+             uint32_t qosctrl_15_8_tid11                                      :  8,
+                      qosctrl_15_8_tid10                                      :  8,
+                      qosctrl_15_8_tid9                                       :  8,
+                      qosctrl_15_8_tid8                                       :  8;
+             uint32_t qosctrl_15_8_tid15                                      :  8,
+                      qosctrl_15_8_tid14                                      :  8,
+                      qosctrl_15_8_tid13                                      :  8,
+                      qosctrl_15_8_tid12                                      :  8;
+             uint32_t ampdu_delim_ok_count_6_0                                :  7,
+                      mpdu_ok_byte_count                                      : 25;
+             uint32_t ampdu_delim_ok_count_13_7                               :  7,
+                      ampdu_delim_err_count                                   : 25;
+             uint32_t ampdu_delim_ok_count_20_14                              :  7,
+                      mpdu_err_byte_count                                     : 25;
+             uint32_t retried_msdu_count                                      : 16,
+                      non_consecutive_delimiter_err                           : 16;
+             uint32_t ht_control_null_field                                   : 32;
+             uint32_t sw_response_reference_ptr_ext                           : 32;
+             uint32_t reserved_23a                                            :  3,
+                      retried_mpdu_count                                      : 11,
+                      frame_control_field_null                                : 16,
+                      frame_control_info_null_valid                           :  1,
+                      corrupted_due_to_fifo_delay                             :  1;
 #endif
 };
 

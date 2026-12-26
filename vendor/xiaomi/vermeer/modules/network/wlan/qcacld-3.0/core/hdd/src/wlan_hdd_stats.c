@@ -610,7 +610,10 @@ int wlan_hdd_qmi_put_suspend(void)
 	struct hdd_context *hdd_ctx = cds_get_context(QDF_MODULE_ID_HDD);
 	qdf_device_t qdf_ctx = cds_get_context(QDF_MODULE_ID_QDF_DEVICE);
 
-	if (wlan_hdd_validate_context(hdd_ctx))
+	/* This is cleanup for a successful get. FW_DOWN or recovery can
+	 * start during the stats request and must not leak its PM vote.
+	 */
+	if (!hdd_ctx || !hdd_ctx->config)
 		return -EINVAL;
 
 	if (!hdd_ctx->config->is_qmi_stats_enabled) {
@@ -9072,6 +9075,7 @@ static int _wlan_hdd_cfg80211_get_station(struct wiphy *wiphy,
 	struct hdd_adapter *adapter = WLAN_HDD_GET_PRIV_PTR(dev);
 	int errno;
 	QDF_STATUS status;
+	bool request_fw;
 
 	errno = wlan_hdd_validate_context(hdd_ctx);
 	if (errno)
@@ -9083,14 +9087,12 @@ static int _wlan_hdd_cfg80211_get_station(struct wiphy *wiphy,
 	}
 
 	status = wlan_hdd_stats_request_needed(adapter);
-	if (QDF_IS_STATUS_ERROR(status)) {
-		if (status == QDF_STATUS_E_ALREADY)
-			get_station_fw_request_needed = false;
-		else
-			return -EINVAL;
-	}
+	if (QDF_IS_STATUS_ERROR(status) && status != QDF_STATUS_E_ALREADY)
+		return -EINVAL;
 
-	if (get_station_fw_request_needed) {
+	/* Pair get/put using this request's decision, not a shared flag. */
+	request_fw = status != QDF_STATUS_E_ALREADY;
+	if (request_fw) {
 		errno = wlan_hdd_qmi_get_sync_resume();
 		if (errno) {
 			hdd_err("qmi sync resume failed: %d", errno);
@@ -9098,9 +9100,10 @@ static int _wlan_hdd_cfg80211_get_station(struct wiphy *wiphy,
 		}
 	}
 
+	get_station_fw_request_needed = request_fw;
 	errno = __wlan_hdd_cfg80211_get_station(wiphy, dev, mac, sinfo);
 
-	if (get_station_fw_request_needed)
+	if (request_fw)
 		wlan_hdd_qmi_put_suspend();
 
 	get_station_fw_request_needed = true;

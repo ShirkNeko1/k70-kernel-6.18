@@ -339,4 +339,3 @@ __qdf_ptr_hash_remove(struct qdf_ptr_hash *ht, uintptr_t key)
 	cursor; })
 
 #endif /* __QDF_PTR_HASH_H */
-

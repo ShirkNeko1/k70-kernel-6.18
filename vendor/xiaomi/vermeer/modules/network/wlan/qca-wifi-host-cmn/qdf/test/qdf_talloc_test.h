@@ -34,4 +34,3 @@ static inline uint32_t qdf_talloc_unit_test(void)
 #endif /* WLAN_TALLOC_TEST */
 
 #endif /* __QDF_TALLOC_TEST */
-

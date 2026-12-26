@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _TLV_HDR_H_
 #define _TLV_HDR_H_
@@ -248,7 +248,7 @@ struct tlv_usr_c_76_tlword_t {
            uint64_t             tlv_compression     :   1,
                                 tlv_ctag            :   _TLV_CTAG_WIDTH_,
                                 tlv_usrid           :   _TLV_USERID_WIDTH_,
-                                tlv_cdata_lower_52  :   52; 
+                                tlv_cdata_lower_52  :   52;
            uint64_t             tlv_cdata_upper_12  :   12,
                                 pad_76to128_bit     :   52;
 #else

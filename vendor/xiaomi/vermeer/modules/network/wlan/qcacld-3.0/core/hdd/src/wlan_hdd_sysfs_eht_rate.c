@@ -109,4 +109,3 @@ void hdd_sysfs_11be_rate_destroy(struct hdd_adapter *adapter)
 {
 	device_remove_file(&adapter->dev->dev, &dev_attr_11be_rate);
 }
-

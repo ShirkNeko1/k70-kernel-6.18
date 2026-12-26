@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _RX_FLOW_SEARCH_ENTRY_H_
 #define _RX_FLOW_SEARCH_ENTRY_H_
@@ -28,63 +28,63 @@
 
 struct rx_flow_search_entry {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t src_ip_127_96                                           : 32;  
-             uint32_t src_ip_95_64                                            : 32;  
-             uint32_t src_ip_63_32                                            : 32;  
-             uint32_t src_ip_31_0                                             : 32;  
-             uint32_t dest_ip_127_96                                          : 32;  
-             uint32_t dest_ip_95_64                                           : 32;  
-             uint32_t dest_ip_63_32                                           : 32;  
-             uint32_t dest_ip_31_0                                            : 32;  
-             uint32_t src_port                                                : 16,  
-                      dest_port                                               : 16;  
-             uint32_t l4_protocol                                             :  8,  
-                      valid                                                   :  1,  
-                      reserved_9                                              :  4,  
-                      service_code                                            :  9,  
-                      priority_valid                                          :  1,  
-                      use_ppe                                                 :  1,  
-                      reo_destination_indication                              :  5,  
-                      msdu_drop                                               :  1,  
-                      reo_destination_handler                                 :  2;  
-             uint32_t metadata                                                : 32;  
-             uint32_t aggregation_count                                       :  7,  
-                      lro_eligible                                            :  1,  
-                      msdu_count                                              : 24;  
-             uint32_t msdu_byte_count                                         : 32;  
-             uint32_t timestamp                                               : 32;  
-             uint32_t cumulative_ip_length_pmac1                              : 16,  
-                      cumulative_ip_length                                    : 16;  
-             uint32_t tcp_sequence_number                                     : 32;  
+             uint32_t src_ip_127_96                                           : 32;
+             uint32_t src_ip_95_64                                            : 32;
+             uint32_t src_ip_63_32                                            : 32;
+             uint32_t src_ip_31_0                                             : 32;
+             uint32_t dest_ip_127_96                                          : 32;
+             uint32_t dest_ip_95_64                                           : 32;
+             uint32_t dest_ip_63_32                                           : 32;
+             uint32_t dest_ip_31_0                                            : 32;
+             uint32_t src_port                                                : 16,
+                      dest_port                                               : 16;
+             uint32_t l4_protocol                                             :  8,
+                      valid                                                   :  1,
+                      reserved_9                                              :  4,
+                      service_code                                            :  9,
+                      priority_valid                                          :  1,
+                      use_ppe                                                 :  1,
+                      reo_destination_indication                              :  5,
+                      msdu_drop                                               :  1,
+                      reo_destination_handler                                 :  2;
+             uint32_t metadata                                                : 32;
+             uint32_t aggregation_count                                       :  7,
+                      lro_eligible                                            :  1,
+                      msdu_count                                              : 24;
+             uint32_t msdu_byte_count                                         : 32;
+             uint32_t timestamp                                               : 32;
+             uint32_t cumulative_ip_length_pmac1                              : 16,
+                      cumulative_ip_length                                    : 16;
+             uint32_t tcp_sequence_number                                     : 32;
 #else
-             uint32_t src_ip_127_96                                           : 32;  
-             uint32_t src_ip_95_64                                            : 32;  
-             uint32_t src_ip_63_32                                            : 32;  
-             uint32_t src_ip_31_0                                             : 32;  
-             uint32_t dest_ip_127_96                                          : 32;  
-             uint32_t dest_ip_95_64                                           : 32;  
-             uint32_t dest_ip_63_32                                           : 32;  
-             uint32_t dest_ip_31_0                                            : 32;  
-             uint32_t dest_port                                               : 16,  
-                      src_port                                                : 16;  
-             uint32_t reo_destination_handler                                 :  2,  
-                      msdu_drop                                               :  1,  
-                      reo_destination_indication                              :  5,  
-                      use_ppe                                                 :  1,  
-                      priority_valid                                          :  1,  
-                      service_code                                            :  9,  
-                      reserved_9                                              :  4,  
-                      valid                                                   :  1,  
-                      l4_protocol                                             :  8;  
-             uint32_t metadata                                                : 32;  
-             uint32_t msdu_count                                              : 24,  
-                      lro_eligible                                            :  1,  
-                      aggregation_count                                       :  7;  
-             uint32_t msdu_byte_count                                         : 32;  
-             uint32_t timestamp                                               : 32;  
-             uint32_t cumulative_ip_length                                    : 16,  
-                      cumulative_ip_length_pmac1                              : 16;  
-             uint32_t tcp_sequence_number                                     : 32;  
+             uint32_t src_ip_127_96                                           : 32;
+             uint32_t src_ip_95_64                                            : 32;
+             uint32_t src_ip_63_32                                            : 32;
+             uint32_t src_ip_31_0                                             : 32;
+             uint32_t dest_ip_127_96                                          : 32;
+             uint32_t dest_ip_95_64                                           : 32;
+             uint32_t dest_ip_63_32                                           : 32;
+             uint32_t dest_ip_31_0                                            : 32;
+             uint32_t dest_port                                               : 16,
+                      src_port                                                : 16;
+             uint32_t reo_destination_handler                                 :  2,
+                      msdu_drop                                               :  1,
+                      reo_destination_indication                              :  5,
+                      use_ppe                                                 :  1,
+                      priority_valid                                          :  1,
+                      service_code                                            :  9,
+                      reserved_9                                              :  4,
+                      valid                                                   :  1,
+                      l4_protocol                                             :  8;
+             uint32_t metadata                                                : 32;
+             uint32_t msdu_count                                              : 24,
+                      lro_eligible                                            :  1,
+                      aggregation_count                                       :  7;
+             uint32_t msdu_byte_count                                         : 32;
+             uint32_t timestamp                                               : 32;
+             uint32_t cumulative_ip_length                                    : 16,
+                      cumulative_ip_length_pmac1                              : 16;
+             uint32_t tcp_sequence_number                                     : 32;
 #endif
 };
 

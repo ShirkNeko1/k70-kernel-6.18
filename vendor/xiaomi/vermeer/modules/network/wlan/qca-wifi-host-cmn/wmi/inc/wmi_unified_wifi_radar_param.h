@@ -57,4 +57,3 @@ struct wmi_wifi_radar_command_params {
 	uint32_t num_ltf_accumulation;
 };
 #endif /* _WMI_UNIFIED_WIFI_RADAR_PARAM_H_ */
-

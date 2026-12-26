@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _RX_MPDU_INFO_H_
 #define _RX_MPDU_INFO_H_
@@ -30,226 +30,226 @@
 struct rx_mpdu_info {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
              struct   rxpt_classify_info                                        rxpt_classify_info_details;
-             uint32_t rx_reo_queue_desc_addr_31_0                             : 32;  
-             uint32_t rx_reo_queue_desc_addr_39_32                            :  8,  
-                      receive_queue_number                                    : 16,  
-                      pre_delim_err_warning                                   :  1,  
-                      first_delim_err                                         :  1,  
-                      reserved_2a                                             :  6;  
-             uint32_t pn_31_0                                                 : 32;  
-             uint32_t pn_63_32                                                : 32;  
-             uint32_t pn_95_64                                                : 32;  
-             uint32_t pn_127_96                                               : 32;  
-             uint32_t epd_en                                                  :  1,  
-                      all_frames_shall_be_encrypted                           :  1,  
-                      encrypt_type                                            :  4,  
-                      wep_key_width_for_variable_key                          :  2,  
-                      __reserved_g_0003                                                :  2,  
-                      bssid_hit                                               :  1,  
-                      bssid_number                                            :  4,  
-                      tid                                                     :  4,  
-                      reserved_7a                                             : 13;  
-             uint32_t peer_meta_data                                          : 32;  
-             uint32_t rxpcu_mpdu_filter_in_category                           :  2,  
-                      sw_frame_group_id                                       :  7,  
-                      ndp_frame                                               :  1,  
-                      phy_err                                                 :  1,  
-                      phy_err_during_mpdu_header                              :  1,  
-                      protocol_version_err                                    :  1,  
-                      ast_based_lookup_valid                                  :  1,  
-                      __reserved_g_0005                                                 :  1,  
-                      reserved_9a                                             :  1,  
-                      phy_ppdu_id                                             : 16;  
-             uint32_t ast_index                                               : 16,  
-                      sw_peer_id                                              : 16;  
-             uint32_t mpdu_frame_control_valid                                :  1,  
-                      mpdu_duration_valid                                     :  1,  
-                      mac_addr_ad1_valid                                      :  1,  
-                      mac_addr_ad2_valid                                      :  1,  
-                      mac_addr_ad3_valid                                      :  1,  
-                      mac_addr_ad4_valid                                      :  1,  
-                      mpdu_sequence_control_valid                             :  1,  
-                      mpdu_qos_control_valid                                  :  1,  
-                      mpdu_ht_control_valid                                   :  1,  
-                      frame_encryption_info_valid                             :  1,  
-                      mpdu_fragment_number                                    :  4,  
-                      more_fragment_flag                                      :  1,  
-                      reserved_11a                                            :  1,  
-                      fr_ds                                                   :  1,  
-                      to_ds                                                   :  1,  
-                      encrypted                                               :  1,  
-                      mpdu_retry                                              :  1,  
-                      mpdu_sequence_number                                    : 12;  
-             uint32_t key_id_octet                                            :  8,  
-                      new_peer_entry                                          :  1,  
-                      decrypt_needed                                          :  1,  
-                      decap_type                                              :  2,  
-                      rx_insert_vlan_c_tag_padding                            :  1,  
-                      rx_insert_vlan_s_tag_padding                            :  1,  
-                      strip_vlan_c_tag_decap                                  :  1,  
-                      strip_vlan_s_tag_decap                                  :  1,  
-                      pre_delim_count                                         : 12,  
-                      ampdu_flag                                              :  1,  
-                      bar_frame                                               :  1,  
-                      raw_mpdu                                                :  1,  
-                      reserved_12                                             :  1;  
-             uint32_t mpdu_length                                             : 14,  
-                      first_mpdu                                              :  1,  
-                      mcast_bcast                                             :  1,  
-                      ast_index_not_found                                     :  1,  
-                      ast_index_timeout                                       :  1,  
-                      power_mgmt                                              :  1,  
-                      non_qos                                                 :  1,  
-                      null_data                                               :  1,  
-                      mgmt_type                                               :  1,  
-                      ctrl_type                                               :  1,  
-                      more_data                                               :  1,  
-                      eosp                                                    :  1,  
-                      fragment_flag                                           :  1,  
-                      order                                                   :  1,  
-                      u_apsd_trigger                                          :  1,  
-                      encrypt_required                                        :  1,  
-                      directed                                                :  1,  
-                      amsdu_present                                           :  1,  
-                      reserved_13                                             :  1;  
-             uint32_t mpdu_frame_control_field                                : 16,  
-                      mpdu_duration_field                                     : 16;  
-             uint32_t mac_addr_ad1_31_0                                       : 32;  
-             uint32_t mac_addr_ad1_47_32                                      : 16,  
-                      mac_addr_ad2_15_0                                       : 16;  
-             uint32_t mac_addr_ad2_47_16                                      : 32;  
-             uint32_t mac_addr_ad3_31_0                                       : 32;  
-             uint32_t mac_addr_ad3_47_32                                      : 16,  
-                      mpdu_sequence_control_field                             : 16;  
-             uint32_t mac_addr_ad4_31_0                                       : 32;  
-             uint32_t mac_addr_ad4_47_32                                      : 16,  
-                      mpdu_qos_control_field                                  : 16;  
-             uint32_t mpdu_ht_control_field                                   : 32;  
-             uint32_t vdev_id                                                 :  8,  
-                      service_code                                            :  9,  
-                      priority_valid                                          :  1,  
-                      src_info                                                : 12,  
-                      reserved_23a                                            :  1,  
-                      __reserved_g_0006                                       :  1;  
-             uint32_t __reserved_g_0007                                       : 32;  
-             uint32_t __reserved_g_0008                                       : 16,  
-                      __reserved_g_0009                                       : 16;  
-             uint32_t __reserved_g_0010                                       : 32;  
-             uint32_t authorized_to_send_wds                                  :  1,  
-                      reserved_27a                                            : 31;  
-             uint32_t reserved_28a                                            : 32;  
-             uint32_t reserved_29a                                            : 32;  
+             uint32_t rx_reo_queue_desc_addr_31_0                             : 32;
+             uint32_t rx_reo_queue_desc_addr_39_32                            :  8,
+                      receive_queue_number                                    : 16,
+                      pre_delim_err_warning                                   :  1,
+                      first_delim_err                                         :  1,
+                      reserved_2a                                             :  6;
+             uint32_t pn_31_0                                                 : 32;
+             uint32_t pn_63_32                                                : 32;
+             uint32_t pn_95_64                                                : 32;
+             uint32_t pn_127_96                                               : 32;
+             uint32_t epd_en                                                  :  1,
+                      all_frames_shall_be_encrypted                           :  1,
+                      encrypt_type                                            :  4,
+                      wep_key_width_for_variable_key                          :  2,
+                      __reserved_g_0003                                                :  2,
+                      bssid_hit                                               :  1,
+                      bssid_number                                            :  4,
+                      tid                                                     :  4,
+                      reserved_7a                                             : 13;
+             uint32_t peer_meta_data                                          : 32;
+             uint32_t rxpcu_mpdu_filter_in_category                           :  2,
+                      sw_frame_group_id                                       :  7,
+                      ndp_frame                                               :  1,
+                      phy_err                                                 :  1,
+                      phy_err_during_mpdu_header                              :  1,
+                      protocol_version_err                                    :  1,
+                      ast_based_lookup_valid                                  :  1,
+                      __reserved_g_0005                                                 :  1,
+                      reserved_9a                                             :  1,
+                      phy_ppdu_id                                             : 16;
+             uint32_t ast_index                                               : 16,
+                      sw_peer_id                                              : 16;
+             uint32_t mpdu_frame_control_valid                                :  1,
+                      mpdu_duration_valid                                     :  1,
+                      mac_addr_ad1_valid                                      :  1,
+                      mac_addr_ad2_valid                                      :  1,
+                      mac_addr_ad3_valid                                      :  1,
+                      mac_addr_ad4_valid                                      :  1,
+                      mpdu_sequence_control_valid                             :  1,
+                      mpdu_qos_control_valid                                  :  1,
+                      mpdu_ht_control_valid                                   :  1,
+                      frame_encryption_info_valid                             :  1,
+                      mpdu_fragment_number                                    :  4,
+                      more_fragment_flag                                      :  1,
+                      reserved_11a                                            :  1,
+                      fr_ds                                                   :  1,
+                      to_ds                                                   :  1,
+                      encrypted                                               :  1,
+                      mpdu_retry                                              :  1,
+                      mpdu_sequence_number                                    : 12;
+             uint32_t key_id_octet                                            :  8,
+                      new_peer_entry                                          :  1,
+                      decrypt_needed                                          :  1,
+                      decap_type                                              :  2,
+                      rx_insert_vlan_c_tag_padding                            :  1,
+                      rx_insert_vlan_s_tag_padding                            :  1,
+                      strip_vlan_c_tag_decap                                  :  1,
+                      strip_vlan_s_tag_decap                                  :  1,
+                      pre_delim_count                                         : 12,
+                      ampdu_flag                                              :  1,
+                      bar_frame                                               :  1,
+                      raw_mpdu                                                :  1,
+                      reserved_12                                             :  1;
+             uint32_t mpdu_length                                             : 14,
+                      first_mpdu                                              :  1,
+                      mcast_bcast                                             :  1,
+                      ast_index_not_found                                     :  1,
+                      ast_index_timeout                                       :  1,
+                      power_mgmt                                              :  1,
+                      non_qos                                                 :  1,
+                      null_data                                               :  1,
+                      mgmt_type                                               :  1,
+                      ctrl_type                                               :  1,
+                      more_data                                               :  1,
+                      eosp                                                    :  1,
+                      fragment_flag                                           :  1,
+                      order                                                   :  1,
+                      u_apsd_trigger                                          :  1,
+                      encrypt_required                                        :  1,
+                      directed                                                :  1,
+                      amsdu_present                                           :  1,
+                      reserved_13                                             :  1;
+             uint32_t mpdu_frame_control_field                                : 16,
+                      mpdu_duration_field                                     : 16;
+             uint32_t mac_addr_ad1_31_0                                       : 32;
+             uint32_t mac_addr_ad1_47_32                                      : 16,
+                      mac_addr_ad2_15_0                                       : 16;
+             uint32_t mac_addr_ad2_47_16                                      : 32;
+             uint32_t mac_addr_ad3_31_0                                       : 32;
+             uint32_t mac_addr_ad3_47_32                                      : 16,
+                      mpdu_sequence_control_field                             : 16;
+             uint32_t mac_addr_ad4_31_0                                       : 32;
+             uint32_t mac_addr_ad4_47_32                                      : 16,
+                      mpdu_qos_control_field                                  : 16;
+             uint32_t mpdu_ht_control_field                                   : 32;
+             uint32_t vdev_id                                                 :  8,
+                      service_code                                            :  9,
+                      priority_valid                                          :  1,
+                      src_info                                                : 12,
+                      reserved_23a                                            :  1,
+                      __reserved_g_0006                                       :  1;
+             uint32_t __reserved_g_0007                                       : 32;
+             uint32_t __reserved_g_0008                                       : 16,
+                      __reserved_g_0009                                       : 16;
+             uint32_t __reserved_g_0010                                       : 32;
+             uint32_t authorized_to_send_wds                                  :  1,
+                      reserved_27a                                            : 31;
+             uint32_t reserved_28a                                            : 32;
+             uint32_t reserved_29a                                            : 32;
 #else
              struct   rxpt_classify_info                                        rxpt_classify_info_details;
-             uint32_t rx_reo_queue_desc_addr_31_0                             : 32;  
-             uint32_t reserved_2a                                             :  6,  
-                      first_delim_err                                         :  1,  
-                      pre_delim_err_warning                                   :  1,  
-                      receive_queue_number                                    : 16,  
-                      rx_reo_queue_desc_addr_39_32                            :  8;  
-             uint32_t pn_31_0                                                 : 32;  
-             uint32_t pn_63_32                                                : 32;  
-             uint32_t pn_95_64                                                : 32;  
-             uint32_t pn_127_96                                               : 32;  
-             uint32_t reserved_7a                                             : 13,  
-                      tid                                                     :  4,  
-                      bssid_number                                            :  4,  
-                      bssid_hit                                               :  1,  
-                      __reserved_g_0003                                                :  2,  
-                      wep_key_width_for_variable_key                          :  2,  
-                      encrypt_type                                            :  4,  
-                      all_frames_shall_be_encrypted                           :  1,  
-                      epd_en                                                  :  1;  
-             uint32_t peer_meta_data                                          : 32;  
-             uint32_t phy_ppdu_id                                             : 16,  
-                      reserved_9a                                             :  1,  
-                      __reserved_g_0005                                                 :  1,  
-                      ast_based_lookup_valid                                  :  1,  
-                      protocol_version_err                                    :  1,  
-                      phy_err_during_mpdu_header                              :  1,  
-                      phy_err                                                 :  1,  
-                      ndp_frame                                               :  1,  
-                      sw_frame_group_id                                       :  7,  
-                      rxpcu_mpdu_filter_in_category                           :  2;  
-             uint32_t sw_peer_id                                              : 16,  
-                      ast_index                                               : 16;  
-             uint32_t mpdu_sequence_number                                    : 12,  
-                      mpdu_retry                                              :  1,  
-                      encrypted                                               :  1,  
-                      to_ds                                                   :  1,  
-                      fr_ds                                                   :  1,  
-                      reserved_11a                                            :  1,  
-                      more_fragment_flag                                      :  1,  
-                      mpdu_fragment_number                                    :  4,  
-                      frame_encryption_info_valid                             :  1,  
-                      mpdu_ht_control_valid                                   :  1,  
-                      mpdu_qos_control_valid                                  :  1,  
-                      mpdu_sequence_control_valid                             :  1,  
-                      mac_addr_ad4_valid                                      :  1,  
-                      mac_addr_ad3_valid                                      :  1,  
-                      mac_addr_ad2_valid                                      :  1,  
-                      mac_addr_ad1_valid                                      :  1,  
-                      mpdu_duration_valid                                     :  1,  
-                      mpdu_frame_control_valid                                :  1;  
-             uint32_t reserved_12                                             :  1,  
-                      raw_mpdu                                                :  1,  
-                      bar_frame                                               :  1,  
-                      ampdu_flag                                              :  1,  
-                      pre_delim_count                                         : 12,  
-                      strip_vlan_s_tag_decap                                  :  1,  
-                      strip_vlan_c_tag_decap                                  :  1,  
-                      rx_insert_vlan_s_tag_padding                            :  1,  
-                      rx_insert_vlan_c_tag_padding                            :  1,  
-                      decap_type                                              :  2,  
-                      decrypt_needed                                          :  1,  
-                      new_peer_entry                                          :  1,  
-                      key_id_octet                                            :  8;  
-             uint32_t reserved_13                                             :  1,  
-                      amsdu_present                                           :  1,  
-                      directed                                                :  1,  
-                      encrypt_required                                        :  1,  
-                      u_apsd_trigger                                          :  1,  
-                      order                                                   :  1,  
-                      fragment_flag                                           :  1,  
-                      eosp                                                    :  1,  
-                      more_data                                               :  1,  
-                      ctrl_type                                               :  1,  
-                      mgmt_type                                               :  1,  
-                      null_data                                               :  1,  
-                      non_qos                                                 :  1,  
-                      power_mgmt                                              :  1,  
-                      ast_index_timeout                                       :  1,  
-                      ast_index_not_found                                     :  1,  
-                      mcast_bcast                                             :  1,  
-                      first_mpdu                                              :  1,  
-                      mpdu_length                                             : 14;  
-             uint32_t mpdu_duration_field                                     : 16,  
-                      mpdu_frame_control_field                                : 16;  
-             uint32_t mac_addr_ad1_31_0                                       : 32;  
-             uint32_t mac_addr_ad2_15_0                                       : 16,  
-                      mac_addr_ad1_47_32                                      : 16;  
-             uint32_t mac_addr_ad2_47_16                                      : 32;  
-             uint32_t mac_addr_ad3_31_0                                       : 32;  
-             uint32_t mpdu_sequence_control_field                             : 16,  
-                      mac_addr_ad3_47_32                                      : 16;  
-             uint32_t mac_addr_ad4_31_0                                       : 32;  
-             uint32_t mpdu_qos_control_field                                  : 16,  
-                      mac_addr_ad4_47_32                                      : 16;  
-             uint32_t mpdu_ht_control_field                                   : 32;  
-             uint32_t __reserved_g_0006                                       :  1,  
-                      reserved_23a                                            :  1,  
-                      src_info                                                : 12,  
-                      priority_valid                                          :  1,  
-                      service_code                                            :  9,  
-                      vdev_id                                                 :  8;  
-             uint32_t __reserved_g_0007                                       : 32;  
-             uint32_t __reserved_g_0009                                       : 16,  
-                      __reserved_g_0008                                       : 16;  
-             uint32_t __reserved_g_0010                                       : 32;  
-             uint32_t reserved_27a                                            : 31,  
-                      authorized_to_send_wds                                  :  1;  
-             uint32_t reserved_28a                                            : 32;  
-             uint32_t reserved_29a                                            : 32;  
+             uint32_t rx_reo_queue_desc_addr_31_0                             : 32;
+             uint32_t reserved_2a                                             :  6,
+                      first_delim_err                                         :  1,
+                      pre_delim_err_warning                                   :  1,
+                      receive_queue_number                                    : 16,
+                      rx_reo_queue_desc_addr_39_32                            :  8;
+             uint32_t pn_31_0                                                 : 32;
+             uint32_t pn_63_32                                                : 32;
+             uint32_t pn_95_64                                                : 32;
+             uint32_t pn_127_96                                               : 32;
+             uint32_t reserved_7a                                             : 13,
+                      tid                                                     :  4,
+                      bssid_number                                            :  4,
+                      bssid_hit                                               :  1,
+                      __reserved_g_0003                                                :  2,
+                      wep_key_width_for_variable_key                          :  2,
+                      encrypt_type                                            :  4,
+                      all_frames_shall_be_encrypted                           :  1,
+                      epd_en                                                  :  1;
+             uint32_t peer_meta_data                                          : 32;
+             uint32_t phy_ppdu_id                                             : 16,
+                      reserved_9a                                             :  1,
+                      __reserved_g_0005                                                 :  1,
+                      ast_based_lookup_valid                                  :  1,
+                      protocol_version_err                                    :  1,
+                      phy_err_during_mpdu_header                              :  1,
+                      phy_err                                                 :  1,
+                      ndp_frame                                               :  1,
+                      sw_frame_group_id                                       :  7,
+                      rxpcu_mpdu_filter_in_category                           :  2;
+             uint32_t sw_peer_id                                              : 16,
+                      ast_index                                               : 16;
+             uint32_t mpdu_sequence_number                                    : 12,
+                      mpdu_retry                                              :  1,
+                      encrypted                                               :  1,
+                      to_ds                                                   :  1,
+                      fr_ds                                                   :  1,
+                      reserved_11a                                            :  1,
+                      more_fragment_flag                                      :  1,
+                      mpdu_fragment_number                                    :  4,
+                      frame_encryption_info_valid                             :  1,
+                      mpdu_ht_control_valid                                   :  1,
+                      mpdu_qos_control_valid                                  :  1,
+                      mpdu_sequence_control_valid                             :  1,
+                      mac_addr_ad4_valid                                      :  1,
+                      mac_addr_ad3_valid                                      :  1,
+                      mac_addr_ad2_valid                                      :  1,
+                      mac_addr_ad1_valid                                      :  1,
+                      mpdu_duration_valid                                     :  1,
+                      mpdu_frame_control_valid                                :  1;
+             uint32_t reserved_12                                             :  1,
+                      raw_mpdu                                                :  1,
+                      bar_frame                                               :  1,
+                      ampdu_flag                                              :  1,
+                      pre_delim_count                                         : 12,
+                      strip_vlan_s_tag_decap                                  :  1,
+                      strip_vlan_c_tag_decap                                  :  1,
+                      rx_insert_vlan_s_tag_padding                            :  1,
+                      rx_insert_vlan_c_tag_padding                            :  1,
+                      decap_type                                              :  2,
+                      decrypt_needed                                          :  1,
+                      new_peer_entry                                          :  1,
+                      key_id_octet                                            :  8;
+             uint32_t reserved_13                                             :  1,
+                      amsdu_present                                           :  1,
+                      directed                                                :  1,
+                      encrypt_required                                        :  1,
+                      u_apsd_trigger                                          :  1,
+                      order                                                   :  1,
+                      fragment_flag                                           :  1,
+                      eosp                                                    :  1,
+                      more_data                                               :  1,
+                      ctrl_type                                               :  1,
+                      mgmt_type                                               :  1,
+                      null_data                                               :  1,
+                      non_qos                                                 :  1,
+                      power_mgmt                                              :  1,
+                      ast_index_timeout                                       :  1,
+                      ast_index_not_found                                     :  1,
+                      mcast_bcast                                             :  1,
+                      first_mpdu                                              :  1,
+                      mpdu_length                                             : 14;
+             uint32_t mpdu_duration_field                                     : 16,
+                      mpdu_frame_control_field                                : 16;
+             uint32_t mac_addr_ad1_31_0                                       : 32;
+             uint32_t mac_addr_ad2_15_0                                       : 16,
+                      mac_addr_ad1_47_32                                      : 16;
+             uint32_t mac_addr_ad2_47_16                                      : 32;
+             uint32_t mac_addr_ad3_31_0                                       : 32;
+             uint32_t mpdu_sequence_control_field                             : 16,
+                      mac_addr_ad3_47_32                                      : 16;
+             uint32_t mac_addr_ad4_31_0                                       : 32;
+             uint32_t mpdu_qos_control_field                                  : 16,
+                      mac_addr_ad4_47_32                                      : 16;
+             uint32_t mpdu_ht_control_field                                   : 32;
+             uint32_t __reserved_g_0006                                       :  1,
+                      reserved_23a                                            :  1,
+                      src_info                                                : 12,
+                      priority_valid                                          :  1,
+                      service_code                                            :  9,
+                      vdev_id                                                 :  8;
+             uint32_t __reserved_g_0007                                       : 32;
+             uint32_t __reserved_g_0009                                       : 16,
+                      __reserved_g_0008                                       : 16;
+             uint32_t __reserved_g_0010                                       : 32;
+             uint32_t reserved_27a                                            : 31,
+                      authorized_to_send_wds                                  :  1;
+             uint32_t reserved_28a                                            : 32;
+             uint32_t reserved_29a                                            : 32;
 #endif
 };
 

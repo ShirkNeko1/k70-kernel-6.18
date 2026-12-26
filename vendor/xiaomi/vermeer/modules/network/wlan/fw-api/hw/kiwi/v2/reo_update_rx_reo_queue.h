@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _REO_UPDATE_RX_REO_QUEUE_H_
 #define _REO_UPDATE_RX_REO_QUEUE_H_
@@ -32,118 +32,118 @@
 struct reo_update_rx_reo_queue {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
              struct   uniform_reo_cmd_header                                    cmd_header;
-             uint32_t rx_reo_queue_desc_addr_31_0                             : 32;  
-             uint32_t rx_reo_queue_desc_addr_39_32                            :  8,  
-                      update_receive_queue_number                             :  1,  
-                      update_vld                                              :  1,  
-                      update_associated_link_descriptor_counter               :  1,  
-                      update_disable_duplicate_detection                      :  1,  
-                      update_soft_reorder_enable                              :  1,  
-                      update_ac                                               :  1,  
-                      update_bar                                              :  1,  
-                      update_rty                                              :  1,  
-                      update_chk_2k_mode                                      :  1,  
-                      update_oor_mode                                         :  1,  
-                      update_ba_window_size                                   :  1,  
-                      update_pn_check_needed                                  :  1,  
-                      update_pn_shall_be_even                                 :  1,  
-                      update_pn_shall_be_uneven                               :  1,  
-                      update_pn_handling_enable                               :  1,  
-                      update_pn_size                                          :  1,  
-                      update_ignore_ampdu_flag                                :  1,  
-                      update_svld                                             :  1,  
-                      update_ssn                                              :  1,  
-                      update_seq_2k_error_detected_flag                       :  1,  
-                      update_pn_error_detected_flag                           :  1,  
-                      update_pn_valid                                         :  1,  
-                      update_pn                                               :  1,  
-                      clear_stat_counters                                     :  1;  
-             uint32_t receive_queue_number                                    : 16,  
-                      vld                                                     :  1,  
-                      associated_link_descriptor_counter                      :  2,  
-                      disable_duplicate_detection                             :  1,  
-                      soft_reorder_enable                                     :  1,  
-                      ac                                                      :  2,  
-                      bar                                                     :  1,  
-                      rty                                                     :  1,  
-                      chk_2k_mode                                             :  1,  
-                      oor_mode                                                :  1,  
-                      pn_check_needed                                         :  1,  
-                      pn_shall_be_even                                        :  1,  
-                      pn_shall_be_uneven                                      :  1,  
-                      pn_handling_enable                                      :  1,  
-                      ignore_ampdu_flag                                       :  1;  
-             uint32_t ba_window_size                                          : 10,  
-                      pn_size                                                 :  2,  
-                      svld                                                    :  1,  
-                      ssn                                                     : 12,  
-                      seq_2k_error_detected_flag                              :  1,  
-                      pn_error_detected_flag                                  :  1,  
-                      pn_valid                                                :  1,  
-                      flush_from_cache                                        :  1,  
-                      reserved_4a                                             :  3;  
-             uint32_t pn_31_0                                                 : 32;  
-             uint32_t pn_63_32                                                : 32;  
-             uint32_t pn_95_64                                                : 32;  
-             uint32_t pn_127_96                                               : 32;  
-             uint32_t tlv64_padding                                           : 32;  
+             uint32_t rx_reo_queue_desc_addr_31_0                             : 32;
+             uint32_t rx_reo_queue_desc_addr_39_32                            :  8,
+                      update_receive_queue_number                             :  1,
+                      update_vld                                              :  1,
+                      update_associated_link_descriptor_counter               :  1,
+                      update_disable_duplicate_detection                      :  1,
+                      update_soft_reorder_enable                              :  1,
+                      update_ac                                               :  1,
+                      update_bar                                              :  1,
+                      update_rty                                              :  1,
+                      update_chk_2k_mode                                      :  1,
+                      update_oor_mode                                         :  1,
+                      update_ba_window_size                                   :  1,
+                      update_pn_check_needed                                  :  1,
+                      update_pn_shall_be_even                                 :  1,
+                      update_pn_shall_be_uneven                               :  1,
+                      update_pn_handling_enable                               :  1,
+                      update_pn_size                                          :  1,
+                      update_ignore_ampdu_flag                                :  1,
+                      update_svld                                             :  1,
+                      update_ssn                                              :  1,
+                      update_seq_2k_error_detected_flag                       :  1,
+                      update_pn_error_detected_flag                           :  1,
+                      update_pn_valid                                         :  1,
+                      update_pn                                               :  1,
+                      clear_stat_counters                                     :  1;
+             uint32_t receive_queue_number                                    : 16,
+                      vld                                                     :  1,
+                      associated_link_descriptor_counter                      :  2,
+                      disable_duplicate_detection                             :  1,
+                      soft_reorder_enable                                     :  1,
+                      ac                                                      :  2,
+                      bar                                                     :  1,
+                      rty                                                     :  1,
+                      chk_2k_mode                                             :  1,
+                      oor_mode                                                :  1,
+                      pn_check_needed                                         :  1,
+                      pn_shall_be_even                                        :  1,
+                      pn_shall_be_uneven                                      :  1,
+                      pn_handling_enable                                      :  1,
+                      ignore_ampdu_flag                                       :  1;
+             uint32_t ba_window_size                                          : 10,
+                      pn_size                                                 :  2,
+                      svld                                                    :  1,
+                      ssn                                                     : 12,
+                      seq_2k_error_detected_flag                              :  1,
+                      pn_error_detected_flag                                  :  1,
+                      pn_valid                                                :  1,
+                      flush_from_cache                                        :  1,
+                      reserved_4a                                             :  3;
+             uint32_t pn_31_0                                                 : 32;
+             uint32_t pn_63_32                                                : 32;
+             uint32_t pn_95_64                                                : 32;
+             uint32_t pn_127_96                                               : 32;
+             uint32_t tlv64_padding                                           : 32;
 #else
              struct   uniform_reo_cmd_header                                    cmd_header;
-             uint32_t rx_reo_queue_desc_addr_31_0                             : 32;  
-             uint32_t clear_stat_counters                                     :  1,  
-                      update_pn                                               :  1,  
-                      update_pn_valid                                         :  1,  
-                      update_pn_error_detected_flag                           :  1,  
-                      update_seq_2k_error_detected_flag                       :  1,  
-                      update_ssn                                              :  1,  
-                      update_svld                                             :  1,  
-                      update_ignore_ampdu_flag                                :  1,  
-                      update_pn_size                                          :  1,  
-                      update_pn_handling_enable                               :  1,  
-                      update_pn_shall_be_uneven                               :  1,  
-                      update_pn_shall_be_even                                 :  1,  
-                      update_pn_check_needed                                  :  1,  
-                      update_ba_window_size                                   :  1,  
-                      update_oor_mode                                         :  1,  
-                      update_chk_2k_mode                                      :  1,  
-                      update_rty                                              :  1,  
-                      update_bar                                              :  1,  
-                      update_ac                                               :  1,  
-                      update_soft_reorder_enable                              :  1,  
-                      update_disable_duplicate_detection                      :  1,  
-                      update_associated_link_descriptor_counter               :  1,  
-                      update_vld                                              :  1,  
-                      update_receive_queue_number                             :  1,  
-                      rx_reo_queue_desc_addr_39_32                            :  8;  
-             uint32_t ignore_ampdu_flag                                       :  1,  
-                      pn_handling_enable                                      :  1,  
-                      pn_shall_be_uneven                                      :  1,  
-                      pn_shall_be_even                                        :  1,  
-                      pn_check_needed                                         :  1,  
-                      oor_mode                                                :  1,  
-                      chk_2k_mode                                             :  1,  
-                      rty                                                     :  1,  
-                      bar                                                     :  1,  
-                      ac                                                      :  2,  
-                      soft_reorder_enable                                     :  1,  
-                      disable_duplicate_detection                             :  1,  
-                      associated_link_descriptor_counter                      :  2,  
-                      vld                                                     :  1,  
-                      receive_queue_number                                    : 16;  
-             uint32_t reserved_4a                                             :  3,  
-                      flush_from_cache                                        :  1,  
-                      pn_valid                                                :  1,  
-                      pn_error_detected_flag                                  :  1,  
-                      seq_2k_error_detected_flag                              :  1,  
-                      ssn                                                     : 12,  
-                      svld                                                    :  1,  
-                      pn_size                                                 :  2,  
-                      ba_window_size                                          : 10;  
-             uint32_t pn_31_0                                                 : 32;  
-             uint32_t pn_63_32                                                : 32;  
-             uint32_t pn_95_64                                                : 32;  
-             uint32_t pn_127_96                                               : 32;  
-             uint32_t tlv64_padding                                           : 32;  
+             uint32_t rx_reo_queue_desc_addr_31_0                             : 32;
+             uint32_t clear_stat_counters                                     :  1,
+                      update_pn                                               :  1,
+                      update_pn_valid                                         :  1,
+                      update_pn_error_detected_flag                           :  1,
+                      update_seq_2k_error_detected_flag                       :  1,
+                      update_ssn                                              :  1,
+                      update_svld                                             :  1,
+                      update_ignore_ampdu_flag                                :  1,
+                      update_pn_size                                          :  1,
+                      update_pn_handling_enable                               :  1,
+                      update_pn_shall_be_uneven                               :  1,
+                      update_pn_shall_be_even                                 :  1,
+                      update_pn_check_needed                                  :  1,
+                      update_ba_window_size                                   :  1,
+                      update_oor_mode                                         :  1,
+                      update_chk_2k_mode                                      :  1,
+                      update_rty                                              :  1,
+                      update_bar                                              :  1,
+                      update_ac                                               :  1,
+                      update_soft_reorder_enable                              :  1,
+                      update_disable_duplicate_detection                      :  1,
+                      update_associated_link_descriptor_counter               :  1,
+                      update_vld                                              :  1,
+                      update_receive_queue_number                             :  1,
+                      rx_reo_queue_desc_addr_39_32                            :  8;
+             uint32_t ignore_ampdu_flag                                       :  1,
+                      pn_handling_enable                                      :  1,
+                      pn_shall_be_uneven                                      :  1,
+                      pn_shall_be_even                                        :  1,
+                      pn_check_needed                                         :  1,
+                      oor_mode                                                :  1,
+                      chk_2k_mode                                             :  1,
+                      rty                                                     :  1,
+                      bar                                                     :  1,
+                      ac                                                      :  2,
+                      soft_reorder_enable                                     :  1,
+                      disable_duplicate_detection                             :  1,
+                      associated_link_descriptor_counter                      :  2,
+                      vld                                                     :  1,
+                      receive_queue_number                                    : 16;
+             uint32_t reserved_4a                                             :  3,
+                      flush_from_cache                                        :  1,
+                      pn_valid                                                :  1,
+                      pn_error_detected_flag                                  :  1,
+                      seq_2k_error_detected_flag                              :  1,
+                      ssn                                                     : 12,
+                      svld                                                    :  1,
+                      pn_size                                                 :  2,
+                      ba_window_size                                          : 10;
+             uint32_t pn_31_0                                                 : 32;
+             uint32_t pn_63_32                                                : 32;
+             uint32_t pn_95_64                                                : 32;
+             uint32_t pn_127_96                                               : 32;
+             uint32_t tlv64_padding                                           : 32;
 #endif
 };
 

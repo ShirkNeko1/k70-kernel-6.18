@@ -254,4 +254,3 @@ wlan_hdd_mpta_helper_enable(struct coex_config_params *coex_cfg_params,
 
 	return 0;
 }
-

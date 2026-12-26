@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _HT_SIG_INFO_H_
 #define _HT_SIG_INFO_H_
@@ -28,39 +28,39 @@
 
 struct ht_sig_info {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t mcs                                                     :  7,  
-                      cbw                                                     :  1,  
-                      length                                                  : 16,  
-                      reserved_0                                              :  8;  
-             uint32_t smoothing                                               :  1,  
-                      not_sounding                                            :  1,  
-                      ht_reserved                                             :  1,  
-                      aggregation                                             :  1,  
-                      stbc                                                    :  2,  
-                      fec_coding                                              :  1,  
-                      short_gi                                                :  1,  
-                      num_ext_sp_str                                          :  2,  
-                      crc                                                     :  8,  
-                      signal_tail                                             :  6,  
-                      reserved_1                                              :  7,  
-                      rx_integrity_check_passed                               :  1;  
+             uint32_t mcs                                                     :  7,
+                      cbw                                                     :  1,
+                      length                                                  : 16,
+                      reserved_0                                              :  8;
+             uint32_t smoothing                                               :  1,
+                      not_sounding                                            :  1,
+                      ht_reserved                                             :  1,
+                      aggregation                                             :  1,
+                      stbc                                                    :  2,
+                      fec_coding                                              :  1,
+                      short_gi                                                :  1,
+                      num_ext_sp_str                                          :  2,
+                      crc                                                     :  8,
+                      signal_tail                                             :  6,
+                      reserved_1                                              :  7,
+                      rx_integrity_check_passed                               :  1;
 #else
-             uint32_t reserved_0                                              :  8,  
-                      length                                                  : 16,  
-                      cbw                                                     :  1,  
-                      mcs                                                     :  7;  
-             uint32_t rx_integrity_check_passed                               :  1,  
-                      reserved_1                                              :  7,  
-                      signal_tail                                             :  6,  
-                      crc                                                     :  8,  
-                      num_ext_sp_str                                          :  2,  
-                      short_gi                                                :  1,  
-                      fec_coding                                              :  1,  
-                      stbc                                                    :  2,  
-                      aggregation                                             :  1,  
-                      ht_reserved                                             :  1,  
-                      not_sounding                                            :  1,  
-                      smoothing                                               :  1;  
+             uint32_t reserved_0                                              :  8,
+                      length                                                  : 16,
+                      cbw                                                     :  1,
+                      mcs                                                     :  7;
+             uint32_t rx_integrity_check_passed                               :  1,
+                      reserved_1                                              :  7,
+                      signal_tail                                             :  6,
+                      crc                                                     :  8,
+                      num_ext_sp_str                                          :  2,
+                      short_gi                                                :  1,
+                      fec_coding                                              :  1,
+                      stbc                                                    :  2,
+                      aggregation                                             :  1,
+                      ht_reserved                                             :  1,
+                      not_sounding                                            :  1,
+                      smoothing                                               :  1;
 #endif
 };
 

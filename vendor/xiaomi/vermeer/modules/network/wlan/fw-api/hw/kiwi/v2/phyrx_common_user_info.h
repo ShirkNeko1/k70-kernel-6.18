@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _PHYRX_COMMON_USER_INFO_H_
 #define _PHYRX_COMMON_USER_INFO_H_
@@ -30,45 +30,45 @@
 
 struct phyrx_common_user_info {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t receive_duration                                        : 16,  
-                      reserved_0a                                             : 16;  
-             uint32_t u_sig_puncture_pattern_encoding                         :  6,  
-                      reserved_1a                                             : 26;  
-             uint32_t eht_ppdu_type                                           :  2,  
-                      bss_color_id                                            :  6,  
-                      dl_ul_flag                                              :  1,  
-                      txop_duration                                           :  7,  
-                      cp_setting                                              :  2,  
-                      ltf_size                                                :  2,  
-                      spatial_reuse                                           :  4,  
-                      rx_ndp                                                  :  1,  
-                      dot11be_su_extended                                     :  1,  
-                      reserved_2a                                             :  6;  
-             uint32_t eht_duplicate                                           :  2,  
-                      eht_sig_cmn_field_type                                  :  2,  
-                      doppler_indication                                      :  1,  
-                      sta_id                                                  : 11,  
-                      puncture_bitmap                                         : 16;  
+             uint32_t receive_duration                                        : 16,
+                      reserved_0a                                             : 16;
+             uint32_t u_sig_puncture_pattern_encoding                         :  6,
+                      reserved_1a                                             : 26;
+             uint32_t eht_ppdu_type                                           :  2,
+                      bss_color_id                                            :  6,
+                      dl_ul_flag                                              :  1,
+                      txop_duration                                           :  7,
+                      cp_setting                                              :  2,
+                      ltf_size                                                :  2,
+                      spatial_reuse                                           :  4,
+                      rx_ndp                                                  :  1,
+                      dot11be_su_extended                                     :  1,
+                      reserved_2a                                             :  6;
+             uint32_t eht_duplicate                                           :  2,
+                      eht_sig_cmn_field_type                                  :  2,
+                      doppler_indication                                      :  1,
+                      sta_id                                                  : 11,
+                      puncture_bitmap                                         : 16;
 #else
-             uint32_t reserved_0a                                             : 16,  
-                      receive_duration                                        : 16;  
-             uint32_t reserved_1a                                             : 26,  
-                      u_sig_puncture_pattern_encoding                         :  6;  
-             uint32_t reserved_2a                                             :  6,  
-                      dot11be_su_extended                                     :  1,  
-                      rx_ndp                                                  :  1,  
-                      spatial_reuse                                           :  4,  
-                      ltf_size                                                :  2,  
-                      cp_setting                                              :  2,  
-                      txop_duration                                           :  7,  
-                      dl_ul_flag                                              :  1,  
-                      bss_color_id                                            :  6,  
-                      eht_ppdu_type                                           :  2;  
-             uint32_t puncture_bitmap                                         : 16,  
-                      sta_id                                                  : 11,  
-                      doppler_indication                                      :  1,  
-                      eht_sig_cmn_field_type                                  :  2,  
-                      eht_duplicate                                           :  2;  
+             uint32_t reserved_0a                                             : 16,
+                      receive_duration                                        : 16;
+             uint32_t reserved_1a                                             : 26,
+                      u_sig_puncture_pattern_encoding                         :  6;
+             uint32_t reserved_2a                                             :  6,
+                      dot11be_su_extended                                     :  1,
+                      rx_ndp                                                  :  1,
+                      spatial_reuse                                           :  4,
+                      ltf_size                                                :  2,
+                      cp_setting                                              :  2,
+                      txop_duration                                           :  7,
+                      dl_ul_flag                                              :  1,
+                      bss_color_id                                            :  6,
+                      eht_ppdu_type                                           :  2;
+             uint32_t puncture_bitmap                                         : 16,
+                      sta_id                                                  : 11,
+                      doppler_indication                                      :  1,
+                      eht_sig_cmn_field_type                                  :  2,
+                      eht_duplicate                                           :  2;
 #endif
 };
 

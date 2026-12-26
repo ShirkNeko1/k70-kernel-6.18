@@ -91,4 +91,3 @@ hdd_cfr_disconnect(struct wlan_objmgr_vdev *vdev)
 }
 #endif /* WLAN_CFR_ENABLE */
 #endif /* _WLAN_HDD_CFR_H */
-

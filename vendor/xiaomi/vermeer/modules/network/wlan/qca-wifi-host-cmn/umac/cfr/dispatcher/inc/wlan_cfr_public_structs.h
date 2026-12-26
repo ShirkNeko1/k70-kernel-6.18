@@ -200,4 +200,3 @@ struct cfr_wlanconfig_param {
 };
 
 #endif /* _WLAN_CFR_PUBLIC_STRUCTS_H_ */
-

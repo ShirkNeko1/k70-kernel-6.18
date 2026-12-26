@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _RXPCU_PPDU_END_INFO_H_
 #define _RXPCU_PPDU_END_INFO_H_
@@ -33,155 +33,155 @@
 
 struct rxpcu_ppdu_end_info {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t wb_timestamp_lower_32                                   : 32;  
-             uint32_t wb_timestamp_upper_32                                   : 32;  
-             uint32_t rx_antenna                                              : 24,  
-                      tx_ht_vht_ack                                           :  1,  
-                      unsupported_mu_nc                                       :  1,  
-                      otp_txbf_disable                                        :  1,  
-                      previous_tlv_corrupted                                  :  1,  
-                      phyrx_abort_request_info_valid                          :  1,  
-                      macrx_abort_request_info_valid                          :  1,  
-                      reserved                                                :  2;  
-             uint32_t coex_bt_tx_from_start_of_rx                             :  1,  
-                      coex_bt_tx_after_start_of_rx                            :  1,  
-                      coex_wan_tx_from_start_of_rx                            :  1,  
-                      coex_wan_tx_after_start_of_rx                           :  1,  
-                      coex_wlan_tx_from_start_of_rx                           :  1,  
-                      coex_wlan_tx_after_start_of_rx                          :  1,  
-                      mpdu_delimiter_errors_seen                              :  1,  
-                      __reserved_g_0012                                                  :  2,  
-                      dialog_token                                            :  8,  
-                      follow_up_dialog_token                                  :  8,  
-                      bb_captured_channel                                     :  1,  
-                      bb_captured_reason                                      :  3,  
-                      bb_captured_timeout                                     :  1,  
-                      reserved_3                                              :  2;  
-             uint32_t before_mpdu_count_passing_fcs                           : 10,  
-                      before_mpdu_count_failing_fcs                           : 10,  
-                      after_mpdu_count_passing_fcs                            : 10,  
-                      reserved_4                                              :  2;  
-             uint32_t after_mpdu_count_failing_fcs                            : 10,  
-                      reserved_5                                              : 22;  
-             uint32_t phy_timestamp_tx_lower_32                               : 32;  
-             uint32_t phy_timestamp_tx_upper_32                               : 32;  
-             uint32_t bb_length                                               : 16,  
-                      bb_data                                                 :  1,  
-                      reserved_8                                              :  3,  
-                      first_bt_broadcast_status_details                       : 12;  
-             uint32_t rx_ppdu_duration                                        : 24,  
-                      reserved_9                                              :  8;  
-             uint32_t ast_index                                               : 16,  
-                      ast_index_valid                                         :  1,  
-                      reserved_10                                             :  3,  
-                      second_bt_broadcast_status_details                      : 12;  
+             uint32_t wb_timestamp_lower_32                                   : 32;
+             uint32_t wb_timestamp_upper_32                                   : 32;
+             uint32_t rx_antenna                                              : 24,
+                      tx_ht_vht_ack                                           :  1,
+                      unsupported_mu_nc                                       :  1,
+                      otp_txbf_disable                                        :  1,
+                      previous_tlv_corrupted                                  :  1,
+                      phyrx_abort_request_info_valid                          :  1,
+                      macrx_abort_request_info_valid                          :  1,
+                      reserved                                                :  2;
+             uint32_t coex_bt_tx_from_start_of_rx                             :  1,
+                      coex_bt_tx_after_start_of_rx                            :  1,
+                      coex_wan_tx_from_start_of_rx                            :  1,
+                      coex_wan_tx_after_start_of_rx                           :  1,
+                      coex_wlan_tx_from_start_of_rx                           :  1,
+                      coex_wlan_tx_after_start_of_rx                          :  1,
+                      mpdu_delimiter_errors_seen                              :  1,
+                      __reserved_g_0012                                                  :  2,
+                      dialog_token                                            :  8,
+                      follow_up_dialog_token                                  :  8,
+                      bb_captured_channel                                     :  1,
+                      bb_captured_reason                                      :  3,
+                      bb_captured_timeout                                     :  1,
+                      reserved_3                                              :  2;
+             uint32_t before_mpdu_count_passing_fcs                           : 10,
+                      before_mpdu_count_failing_fcs                           : 10,
+                      after_mpdu_count_passing_fcs                            : 10,
+                      reserved_4                                              :  2;
+             uint32_t after_mpdu_count_failing_fcs                            : 10,
+                      reserved_5                                              : 22;
+             uint32_t phy_timestamp_tx_lower_32                               : 32;
+             uint32_t phy_timestamp_tx_upper_32                               : 32;
+             uint32_t bb_length                                               : 16,
+                      bb_data                                                 :  1,
+                      reserved_8                                              :  3,
+                      first_bt_broadcast_status_details                       : 12;
+             uint32_t rx_ppdu_duration                                        : 24,
+                      reserved_9                                              :  8;
+             uint32_t ast_index                                               : 16,
+                      ast_index_valid                                         :  1,
+                      reserved_10                                             :  3,
+                      second_bt_broadcast_status_details                      : 12;
              struct   phyrx_abort_request_info                                  phyrx_abort_request_info_details;
              struct   macrx_abort_request_info                                  macrx_abort_request_info_details;
-             uint16_t pre_bt_broadcast_status_details                         : 12,  
-                      reserved_12a                                            :  4;  
-             uint32_t non_qos_sn_info_valid                                   :  1,  
-                      reserved_13a                                            :  5,  
-                      non_qos_sn_highest                                      : 12,  
-                      non_qos_sn_highest_retry_setting                        :  1,  
-                      non_qos_sn_lowest                                       : 12,  
-                      non_qos_sn_lowest_retry_setting                         :  1;  
-             uint32_t qos_sn_1_info_valid                                     :  1,  
-                      reserved_14a                                            :  1,  
-                      qos_sn_1_tid                                            :  4,  
-                      qos_sn_1_highest                                        : 12,  
-                      qos_sn_1_highest_retry_setting                          :  1,  
-                      qos_sn_1_lowest                                         : 12,  
-                      qos_sn_1_lowest_retry_setting                           :  1;  
-             uint32_t qos_sn_2_info_valid                                     :  1,  
-                      reserved_15a                                            :  1,  
-                      qos_sn_2_tid                                            :  4,  
-                      qos_sn_2_highest                                        : 12,  
-                      qos_sn_2_highest_retry_setting                          :  1,  
-                      qos_sn_2_lowest                                         : 12,  
-                      qos_sn_2_lowest_retry_setting                           :  1;  
+             uint16_t pre_bt_broadcast_status_details                         : 12,
+                      reserved_12a                                            :  4;
+             uint32_t non_qos_sn_info_valid                                   :  1,
+                      reserved_13a                                            :  5,
+                      non_qos_sn_highest                                      : 12,
+                      non_qos_sn_highest_retry_setting                        :  1,
+                      non_qos_sn_lowest                                       : 12,
+                      non_qos_sn_lowest_retry_setting                         :  1;
+             uint32_t qos_sn_1_info_valid                                     :  1,
+                      reserved_14a                                            :  1,
+                      qos_sn_1_tid                                            :  4,
+                      qos_sn_1_highest                                        : 12,
+                      qos_sn_1_highest_retry_setting                          :  1,
+                      qos_sn_1_lowest                                         : 12,
+                      qos_sn_1_lowest_retry_setting                           :  1;
+             uint32_t qos_sn_2_info_valid                                     :  1,
+                      reserved_15a                                            :  1,
+                      qos_sn_2_tid                                            :  4,
+                      qos_sn_2_highest                                        : 12,
+                      qos_sn_2_highest_retry_setting                          :  1,
+                      qos_sn_2_lowest                                         : 12,
+                      qos_sn_2_lowest_retry_setting                           :  1;
              struct   rxpcu_ppdu_end_layout_info                                rxpcu_ppdu_end_layout_details;
-             uint32_t corrupted_due_to_fifo_delay                             :  1,  
-                      qos_sn_1_more_frag_state                                :  1,  
-                      qos_sn_1_frag_num_state                                 :  4,  
-                      qos_sn_2_more_frag_state                                :  1,  
-                      qos_sn_2_frag_num_state                                 :  4,  
-                      reserved_26a                                            : 21;  
-             uint32_t rx_ppdu_end_marker                                      : 32;  
+             uint32_t corrupted_due_to_fifo_delay                             :  1,
+                      qos_sn_1_more_frag_state                                :  1,
+                      qos_sn_1_frag_num_state                                 :  4,
+                      qos_sn_2_more_frag_state                                :  1,
+                      qos_sn_2_frag_num_state                                 :  4,
+                      reserved_26a                                            : 21;
+             uint32_t rx_ppdu_end_marker                                      : 32;
 #else
-             uint32_t wb_timestamp_lower_32                                   : 32;  
-             uint32_t wb_timestamp_upper_32                                   : 32;  
-             uint32_t reserved                                                :  2,  
-                      macrx_abort_request_info_valid                          :  1,  
-                      phyrx_abort_request_info_valid                          :  1,  
-                      previous_tlv_corrupted                                  :  1,  
-                      otp_txbf_disable                                        :  1,  
-                      unsupported_mu_nc                                       :  1,  
-                      tx_ht_vht_ack                                           :  1,  
-                      rx_antenna                                              : 24;  
-             uint32_t reserved_3                                              :  2,  
-                      bb_captured_timeout                                     :  1,  
-                      bb_captured_reason                                      :  3,  
-                      bb_captured_channel                                     :  1,  
-                      follow_up_dialog_token                                  :  8,  
-                      dialog_token                                            :  8,  
-                      __reserved_g_0012                                                  :  2,  
-                      mpdu_delimiter_errors_seen                              :  1,  
-                      coex_wlan_tx_after_start_of_rx                          :  1,  
-                      coex_wlan_tx_from_start_of_rx                           :  1,  
-                      coex_wan_tx_after_start_of_rx                           :  1,  
-                      coex_wan_tx_from_start_of_rx                            :  1,  
-                      coex_bt_tx_after_start_of_rx                            :  1,  
-                      coex_bt_tx_from_start_of_rx                             :  1;  
-             uint32_t reserved_4                                              :  2,  
-                      after_mpdu_count_passing_fcs                            : 10,  
-                      before_mpdu_count_failing_fcs                           : 10,  
-                      before_mpdu_count_passing_fcs                           : 10;  
-             uint32_t reserved_5                                              : 22,  
-                      after_mpdu_count_failing_fcs                            : 10;  
-             uint32_t phy_timestamp_tx_lower_32                               : 32;  
-             uint32_t phy_timestamp_tx_upper_32                               : 32;  
-             uint32_t first_bt_broadcast_status_details                       : 12,  
-                      reserved_8                                              :  3,  
-                      bb_data                                                 :  1,  
-                      bb_length                                               : 16;  
-             uint32_t reserved_9                                              :  8,  
-                      rx_ppdu_duration                                        : 24;  
-             uint32_t second_bt_broadcast_status_details                      : 12,  
-                      reserved_10                                             :  3,  
-                      ast_index_valid                                         :  1,  
-                      ast_index                                               : 16;  
+             uint32_t wb_timestamp_lower_32                                   : 32;
+             uint32_t wb_timestamp_upper_32                                   : 32;
+             uint32_t reserved                                                :  2,
+                      macrx_abort_request_info_valid                          :  1,
+                      phyrx_abort_request_info_valid                          :  1,
+                      previous_tlv_corrupted                                  :  1,
+                      otp_txbf_disable                                        :  1,
+                      unsupported_mu_nc                                       :  1,
+                      tx_ht_vht_ack                                           :  1,
+                      rx_antenna                                              : 24;
+             uint32_t reserved_3                                              :  2,
+                      bb_captured_timeout                                     :  1,
+                      bb_captured_reason                                      :  3,
+                      bb_captured_channel                                     :  1,
+                      follow_up_dialog_token                                  :  8,
+                      dialog_token                                            :  8,
+                      __reserved_g_0012                                                  :  2,
+                      mpdu_delimiter_errors_seen                              :  1,
+                      coex_wlan_tx_after_start_of_rx                          :  1,
+                      coex_wlan_tx_from_start_of_rx                           :  1,
+                      coex_wan_tx_after_start_of_rx                           :  1,
+                      coex_wan_tx_from_start_of_rx                            :  1,
+                      coex_bt_tx_after_start_of_rx                            :  1,
+                      coex_bt_tx_from_start_of_rx                             :  1;
+             uint32_t reserved_4                                              :  2,
+                      after_mpdu_count_passing_fcs                            : 10,
+                      before_mpdu_count_failing_fcs                           : 10,
+                      before_mpdu_count_passing_fcs                           : 10;
+             uint32_t reserved_5                                              : 22,
+                      after_mpdu_count_failing_fcs                            : 10;
+             uint32_t phy_timestamp_tx_lower_32                               : 32;
+             uint32_t phy_timestamp_tx_upper_32                               : 32;
+             uint32_t first_bt_broadcast_status_details                       : 12,
+                      reserved_8                                              :  3,
+                      bb_data                                                 :  1,
+                      bb_length                                               : 16;
+             uint32_t reserved_9                                              :  8,
+                      rx_ppdu_duration                                        : 24;
+             uint32_t second_bt_broadcast_status_details                      : 12,
+                      reserved_10                                             :  3,
+                      ast_index_valid                                         :  1,
+                      ast_index                                               : 16;
              struct   phyrx_abort_request_info                                  phyrx_abort_request_info_details;
-             uint32_t reserved_12a                                            :  4,  
-                      pre_bt_broadcast_status_details                         : 12;  
+             uint32_t reserved_12a                                            :  4,
+                      pre_bt_broadcast_status_details                         : 12;
              struct   macrx_abort_request_info                                  macrx_abort_request_info_details;
-             uint32_t non_qos_sn_lowest_retry_setting                         :  1,  
-                      non_qos_sn_lowest                                       : 12,  
-                      non_qos_sn_highest_retry_setting                        :  1,  
-                      non_qos_sn_highest                                      : 12,  
-                      reserved_13a                                            :  5,  
-                      non_qos_sn_info_valid                                   :  1;  
-             uint32_t qos_sn_1_lowest_retry_setting                           :  1,  
-                      qos_sn_1_lowest                                         : 12,  
-                      qos_sn_1_highest_retry_setting                          :  1,  
-                      qos_sn_1_highest                                        : 12,  
-                      qos_sn_1_tid                                            :  4,  
-                      reserved_14a                                            :  1,  
-                      qos_sn_1_info_valid                                     :  1;  
-             uint32_t qos_sn_2_lowest_retry_setting                           :  1,  
-                      qos_sn_2_lowest                                         : 12,  
-                      qos_sn_2_highest_retry_setting                          :  1,  
-                      qos_sn_2_highest                                        : 12,  
-                      qos_sn_2_tid                                            :  4,  
-                      reserved_15a                                            :  1,  
-                      qos_sn_2_info_valid                                     :  1;  
+             uint32_t non_qos_sn_lowest_retry_setting                         :  1,
+                      non_qos_sn_lowest                                       : 12,
+                      non_qos_sn_highest_retry_setting                        :  1,
+                      non_qos_sn_highest                                      : 12,
+                      reserved_13a                                            :  5,
+                      non_qos_sn_info_valid                                   :  1;
+             uint32_t qos_sn_1_lowest_retry_setting                           :  1,
+                      qos_sn_1_lowest                                         : 12,
+                      qos_sn_1_highest_retry_setting                          :  1,
+                      qos_sn_1_highest                                        : 12,
+                      qos_sn_1_tid                                            :  4,
+                      reserved_14a                                            :  1,
+                      qos_sn_1_info_valid                                     :  1;
+             uint32_t qos_sn_2_lowest_retry_setting                           :  1,
+                      qos_sn_2_lowest                                         : 12,
+                      qos_sn_2_highest_retry_setting                          :  1,
+                      qos_sn_2_highest                                        : 12,
+                      qos_sn_2_tid                                            :  4,
+                      reserved_15a                                            :  1,
+                      qos_sn_2_info_valid                                     :  1;
              struct   rxpcu_ppdu_end_layout_info                                rxpcu_ppdu_end_layout_details;
-             uint32_t reserved_26a                                            : 21,  
-                      qos_sn_2_frag_num_state                                 :  4,  
-                      qos_sn_2_more_frag_state                                :  1,  
-                      qos_sn_1_frag_num_state                                 :  4,  
-                      qos_sn_1_more_frag_state                                :  1,  
-                      corrupted_due_to_fifo_delay                             :  1;  
-             uint32_t rx_ppdu_end_marker                                      : 32;  
+             uint32_t reserved_26a                                            : 21,
+                      qos_sn_2_frag_num_state                                 :  4,
+                      qos_sn_2_more_frag_state                                :  1,
+                      qos_sn_1_frag_num_state                                 :  4,
+                      qos_sn_1_more_frag_state                                :  1,
+                      corrupted_due_to_fifo_delay                             :  1;
+             uint32_t rx_ppdu_end_marker                                      : 32;
 #endif
 };
 

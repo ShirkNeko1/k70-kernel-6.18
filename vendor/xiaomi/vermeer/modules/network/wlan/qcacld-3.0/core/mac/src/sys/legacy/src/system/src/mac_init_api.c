@@ -210,4 +210,3 @@ void mac_register_bcn_report_send_cb(struct mac_context *mac,
 	mac->lim.sme_bcn_rcv_callback = cb;
 }
 #endif
-

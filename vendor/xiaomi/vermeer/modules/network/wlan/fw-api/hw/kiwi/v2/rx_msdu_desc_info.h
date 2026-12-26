@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _RX_MSDU_DESC_INFO_H_
 #define _RX_MSDU_DESC_INFO_H_
@@ -28,41 +28,41 @@
 
 struct rx_msdu_desc_info {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t first_msdu_in_mpdu_flag                                 :  1,  
-                      last_msdu_in_mpdu_flag                                  :  1,  
-                      msdu_continuation                                       :  1,  
-                      msdu_length                                             : 14,  
-                      msdu_drop                                               :  1,  
-                      sa_is_valid                                             :  1,  
-                      da_is_valid                                             :  1,  
-                      da_is_mcbc                                              :  1,  
-                      l3_header_padding_msb                                   :  1,  
-                      tcp_udp_chksum_fail                                     :  1,  
-                      ip_chksum_fail                                          :  1,  
-                      fr_ds                                                   :  1,  
-                      to_ds                                                   :  1,  
-                      intra_bss                                               :  1,  
-                      dest_chip_id                                            :  2,  
-                      decap_format                                            :  2,  
-                      reserved_0a                                             :  1;  
+             uint32_t first_msdu_in_mpdu_flag                                 :  1,
+                      last_msdu_in_mpdu_flag                                  :  1,
+                      msdu_continuation                                       :  1,
+                      msdu_length                                             : 14,
+                      msdu_drop                                               :  1,
+                      sa_is_valid                                             :  1,
+                      da_is_valid                                             :  1,
+                      da_is_mcbc                                              :  1,
+                      l3_header_padding_msb                                   :  1,
+                      tcp_udp_chksum_fail                                     :  1,
+                      ip_chksum_fail                                          :  1,
+                      fr_ds                                                   :  1,
+                      to_ds                                                   :  1,
+                      intra_bss                                               :  1,
+                      dest_chip_id                                            :  2,
+                      decap_format                                            :  2,
+                      reserved_0a                                             :  1;
 #else
-             uint32_t reserved_0a                                             :  1,  
-                      decap_format                                            :  2,  
-                      dest_chip_id                                            :  2,  
-                      intra_bss                                               :  1,  
-                      to_ds                                                   :  1,  
-                      fr_ds                                                   :  1,  
-                      ip_chksum_fail                                          :  1,  
-                      tcp_udp_chksum_fail                                     :  1,  
-                      l3_header_padding_msb                                   :  1,  
-                      da_is_mcbc                                              :  1,  
-                      da_is_valid                                             :  1,  
-                      sa_is_valid                                             :  1,  
-                      msdu_drop                                               :  1,  
-                      msdu_length                                             : 14,  
-                      msdu_continuation                                       :  1,  
-                      last_msdu_in_mpdu_flag                                  :  1,  
-                      first_msdu_in_mpdu_flag                                 :  1;  
+             uint32_t reserved_0a                                             :  1,
+                      decap_format                                            :  2,
+                      dest_chip_id                                            :  2,
+                      intra_bss                                               :  1,
+                      to_ds                                                   :  1,
+                      fr_ds                                                   :  1,
+                      ip_chksum_fail                                          :  1,
+                      tcp_udp_chksum_fail                                     :  1,
+                      l3_header_padding_msb                                   :  1,
+                      da_is_mcbc                                              :  1,
+                      da_is_valid                                             :  1,
+                      sa_is_valid                                             :  1,
+                      msdu_drop                                               :  1,
+                      msdu_length                                             : 14,
+                      msdu_continuation                                       :  1,
+                      last_msdu_in_mpdu_flag                                  :  1,
+                      first_msdu_in_mpdu_flag                                 :  1;
 #endif
 };
 

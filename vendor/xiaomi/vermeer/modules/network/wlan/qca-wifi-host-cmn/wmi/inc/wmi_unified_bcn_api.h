@@ -40,4 +40,3 @@ QDF_STATUS
 wmi_unified_bcn_buf_ll_cmd(wmi_unified_t wmi_handle,
 			   wmi_bcn_send_from_host_cmd_fixed_param * param);
 #endif
-

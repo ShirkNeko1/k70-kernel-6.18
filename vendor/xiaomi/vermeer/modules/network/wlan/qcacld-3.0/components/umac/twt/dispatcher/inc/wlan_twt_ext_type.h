@@ -34,4 +34,3 @@
 typedef struct twt_mc_cfg_params psoc_twt_ext_cfg_params_t;
 
 #endif /* __WLAN_TWT_EXT_TYPE_H__ */
-

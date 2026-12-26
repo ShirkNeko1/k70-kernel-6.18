@@ -91,4 +91,3 @@ void ol_ll_pdev_tx_unlock(void *);
 
 #endif /* !QCA_OL_TX_PDEV_LOCK */
 #endif
-

@@ -651,4 +651,3 @@ uint32_t dsc_unit_test(void)
 
 	return errors;
 }
-

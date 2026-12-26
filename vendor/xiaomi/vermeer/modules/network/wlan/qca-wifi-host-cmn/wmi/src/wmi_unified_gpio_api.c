@@ -37,4 +37,3 @@ QDF_STATUS wmi_unified_gpio_output_cmd_send(wmi_unified_t wmi_handle,
 
 	return QDF_STATUS_E_FAILURE;
 }
-

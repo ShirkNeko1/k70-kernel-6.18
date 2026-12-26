@@ -2534,7 +2534,10 @@ static int _wlan_hdd_cfg80211_resume_wlan(struct wiphy *wiphy)
 	if (errno)
 		return errno;
 
+	/* Cover queue changes outside the hdd_wlan_suspended interval. */
+	WRITE_ONCE(hdd_ctx->tx_pm_transition, true);
 	errno = __wlan_hdd_cfg80211_resume_wlan(wiphy);
+	WRITE_ONCE(hdd_ctx->tx_pm_transition, false);
 
 	/* It may happen during cfg80211 suspend this timer is stopped.
 	 * This means that if
@@ -2741,7 +2744,8 @@ static int __wlan_hdd_cfg80211_suspend_wlan(struct wiphy *wiphy,
 		hdd_adapter_dev_put_debug(adapter, dbgid);
 	}
 
-	hdd_pause_ns(hdd_ctx);
+	if (hdd_pause_ns(hdd_ctx))
+		return -EAGAIN;
 
 	/*
 	 * Suspend all components registered to pmo, abort ongoing scan and
@@ -2750,6 +2754,8 @@ static int __wlan_hdd_cfg80211_suspend_wlan(struct wiphy *wiphy,
 	if (ucfg_pmo_suspend_all_components(hdd_ctx->psoc,
 					    QDF_SYSTEM_SUSPEND)) {
 		hdd_err("Some components not ready to suspend!");
+		/* No cfg80211 resume callback follows a rejected suspend. */
+		hdd_unpause_ns(hdd_ctx);
 		return -EAGAIN;
 	}
 
@@ -2887,7 +2893,10 @@ static int _wlan_hdd_cfg80211_suspend_wlan(struct wiphy *wiphy,
 	if (errno)
 		return errno;
 
+	/* Cover queue changes outside the hdd_wlan_suspended interval. */
+	WRITE_ONCE(hdd_ctx->tx_pm_transition, true);
 	errno = __wlan_hdd_cfg80211_suspend_wlan(wiphy, wow);
+	WRITE_ONCE(hdd_ctx->tx_pm_transition, false);
 	if (errno) {
 		qdf_runtime_pm_allow_suspend(suspend_lock);
 		return errno;

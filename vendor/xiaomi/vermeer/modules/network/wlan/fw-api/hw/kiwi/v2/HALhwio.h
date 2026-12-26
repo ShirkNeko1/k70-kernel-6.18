@@ -173,7 +173,7 @@
 #define __msmhwio_physi(hwiosym, index)                         HWIO_##hwiosym##_PHYS(index)
 #define __msmhwio_physi2(hwiosym, idx1, idx2)                   HWIO_##hwiosym##_PHYS(idx1, idx2)
 #define __msmhwio_physi3(hwiosym, idx1, idx2, idx3)             HWIO_##hwiosym##_PHYS(idx1, idx2, idx3)
-#define __msmhwio_offs(hwiosym)                                 HWIO_##hwiosym##_OFFS 
+#define __msmhwio_offs(hwiosym)                                 HWIO_##hwiosym##_OFFS
 #define __msmhwio_offsi(hwiosym, index)                         HWIO_##hwiosym##_OFFS(index)
 #define __msmhwio_offsi2(hwiosym, idx1, idx2)                   HWIO_##hwiosym##_OFFS(idx1, idx2)
 #define __msmhwio_offsi3(hwiosym, idx1, idx2, idx3)             HWIO_##hwiosym##_OFFS(idx1, idx2, idx3)
@@ -207,13 +207,13 @@
                                                                                 HWIO_##hwiosym##_OUTM(base, mask1, val1); \
                                                                                 HWIO_##hwiosym##_OUTM(base, mask2, val2); \
                                                                                 HWIO_##hwiosym##_OUTM(base, mask3, val3); \
-                                                                               }  
+                                                                               }
 #define __msmhwio_outxm4(base, hwiosym, mask1, mask2, mask3, mask4, val1, val2, val3, val4) { \
                                                                                 HWIO_##hwiosym##_OUTM(base, mask1, val1); \
                                                                                 HWIO_##hwiosym##_OUTM(base, mask2, val2); \
                                                                                 HWIO_##hwiosym##_OUTM(base, mask3, val3); \
                                                                                 HWIO_##hwiosym##_OUTM(base, mask4, val4); \
-                                                                               } 
+                                                                               }
 
 #define __msmhwio_outxmi(base, hwiosym, index, mask, val)             HWIO_##hwiosym##_OUTMI(base, index, mask, val)
 #define __msmhwio_outxmi2(base, hwiosym, idx1, idx2, mask, val)       HWIO_##hwiosym##_OUTMI2(base, idx1, idx2, mask, val)
@@ -246,7 +246,7 @@
 #undef  __outpw
 #undef  __outpdw
 
-#define  __inp(port)          __inp_extern(port)         
+#define  __inp(port)          __inp_extern(port)
 #define  __inpw(port)         __inpw_extern(port)
 #define  __inpdw(port)        __inpdw_extern(port)
 #define  __outp(port, val)    __outp_extern(port, val)
@@ -260,10 +260,10 @@ extern void    __outp_extern     ( uint32 nAddr, uint8  nData );
 extern void    __outpw_extern    ( uint32 nAddr, uint16 nData );
 extern void    __outpdw_extern   ( uint32 nAddr, uint32 nData );
 
-#endif  
+#endif
 
 #define in_byte(addr)               (__inp(addr))
-#define in_byte_masked(addr, mask)  (__inp(addr) & (mask)) 
+#define in_byte_masked(addr, mask)  (__inp(addr) & (mask))
 #define out_byte(addr, val)         __outp(addr,val)
 #define out_byte_masked(io, mask, val, shadow)  \
   HWIO_INTLOCK();    \

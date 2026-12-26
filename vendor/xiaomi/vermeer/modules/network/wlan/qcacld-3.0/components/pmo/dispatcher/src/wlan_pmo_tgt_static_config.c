@@ -119,4 +119,3 @@ QDF_STATUS pmo_tgt_send_action_frame_pattern_req(
 out:
 	return status;
 }
-

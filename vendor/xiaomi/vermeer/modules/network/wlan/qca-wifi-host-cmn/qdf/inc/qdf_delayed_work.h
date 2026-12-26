@@ -139,4 +139,3 @@ static inline void qdf_delayed_work_feature_deinit(void) { }
 #endif /* WLAN_DELAYED_WORK_DEBUG */
 
 #endif /* __QDF_DELAYED_WORK_H */
-

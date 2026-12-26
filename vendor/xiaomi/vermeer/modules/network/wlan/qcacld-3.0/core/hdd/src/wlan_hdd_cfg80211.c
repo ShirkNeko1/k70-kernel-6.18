@@ -14579,7 +14579,7 @@ static int hdd_set_t2lm_negotiation_support(struct wlan_hdd_link_info *link_info
 	wlan_mlme_set_t2lm_negotiation_supported(hdd_ctx->psoc,
 						 t2lm_support);
 	if (mac_ctx->usr_eht_testbed_cfg &&
-	    t2lm_support != T2LM_NEGOTIATION_DISABLED) {
+	    t2lm_support != WLAN_T2LM_DISABLE) {
 		hdd_debug("clear user disabled roaming for eht testbed");
 		ucfg_clear_user_disabled_roaming(hdd_ctx->psoc,
 						 link_info->vdev_id);
@@ -36163,40 +36163,194 @@ int wlan_hdd_cfg80211_set_action_oui(struct wiphy *wiphy,
 }
 #endif
 
+/*
+ * k618: the cfg80211 ops whose types changed between 6.12 and 6.18 (diff of the two GKI headers):
+ * keys and stations take the wireless_dev, wiphy parameters / TX power / antennas a radio index,
+ * TX power a link id, remain-on-channel an rx address, link reconfiguration one request struct.
+ * kCFI traps an op called through a pointer of another type, so each is a wrapper of the 6.18 type
+ * around the release's own (6.12-form) function. Every interface this driver registers has a
+ * net_device; a wdev without one is refused.
+ */
+static int k618_add_key(struct wiphy *wiphy, struct wireless_dev *wdev,
+			int link_id, u8 key_index, bool pairwise,
+			const u8 *mac_addr, struct key_params *params)
+{
+	if (!wdev->netdev)
+		return -EOPNOTSUPP;
+	return wlan_hdd_cfg80211_add_key(wiphy, wdev->netdev, link_id,
+					 key_index, pairwise, mac_addr, params);
+}
+
+static int k618_get_key(struct wiphy *wiphy, struct wireless_dev *wdev,
+			int link_id, u8 key_index, bool pairwise,
+			const u8 *mac_addr, void *cookie,
+			void (*callback)(void *cookie, struct key_params *))
+{
+	if (!wdev->netdev)
+		return -EOPNOTSUPP;
+	return wlan_hdd_cfg80211_get_key(wiphy, wdev->netdev, link_id,
+					 key_index, pairwise, mac_addr,
+					 cookie, callback);
+}
+
+static int k618_del_key(struct wiphy *wiphy, struct wireless_dev *wdev,
+			int link_id, u8 key_index, bool pairwise,
+			const u8 *mac_addr)
+{
+	if (!wdev->netdev)
+		return -EOPNOTSUPP;
+	return wlan_hdd_cfg80211_del_key(wiphy, wdev->netdev, link_id,
+					 key_index, pairwise, mac_addr);
+}
+
+static int k618_set_default_mgmt_key(struct wiphy *wiphy,
+				     struct wireless_dev *wdev,
+				     int link_id, u8 key_index)
+{
+	if (!wdev->netdev)
+		return -EOPNOTSUPP;
+	return wlan_hdd_set_default_mgmt_key(wiphy, wdev->netdev, link_id,
+					     key_index);
+}
+
+static int k618_set_default_beacon_key(struct wiphy *wiphy,
+				       struct wireless_dev *wdev,
+				       int link_id, u8 key_index)
+{
+	if (!wdev->netdev)
+		return -EOPNOTSUPP;
+	return wlan_hdd_cfg80211_set_default_beacon_key(wiphy, wdev->netdev,
+							link_id, key_index);
+}
+
+static int k618_add_station(struct wiphy *wiphy, struct wireless_dev *wdev,
+			    const u8 *mac, struct station_parameters *params)
+{
+	if (!wdev->netdev)
+		return -EOPNOTSUPP;
+	return wlan_hdd_cfg80211_add_station(wiphy, wdev->netdev, mac, params);
+}
+
+static int k618_del_station(struct wiphy *wiphy, struct wireless_dev *wdev,
+			    struct station_del_parameters *params)
+{
+	if (!wdev->netdev)
+		return -EOPNOTSUPP;
+	return wlan_hdd_cfg80211_del_station(wiphy, wdev->netdev, params);
+}
+
+static int k618_change_station(struct wiphy *wiphy, struct wireless_dev *wdev,
+			       const u8 *mac, struct station_parameters *params)
+{
+	if (!wdev->netdev)
+		return -EOPNOTSUPP;
+	return wlan_hdd_change_station(wiphy, wdev->netdev, mac, params);
+}
+
+static int k618_get_station(struct wiphy *wiphy, struct wireless_dev *wdev,
+			    const u8 *mac, struct station_info *sinfo)
+{
+	if (!wdev->netdev)
+		return -EOPNOTSUPP;
+	return wlan_hdd_cfg80211_get_station(wiphy, wdev->netdev, mac, sinfo);
+}
+
+static int k618_dump_station(struct wiphy *wiphy, struct wireless_dev *wdev,
+			     int idx, u8 *mac, struct station_info *sinfo)
+{
+	if (!wdev->netdev)
+		return -EOPNOTSUPP;
+	return wlan_hdd_cfg80211_dump_station(wiphy, wdev->netdev, idx, mac,
+					      sinfo);
+}
+
+static int k618_set_wiphy_params(struct wiphy *wiphy, int radio_idx,
+				 u32 changed)
+{
+	return wlan_hdd_cfg80211_set_wiphy_params(wiphy, changed);
+}
+
+static int k618_set_tx_power(struct wiphy *wiphy, struct wireless_dev *wdev,
+			     int radio_idx, enum nl80211_tx_power_setting type,
+			     int mbm)
+{
+	return wlan_hdd_cfg80211_set_txpower(wiphy, wdev, type, mbm);
+}
+
+static int k618_get_tx_power(struct wiphy *wiphy, struct wireless_dev *wdev,
+			     int radio_idx, unsigned int link_id, int *dbm)
+{
+	return wlan_hdd_cfg80211_get_txpower(wiphy, wdev, link_id, dbm);
+}
+
+static int k618_remain_on_channel(struct wiphy *wiphy,
+				  struct wireless_dev *wdev,
+				  struct ieee80211_channel *chan,
+				  unsigned int duration, u64 *cookie,
+				  const u8 *rx_addr)
+{
+	if (rx_addr)
+		return -EOPNOTSUPP;
+	return wlan_hdd_cfg80211_remain_on_channel(wiphy, wdev, chan, duration,
+						   cookie);
+}
+
+static int k618_set_antenna(struct wiphy *wiphy, int radio_idx,
+			    u32 tx_ant, u32 rx_ant)
+{
+	return wlan_hdd_cfg80211_set_chainmask(wiphy, tx_ant, rx_ant);
+}
+
+static int k618_get_antenna(struct wiphy *wiphy, int radio_idx,
+			    u32 *tx_ant, u32 *rx_ant)
+{
+	return wlan_hdd_cfg80211_get_chainmask(wiphy, tx_ant, rx_ant);
+}
+
+#if defined(WLAN_FEATURE_11BE_MLO) && \
+defined(CFG80211_SETUP_LINK_RECONFIG_SUPPORT)
+static int k618_assoc_ml_reconf(struct wiphy *wiphy, struct net_device *dev,
+				struct cfg80211_ml_reconf_req *req)
+{
+	return wlan_hdd_cfg80211_setup_link_reconfig(wiphy, dev, req->add_links,
+						     req->rem_links);
+}
+#endif
+
 static struct cfg80211_ops wlan_hdd_cfg80211_ops = {
 	.add_virtual_intf = wlan_hdd_add_virtual_intf,
 	.del_virtual_intf = wlan_hdd_del_virtual_intf,
 	.change_virtual_intf = wlan_hdd_cfg80211_change_iface,
-	.change_station = wlan_hdd_change_station,
+	.change_station = k618_change_station,
 	.start_ap = wlan_hdd_cfg80211_start_ap,
 	.change_beacon = wlan_hdd_cfg80211_change_beacon,
 	.stop_ap = wlan_hdd_cfg80211_stop_ap,
 	.change_bss = wlan_hdd_cfg80211_change_bss,
-	.add_key = wlan_hdd_cfg80211_add_key,
-	.get_key = wlan_hdd_cfg80211_get_key,
-	.del_key = wlan_hdd_cfg80211_del_key,
+	.add_key = k618_add_key,
+	.get_key = k618_get_key,
+	.del_key = k618_del_key,
 	.set_default_key = wlan_hdd_cfg80211_set_default_key,
 	.scan = wlan_hdd_cfg80211_scan,
 	.connect = wlan_hdd_cfg80211_connect,
 	.disconnect = wlan_hdd_cfg80211_disconnect,
-	.set_wiphy_params = wlan_hdd_cfg80211_set_wiphy_params,
-	.set_tx_power = wlan_hdd_cfg80211_set_txpower,
-	.get_tx_power = wlan_hdd_cfg80211_get_txpower,
-	.remain_on_channel = wlan_hdd_cfg80211_remain_on_channel,
+	.set_wiphy_params = k618_set_wiphy_params,
+	.set_tx_power = k618_set_tx_power,
+	.get_tx_power = k618_get_tx_power,
+	.remain_on_channel = k618_remain_on_channel,
 	.cancel_remain_on_channel = wlan_hdd_cfg80211_cancel_remain_on_channel,
 	.mgmt_tx = wlan_hdd_mgmt_tx,
 	.mgmt_tx_cancel_wait = wlan_hdd_cfg80211_mgmt_tx_cancel_wait,
-	.set_default_mgmt_key = wlan_hdd_set_default_mgmt_key,
+	.set_default_mgmt_key = k618_set_default_mgmt_key,
 #if defined (CFG80211_BIGTK_CONFIGURATION_SUPPORT) || \
 	    (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 7, 0))
-	.set_default_beacon_key = wlan_hdd_cfg80211_set_default_beacon_key,
+	.set_default_beacon_key = k618_set_default_beacon_key,
 #endif
 	.set_txq_params = wlan_hdd_set_txq_params,
-	.dump_station = wlan_hdd_cfg80211_dump_station,
-	.get_station = wlan_hdd_cfg80211_get_station,
+	.dump_station = k618_dump_station,
+	.get_station = k618_get_station,
 	.set_power_mgmt = wlan_hdd_cfg80211_set_power_mgmt,
-	.del_station = wlan_hdd_cfg80211_del_station,
-	.add_station = wlan_hdd_cfg80211_add_station,
+	.del_station = k618_del_station,
+	.add_station = k618_add_station,
 	.set_pmksa = wlan_hdd_cfg80211_set_pmksa,
 	.del_pmksa = wlan_hdd_cfg80211_del_pmksa,
 	.flush_pmksa = wlan_hdd_cfg80211_flush_pmksa,
@@ -36255,8 +36409,8 @@ static struct cfg80211_ops wlan_hdd_cfg80211_ops = {
 	.del_nan_func = wlan_hdd_cfg80211_del_nan_func,
 	.nan_change_conf = wlan_hdd_cfg80211_nan_change_conf,
 #endif
-	.set_antenna = wlan_hdd_cfg80211_set_chainmask,
-	.get_antenna = wlan_hdd_cfg80211_get_chainmask,
+	.set_antenna = k618_set_antenna,
+	.get_antenna = k618_get_antenna,
 	.get_channel = wlan_hdd_cfg80211_get_channel,
 	.set_bitrate_mask = wlan_hdd_cfg80211_set_bitrate_mask,
 	.tx_control_port = wlan_hdd_cfg80211_tx_control_port,
@@ -36277,6 +36431,6 @@ static struct cfg80211_ops wlan_hdd_cfg80211_ops = {
 #if defined(WLAN_FEATURE_11BE_MLO) && \
 defined(CFG80211_SETUP_LINK_RECONFIG_SUPPORT)
 	.assoc_ml_reconf =
-		wlan_hdd_cfg80211_setup_link_reconfig,
+		k618_assoc_ml_reconf,
 #endif
 };

@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _RX_RXPCU_CLASSIFICATION_OVERVIEW_H_
 #define _RX_RXPCU_CLASSIFICATION_OVERVIEW_H_
@@ -28,29 +28,29 @@
 
 struct rx_rxpcu_classification_overview {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t filter_pass_mpdus                                       :  1,  
-                      filter_pass_mpdus_fcs_ok                                :  1,  
-                      monitor_direct_mpdus                                    :  1,  
-                      monitor_direct_mpdus_fcs_ok                             :  1,  
-                      monitor_other_mpdus                                     :  1,  
-                      monitor_other_mpdus_fcs_ok                              :  1,  
-                      phyrx_abort_received                                    :  1,  
-                      filter_pass_monitor_ovrd_mpdus                          :  1,  
-                      filter_pass_monitor_ovrd_mpdus_fcs_ok                   :  1,  
-                      reserved_0                                              :  7,  
-                      phy_ppdu_id                                             : 16;  
+             uint32_t filter_pass_mpdus                                       :  1,
+                      filter_pass_mpdus_fcs_ok                                :  1,
+                      monitor_direct_mpdus                                    :  1,
+                      monitor_direct_mpdus_fcs_ok                             :  1,
+                      monitor_other_mpdus                                     :  1,
+                      monitor_other_mpdus_fcs_ok                              :  1,
+                      phyrx_abort_received                                    :  1,
+                      filter_pass_monitor_ovrd_mpdus                          :  1,
+                      filter_pass_monitor_ovrd_mpdus_fcs_ok                   :  1,
+                      reserved_0                                              :  7,
+                      phy_ppdu_id                                             : 16;
 #else
-             uint32_t phy_ppdu_id                                             : 16,  
-                      reserved_0                                              :  7,  
-                      filter_pass_monitor_ovrd_mpdus_fcs_ok                   :  1,  
-                      filter_pass_monitor_ovrd_mpdus                          :  1,  
-                      phyrx_abort_received                                    :  1,  
-                      monitor_other_mpdus_fcs_ok                              :  1,  
-                      monitor_other_mpdus                                     :  1,  
-                      monitor_direct_mpdus_fcs_ok                             :  1,  
-                      monitor_direct_mpdus                                    :  1,  
-                      filter_pass_mpdus_fcs_ok                                :  1,  
-                      filter_pass_mpdus                                       :  1;  
+             uint32_t phy_ppdu_id                                             : 16,
+                      reserved_0                                              :  7,
+                      filter_pass_monitor_ovrd_mpdus_fcs_ok                   :  1,
+                      filter_pass_monitor_ovrd_mpdus                          :  1,
+                      phyrx_abort_received                                    :  1,
+                      monitor_other_mpdus_fcs_ok                              :  1,
+                      monitor_other_mpdus                                     :  1,
+                      monitor_direct_mpdus_fcs_ok                             :  1,
+                      monitor_direct_mpdus                                    :  1,
+                      filter_pass_mpdus_fcs_ok                                :  1,
+                      filter_pass_mpdus                                       :  1;
 #endif
 };
 

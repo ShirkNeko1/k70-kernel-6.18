@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _PHYRX_ABORT_REQUEST_INFO_H_
 #define _PHYRX_ABORT_REQUEST_INFO_H_
@@ -28,17 +28,17 @@
 
 struct phyrx_abort_request_info {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t phyrx_abort_reason                                      :  8,  
-                      phy_enters_nap_state                                    :  1,  
-                      phy_enters_defer_state                                  :  1,  
-                      reserved_0                                              :  6,  
-                      receive_duration                                        : 16;  
+             uint32_t phyrx_abort_reason                                      :  8,
+                      phy_enters_nap_state                                    :  1,
+                      phy_enters_defer_state                                  :  1,
+                      reserved_0                                              :  6,
+                      receive_duration                                        : 16;
 #else
-             uint32_t receive_duration                                        : 16,  
-                      reserved_0                                              :  6,  
-                      phy_enters_defer_state                                  :  1,  
-                      phy_enters_nap_state                                    :  1,  
-                      phyrx_abort_reason                                      :  8;  
+             uint32_t receive_duration                                        : 16,
+                      reserved_0                                              :  6,
+                      phy_enters_defer_state                                  :  1,
+                      phy_enters_nap_state                                    :  1,
+                      phyrx_abort_reason                                      :  8;
 #endif
 };
 

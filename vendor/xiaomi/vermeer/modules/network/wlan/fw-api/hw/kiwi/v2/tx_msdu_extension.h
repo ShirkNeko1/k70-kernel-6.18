@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _TX_MSDU_EXTENSION_H_
 #define _TX_MSDU_EXTENSION_H_
@@ -28,105 +28,105 @@
 
 struct tx_msdu_extension {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t tso_enable                                              :  1,  
-                      reserved_0a                                             :  6,  
-                      tcp_flag                                                :  9,  
-                      tcp_flag_mask                                           :  9,  
-                      reserved_0b                                             :  7;  
-             uint32_t l2_length                                               : 16,  
-                      ip_length                                               : 16;  
-             uint32_t tcp_seq_number                                          : 32;  
-             uint32_t ip_identification                                       : 16,  
-                      udp_length                                              : 16;  
-             uint32_t checksum_offset                                         : 14,  
-                      partial_checksum_en                                     :  1,  
-                      reserved_4a                                             :  1,  
-                      payload_start_offset                                    : 14,  
-                      reserved_4b                                             :  2;  
-             uint32_t payload_end_offset                                      : 14,  
-                      reserved_5a                                             :  2,  
-                      wds                                                     :  1,  
-                      reserved_5b                                             : 15;  
-             uint32_t buf0_ptr_31_0                                           : 32;  
-             uint32_t buf0_ptr_39_32                                          :  8,  
-                      extn_override                                           :  1,  
-                      encap_type                                              :  2,  
-                      encrypt_type                                            :  4,  
-                      tqm_no_drop                                             :  1,  
-                      buf0_len                                                : 16;  
-             uint32_t buf1_ptr_31_0                                           : 32;  
-             uint32_t buf1_ptr_39_32                                          :  8,  
-                      epd                                                     :  1,  
-                      mesh_enable                                             :  2,  
-                      reserved_9a                                             :  5,  
-                      buf1_len                                                : 16;  
-             uint32_t buf2_ptr_31_0                                           : 32;  
-             uint32_t buf2_ptr_39_32                                          :  8,  
-                      dscp_tid_table_num                                      :  6,  
-                      reserved_11a                                            :  2,  
-                      buf2_len                                                : 16;  
-             uint32_t buf3_ptr_31_0                                           : 32;  
-             uint32_t buf3_ptr_39_32                                          :  8,  
-                      reserved_13a                                            :  8,  
-                      buf3_len                                                : 16;  
-             uint32_t buf4_ptr_31_0                                           : 32;  
-             uint32_t buf4_ptr_39_32                                          :  8,  
-                      reserved_15a                                            :  8,  
-                      buf4_len                                                : 16;  
-             uint32_t buf5_ptr_31_0                                           : 32;  
-             uint32_t buf5_ptr_39_32                                          :  8,  
-                      reserved_17a                                            :  8,  
-                      buf5_len                                                : 16;  
+             uint32_t tso_enable                                              :  1,
+                      reserved_0a                                             :  6,
+                      tcp_flag                                                :  9,
+                      tcp_flag_mask                                           :  9,
+                      reserved_0b                                             :  7;
+             uint32_t l2_length                                               : 16,
+                      ip_length                                               : 16;
+             uint32_t tcp_seq_number                                          : 32;
+             uint32_t ip_identification                                       : 16,
+                      udp_length                                              : 16;
+             uint32_t checksum_offset                                         : 14,
+                      partial_checksum_en                                     :  1,
+                      reserved_4a                                             :  1,
+                      payload_start_offset                                    : 14,
+                      reserved_4b                                             :  2;
+             uint32_t payload_end_offset                                      : 14,
+                      reserved_5a                                             :  2,
+                      wds                                                     :  1,
+                      reserved_5b                                             : 15;
+             uint32_t buf0_ptr_31_0                                           : 32;
+             uint32_t buf0_ptr_39_32                                          :  8,
+                      extn_override                                           :  1,
+                      encap_type                                              :  2,
+                      encrypt_type                                            :  4,
+                      tqm_no_drop                                             :  1,
+                      buf0_len                                                : 16;
+             uint32_t buf1_ptr_31_0                                           : 32;
+             uint32_t buf1_ptr_39_32                                          :  8,
+                      epd                                                     :  1,
+                      mesh_enable                                             :  2,
+                      reserved_9a                                             :  5,
+                      buf1_len                                                : 16;
+             uint32_t buf2_ptr_31_0                                           : 32;
+             uint32_t buf2_ptr_39_32                                          :  8,
+                      dscp_tid_table_num                                      :  6,
+                      reserved_11a                                            :  2,
+                      buf2_len                                                : 16;
+             uint32_t buf3_ptr_31_0                                           : 32;
+             uint32_t buf3_ptr_39_32                                          :  8,
+                      reserved_13a                                            :  8,
+                      buf3_len                                                : 16;
+             uint32_t buf4_ptr_31_0                                           : 32;
+             uint32_t buf4_ptr_39_32                                          :  8,
+                      reserved_15a                                            :  8,
+                      buf4_len                                                : 16;
+             uint32_t buf5_ptr_31_0                                           : 32;
+             uint32_t buf5_ptr_39_32                                          :  8,
+                      reserved_17a                                            :  8,
+                      buf5_len                                                : 16;
 #else
-             uint32_t reserved_0b                                             :  7,  
-                      tcp_flag_mask                                           :  9,  
-                      tcp_flag                                                :  9,  
-                      reserved_0a                                             :  6,  
-                      tso_enable                                              :  1;  
-             uint32_t ip_length                                               : 16,  
-                      l2_length                                               : 16;  
-             uint32_t tcp_seq_number                                          : 32;  
-             uint32_t udp_length                                              : 16,  
-                      ip_identification                                       : 16;  
-             uint32_t reserved_4b                                             :  2,  
-                      payload_start_offset                                    : 14,  
-                      reserved_4a                                             :  1,  
-                      partial_checksum_en                                     :  1,  
-                      checksum_offset                                         : 14;  
-             uint32_t reserved_5b                                             : 15,  
-                      wds                                                     :  1,  
-                      reserved_5a                                             :  2,  
-                      payload_end_offset                                      : 14;  
-             uint32_t buf0_ptr_31_0                                           : 32;  
-             uint32_t buf0_len                                                : 16,  
-                      tqm_no_drop                                             :  1,  
-                      encrypt_type                                            :  4,  
-                      encap_type                                              :  2,  
-                      extn_override                                           :  1,  
-                      buf0_ptr_39_32                                          :  8;  
-             uint32_t buf1_ptr_31_0                                           : 32;  
-             uint32_t buf1_len                                                : 16,  
-                      reserved_9a                                             :  5,  
-                      mesh_enable                                             :  2,  
-                      epd                                                     :  1,  
-                      buf1_ptr_39_32                                          :  8;  
-             uint32_t buf2_ptr_31_0                                           : 32;  
-             uint32_t buf2_len                                                : 16,  
-                      reserved_11a                                            :  2,  
-                      dscp_tid_table_num                                      :  6,  
-                      buf2_ptr_39_32                                          :  8;  
-             uint32_t buf3_ptr_31_0                                           : 32;  
-             uint32_t buf3_len                                                : 16,  
-                      reserved_13a                                            :  8,  
-                      buf3_ptr_39_32                                          :  8;  
-             uint32_t buf4_ptr_31_0                                           : 32;  
-             uint32_t buf4_len                                                : 16,  
-                      reserved_15a                                            :  8,  
-                      buf4_ptr_39_32                                          :  8;  
-             uint32_t buf5_ptr_31_0                                           : 32;  
-             uint32_t buf5_len                                                : 16,  
-                      reserved_17a                                            :  8,  
-                      buf5_ptr_39_32                                          :  8;  
+             uint32_t reserved_0b                                             :  7,
+                      tcp_flag_mask                                           :  9,
+                      tcp_flag                                                :  9,
+                      reserved_0a                                             :  6,
+                      tso_enable                                              :  1;
+             uint32_t ip_length                                               : 16,
+                      l2_length                                               : 16;
+             uint32_t tcp_seq_number                                          : 32;
+             uint32_t udp_length                                              : 16,
+                      ip_identification                                       : 16;
+             uint32_t reserved_4b                                             :  2,
+                      payload_start_offset                                    : 14,
+                      reserved_4a                                             :  1,
+                      partial_checksum_en                                     :  1,
+                      checksum_offset                                         : 14;
+             uint32_t reserved_5b                                             : 15,
+                      wds                                                     :  1,
+                      reserved_5a                                             :  2,
+                      payload_end_offset                                      : 14;
+             uint32_t buf0_ptr_31_0                                           : 32;
+             uint32_t buf0_len                                                : 16,
+                      tqm_no_drop                                             :  1,
+                      encrypt_type                                            :  4,
+                      encap_type                                              :  2,
+                      extn_override                                           :  1,
+                      buf0_ptr_39_32                                          :  8;
+             uint32_t buf1_ptr_31_0                                           : 32;
+             uint32_t buf1_len                                                : 16,
+                      reserved_9a                                             :  5,
+                      mesh_enable                                             :  2,
+                      epd                                                     :  1,
+                      buf1_ptr_39_32                                          :  8;
+             uint32_t buf2_ptr_31_0                                           : 32;
+             uint32_t buf2_len                                                : 16,
+                      reserved_11a                                            :  2,
+                      dscp_tid_table_num                                      :  6,
+                      buf2_ptr_39_32                                          :  8;
+             uint32_t buf3_ptr_31_0                                           : 32;
+             uint32_t buf3_len                                                : 16,
+                      reserved_13a                                            :  8,
+                      buf3_ptr_39_32                                          :  8;
+             uint32_t buf4_ptr_31_0                                           : 32;
+             uint32_t buf4_len                                                : 16,
+                      reserved_15a                                            :  8,
+                      buf4_ptr_39_32                                          :  8;
+             uint32_t buf5_ptr_31_0                                           : 32;
+             uint32_t buf5_len                                                : 16,
+                      reserved_17a                                            :  8,
+                      buf5_ptr_39_32                                          :  8;
 #endif
 };
 

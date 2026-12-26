@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _RX_MPDU_DESC_INFO_H_
 #define _RX_MPDU_DESC_INFO_H_
@@ -28,31 +28,31 @@
 
 struct rx_mpdu_desc_info {
 #ifndef WIFI_BIT_ORDER_BIG_ENDIAN
-             uint32_t msdu_count                                              :  8,  
-                      fragment_flag                                           :  1,  
-                      mpdu_retry_bit                                          :  1,  
-                      ampdu_flag                                              :  1,  
-                      bar_frame                                               :  1,  
-                      pn_fields_contain_valid_info                            :  1,  
-                      raw_mpdu                                                :  1,  
-                      more_fragment_flag                                      :  1,  
-                      src_info                                                : 12,  
-                      mpdu_qos_control_valid                                  :  1,  
-                      tid                                                     :  4;  
-             uint32_t peer_meta_data                                          : 32;  
+             uint32_t msdu_count                                              :  8,
+                      fragment_flag                                           :  1,
+                      mpdu_retry_bit                                          :  1,
+                      ampdu_flag                                              :  1,
+                      bar_frame                                               :  1,
+                      pn_fields_contain_valid_info                            :  1,
+                      raw_mpdu                                                :  1,
+                      more_fragment_flag                                      :  1,
+                      src_info                                                : 12,
+                      mpdu_qos_control_valid                                  :  1,
+                      tid                                                     :  4;
+             uint32_t peer_meta_data                                          : 32;
 #else
-             uint32_t tid                                                     :  4,  
-                      mpdu_qos_control_valid                                  :  1,  
-                      src_info                                                : 12,  
-                      more_fragment_flag                                      :  1,  
-                      raw_mpdu                                                :  1,  
-                      pn_fields_contain_valid_info                            :  1,  
-                      bar_frame                                               :  1,  
-                      ampdu_flag                                              :  1,  
-                      mpdu_retry_bit                                          :  1,  
-                      fragment_flag                                           :  1,  
-                      msdu_count                                              :  8;  
-             uint32_t peer_meta_data                                          : 32;  
+             uint32_t tid                                                     :  4,
+                      mpdu_qos_control_valid                                  :  1,
+                      src_info                                                : 12,
+                      more_fragment_flag                                      :  1,
+                      raw_mpdu                                                :  1,
+                      pn_fields_contain_valid_info                            :  1,
+                      bar_frame                                               :  1,
+                      ampdu_flag                                              :  1,
+                      mpdu_retry_bit                                          :  1,
+                      fragment_flag                                           :  1,
+                      msdu_count                                              :  8;
+             uint32_t peer_meta_data                                          : 32;
 #endif
 };
 

@@ -47,6 +47,6 @@ typedef  unsigned long int  bool32;
 }
 #endif
 
-#endif  
+#endif
 
 #endif

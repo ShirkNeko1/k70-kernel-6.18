@@ -265,4 +265,3 @@ static inline void wlan_hdd_free_sar_config(struct hdd_context *hdd_ctx)
 #endif /* FEATURE_SAR_LIMITS */
 
 #endif /* __WLAN_HDD_SAR_LIMITS_H */
-

@@ -56,4 +56,3 @@ QDF_STATUS wlan_gpio_deinit(void)
 }
 #endif /* WLAN_FEATURE_GPIO_CFG */
 #endif /*__WLAN_GPIO_CFG_API_H__*/
-

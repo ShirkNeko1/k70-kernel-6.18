@@ -172,4 +172,3 @@ typedef
 void (*pmo_lphb_callback)(void *cb_ctx, struct pmo_lphb_rsp *ind_param);
 
 #endif /* end  of _WLAN_PMO_LPHB_PUBLIC_STRUCT_H_ */
-

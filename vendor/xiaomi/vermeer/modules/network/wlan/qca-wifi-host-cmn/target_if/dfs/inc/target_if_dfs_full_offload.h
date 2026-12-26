@@ -134,4 +134,3 @@ target_send_subchan_marking_pdev_param(struct wlan_objmgr_pdev *pdev,
 }
 #endif
 #endif /* _TARGET_IF_DFS_FULL_OFFLOAD_H_ */
-

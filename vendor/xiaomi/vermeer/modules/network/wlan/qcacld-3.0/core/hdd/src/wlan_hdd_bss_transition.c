@@ -278,4 +278,3 @@ int wlan_hdd_cfg80211_fetch_bss_transition_status(struct wiphy *wiphy,
 
 	return errno;
 }
-

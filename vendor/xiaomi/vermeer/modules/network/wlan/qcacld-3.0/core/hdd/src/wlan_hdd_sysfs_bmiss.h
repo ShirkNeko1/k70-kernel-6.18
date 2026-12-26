@@ -61,4 +61,3 @@ hdd_sysfs_bmiss_destroy(struct hdd_adapter *adapter)
 }
 #endif
 #endif /* #ifndef _WLAN_HDD_SYSFS_BMISS_H */
-

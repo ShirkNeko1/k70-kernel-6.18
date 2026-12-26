@@ -18,9 +18,9 @@
  */
 
 
-#ifndef __MSMHWIOREG_H__                                                         
-#define __MSMHWIOREG_H__                                                         
-                                                                                 
+#ifndef __MSMHWIOREG_H__
+#define __MSMHWIOREG_H__
+
 #include "msmhwiobase.h"
 
 #define SOC_CE_0_DST_WFSS_CE_0_CHANNEL_DST_REG_REG_BASE                                                                      (SOC_WFSS_CE_REG_BASE      + 0x00001000)

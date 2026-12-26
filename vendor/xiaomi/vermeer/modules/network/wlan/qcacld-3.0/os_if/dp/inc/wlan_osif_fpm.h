@@ -57,4 +57,3 @@ struct nla_policy fpm_policy_config[QCA_WLAN_VENDOR_ATTR_FLOW_POLICY_CONFIG_MAX 
 #endif
 
 #endif /* end #if !defined(WLAN_OSIF_FPM_H) */
-

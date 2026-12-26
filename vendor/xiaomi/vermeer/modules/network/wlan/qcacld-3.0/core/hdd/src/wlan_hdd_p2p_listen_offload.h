@@ -93,4 +93,3 @@ p2p_listen_offload_policy[QCA_WLAN_VENDOR_ATTR_P2P_LISTEN_OFFLOAD_MAX + 1];
 #endif /* FEATURE_P2P_LISTEN_OFFLOAD */
 
 #endif /* __WLAN_HDD_P2P_LISTEN_OFFLOAD_H */
-

@@ -87,4 +87,3 @@ void hdd_rssi_threshold_breached(hdd_handle_t hdd_handle,
 #endif /* FEATURE_RSSI_MONITOR */
 
 #endif /* __WLAN_HDD_RSSI_MONITOR_H */
-

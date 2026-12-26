@@ -17,7 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
- 
+
 
 #ifndef _TLV_TAG_DEF_
 #define _TLV_TAG_DEF_
@@ -495,7 +495,7 @@ typedef enum tlv_tag_def{
   WIFISPARE_REUSE_TAG_0_E                                  = 506  ,
   WIFISPARE_REUSE_TAG_1_E                                  = 507  ,
   WIFISPARE_REUSE_TAG_2_E                                  = 508  ,
-  WIFISPARE_REUSE_TAG_3_E                                  = 509  
+  WIFISPARE_REUSE_TAG_3_E                                  = 509
 } tlv_tag_def__e;
 
 #endif

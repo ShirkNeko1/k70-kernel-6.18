@@ -532,4 +532,3 @@ fail:
 	wlan_cfg80211_vendor_free_skb(reply_skb);
 	return status;
 }
-

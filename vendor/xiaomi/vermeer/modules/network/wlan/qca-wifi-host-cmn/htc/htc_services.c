@@ -435,4 +435,3 @@ void htc_set_async_ep(HTC_HANDLE HTCHandle,
 	HTC_INFO("%s: htc_handle %pK, ep %d, value %d", __func__,
 		HTCHandle, htc_ep_id, value);
 }
-

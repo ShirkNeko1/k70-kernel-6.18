@@ -4443,4 +4443,3 @@ bool wlan_hdd_is_twt_pmo_allowed(struct hdd_context *hdd_ctx)
 
 	return twt_pmo_allowed;
 }
-

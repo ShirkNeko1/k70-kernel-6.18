@@ -758,4 +758,3 @@ QDF_STATUS hif_bus_get_device_handle(struct hif_opaque_softc *hif_ctx,
 }
 
 qdf_export_symbol(hif_bus_get_device_handle);
-

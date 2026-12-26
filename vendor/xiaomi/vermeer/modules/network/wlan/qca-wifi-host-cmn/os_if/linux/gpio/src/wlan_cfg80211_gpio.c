@@ -388,4 +388,3 @@ wlan_cfg80211_start_gpio_config(struct wiphy *wiphy,
 	return ret;
 }
 qdf_export_symbol(wlan_cfg80211_start_gpio_config);
-

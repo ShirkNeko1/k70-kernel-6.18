@@ -44,4 +44,3 @@
 #define __qdf_alloc_size(ptr) ksize(ptr)
 
 #endif /* __I_QDF_TALLOC_H */
-

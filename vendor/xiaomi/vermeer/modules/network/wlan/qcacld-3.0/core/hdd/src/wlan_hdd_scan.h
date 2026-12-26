@@ -304,4 +304,3 @@ wlan_hdd_pno_config_policy[QCA_WLAN_VENDOR_ATTR_PNO_MAX + 1];
 #endif /* FEATURE_WLAN_EXTSCAN */
 
 #endif /* end #if !defined(WLAN_HDD_SCAN_H) */
-

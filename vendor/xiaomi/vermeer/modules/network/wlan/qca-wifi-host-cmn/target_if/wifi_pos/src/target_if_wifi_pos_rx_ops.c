@@ -292,4 +292,3 @@ int target_if_wifi_pos_pasn_peer_delete_ev_handler(ol_scn_t scn,
 	return 0;
 }
 #endif
-

@@ -36,4 +36,3 @@ static inline uint32_t qdf_tracker_unit_test(void)
 #endif /* WLAN_TRACKER_TEST */
 
 #endif /* __QDF_TRACKER_TEST */
-

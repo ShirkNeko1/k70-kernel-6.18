@@ -1983,4 +1983,3 @@ free_stats:
 	return NULL;
 }
 #endif /* CONFIG_WLAN_BMISS */
-

@@ -177,4 +177,3 @@ QDF_STATUS wlan_ser_utf_cb(struct wlan_serialization_command *cmd,
 			   enum wlan_serialization_cb_reason reason);
 
 #endif /* _WLAN_SERIALIZATION_UTF_I_H_ */
-

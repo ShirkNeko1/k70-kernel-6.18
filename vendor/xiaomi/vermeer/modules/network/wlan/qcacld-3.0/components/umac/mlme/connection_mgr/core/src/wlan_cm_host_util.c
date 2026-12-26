@@ -243,4 +243,3 @@ QDF_STATUS cm_handle_roam_start(struct wlan_objmgr_vdev *vdev,
 				     NULL, false);
 	return QDF_STATUS_SUCCESS;
 }
-
