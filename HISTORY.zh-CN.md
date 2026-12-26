@@ -4,14 +4,14 @@
 
 这里按 Git 历史从新到旧索引修改过根目录中文指南的提交。日期取自提交作者。排查时先搜索错误原文或组件名，再用提交号查看当时的文档和实现。旧命令、默认值和实机结果只适用于相应版本。
 
-## Vermeer 拔线热复位与 Kiwi RDDM 恢复硬复位（未提交）
+## Vermeer 拔线热复位与 Kiwi STA WoW 规避
 
-- 根因实测：内建 `icc_bcm_voter.vermeer_allow_{sn0,sh0,cn0}_idle=1` 放掉了 SN0/SH0/CN0 的睡眠投票下限，拔 USB 进 s2idle 时触发 SoC 直接热复位（不走 Linux `panic()`，`panic=0`/禁 lockup panic 后仍复现）。移除/置 `0` 后平台侧 Wi-Fi 关闭、`state1` 开启条件下拔线静置超过 12 分钟未重启，`suspend_stats` 成功 9 次完整 s2idle，各核 `state1` 累计增加约 130–155 秒。
-- 当前源码已切换至 `bcm-voter-vermeer`，`board.config` 对应改为 `bcm_voter_vermeer.vermeer_allow_{sn0,sh0,cn0}_idle=0`，内建参数权限为 `0655`（root 运行时可读写）；README 参数表与权限说明已同步。`metis.c` 补上缺失的 `<linux/platform_device.h>` 以修复 `of_find_device_by_node` 编译。
-- Wi-Fi 剩余问题：关联 STA 在 s2idle WoW 退出时收到 `WMI_WOW_HOSTWAKEUP_FROM_SLEEP_CMDID` 后固件 `cmnos_thread_patch.c` 断言崩溃进入 RDDM；此后 SSR 原地 `powerup` 不拉 PERST# 也不切 `pwrseq` 轨道，MHI `POWER_ON` 报 `RAMDUMP DOWNLOAD MODE is not a valid EE for power on`（`err=-5`）导致恢复失败、`phy0` 持续报 `-11` 阻塞后续 s2idle。MHI 核心在 RDDM 下跳过 `MHI RESET`，退出 RDDM 必须硬件复位。
-- 修复：新增 `vermeer_pcie_rc0_reset_kiwi()`（`pcie-qcom.c`），在 `cnss_qca6290_powerup()` 的恢复分支（`vermeer_rc0` 且 `CNSS_DRIVER_RECOVERY`）完成链路 D0 恢复之后、`cnss_pci_start_mhi()` 之前拉控制器 `port->reset` PERST# 做基本复位并恢复 PCI 配置与总线主控；`cnss_qcom_devcd_dump()` 等待用户态转储超时改为非致命继续恢复（`desc`/`data` 仍由 devcoredump `freev` 释放）。
-- 主机验证：`config` 通过，`test_wifi_wow.sh` 通过，完整构建 `build2_rc=0`、`verify-boot`/`verify-modules` 通过。`check-vermeer` 223 项中仅 `test_kiwi.py:test_parf_state_and_l1_restore` 因宿主 GCC 15 编译测试桩 `*(void*)` 报错失败（测未改动的 `vermeer_rc0_restore_l1`）。实机刷入与拔线测试结论待补。
-
+- 根因实测：SN0/SH0/CN0 睡眠投票下限被放开（`vermeer_allow_*_idle=1`）时，拔 USB 进 s2idle 触发 SoC 直接热复位（不走 Linux `panic()`，`panic=0`/禁 lockup panic 后仍复现）。`board.config` 设 `bcm_voter_vermeer.vermeer_allow_{sn0,sh0,cn0}_idle=0` 后，Wi-Fi 关闭、`state1` 开启下拔线静置超 12 分钟未重启，`suspend_stats` 成功 9 次完整 s2idle，各核 `state1` 累计增加约 130–155 秒。内建参数权限为 `0655`，`metis.c` 补 `<linux/platform_device.h>` 修复编译。
+- Wi-Fi WoW 崩溃链路：系统挂起时 `cnss_pci_suspend_bus()` 把 MHI 送进 M3（`CNSS_MHI_SUSPEND`）。正常 WoW 下前几次短睡眠（27–60 秒）退出正常，但连续睡到约 100 秒后主机发 `WMI_WOW_HOSTWAKEUP_FROM_SLEEP_CMDID` 时固件不发 wakeup_host_event，约 290ms 后 `cmnos_thread_patch.c:1170` 断言进入 RDDM；SSR 在 RDDM 下跳过 MHI RESET 并报 `RAMDUMP DOWNLOAD MODE is not a valid EE`（`err=-5`），恢复失败后 `phy0` 持续 `-11` 阻塞后续 s2idle。
+- 已排除：关闭系统 WoW 调制 DTIM（`is_mod_dtim_on_sys_suspend_enabled=false`）、去掉 `WMI_WOW_FLAG_SYSTEM_SUSPEND_WOW`、PDEV suspend（`gSuspendMode=1`，与 MHI M3 冲突报 SYS ERROR）、PERST#/控制器硬复位恢复（链路卡 `PRE_DETECT_QUIET`/`POLL_COMPLIANCE` 超时，相关 `pcie-qcom.c`、`vermeer_pcie.h`、`cnss2/main.c`、`cnss2/pci.c` 改动已撤回）。
+- 最终规避：`cnss2/pci.c` 的 `cnss_pci_suspend()` 对 `vermeer_rc0` 置 `disable_pc=true`（跳过 `cnss_pci_suspend_bus()`，MHI 留 M0），`cnss_pci_resume()` 还原；`suspend_noirq` 的 `disable_pc` 分支调 `pci_save_state()` 防 D3hot。保持正常 `gSuspendMode=2` WoW，休眠期 Wi-Fi 在线。
+- 实机验证：拔线静置 38 分钟，`boot_id` 不变、`suspend_stats` success=24；系统 WoW 进出 29 次，最长连续睡眠 229.8 秒（另 189.3、182.7、124.5、123.4 秒等），`cmnos=0 / RDDM=0 / SYS ERROR=0`，Wi-Fi 保持连接可 ping。偶发 `cnss: Failed to suspend host driver, err=-11/-16` 为可重试挂起失败。另测 8 次入站 TCP SYN 探测未触发 WLAN 唤醒（期间持续 s2idle 120 秒、无 `WLAN WAKE#`，由 RTC 唤醒），推送场景的 WoW 唤醒待进一步确认。
+- 主机验证：完整 `images` 构建、`verify-boot`、`verify-modules` 通过。
 
 ## Vermeer BCM 睡眠投票模块化（未提交）
 

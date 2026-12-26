@@ -4376,20 +4376,6 @@ retry:
 		goto power_off;
 	}
 
-	/* RDDM and WoW firmware crashes need a hardware reset before MHI can
-	 * power on; pwrseq rails stay up, so exit RDDM via controller PERST#.
-	 */
-#if IS_ENABLED(CONFIG_PCIE_QCOM_VERMEER_DRV)
-	if (pci_priv->vermeer_rc0 &&
-	    test_bit(CNSS_DRIVER_RECOVERY, &plat_priv->driver_state)) {
-		ret = vermeer_pcie_rc0_reset_kiwi(pci_priv->pci_dev);
-		if (ret) {
-			cnss_pr_err("RC0 recovery PERST reset failed, err = %d\n", ret);
-			goto power_off;
-		}
-	}
-#endif
-
 power_on_done:
 	cnss_pci_set_wlaon_pwr_ctrl(pci_priv, false, false, false);
 	timeout = cnss_get_timeout(plat_priv, CNSS_TIMEOUT_QMI);
@@ -5446,6 +5432,9 @@ static int cnss_pci_suspend(struct device *dev)
 	if (ret)
 		goto clear_flag;
 
+	/* Vermeer: keep MHI in M0 during system WoW (skip CNSS_MHI_SUSPEND) */
+	if (pci_priv->vermeer_rc0)
+		pci_priv->disable_pc = true;
 	if (!pci_priv->disable_pc) {
 		mutex_lock(&pci_priv->bus_lock);
 		if (pci_priv->vermeer_rc0)
@@ -5482,6 +5471,9 @@ static int cnss_pci_resume(struct device *dev)
 
 	if (!pci_priv)
 		goto out;
+
+	if (pci_priv->vermeer_rc0)
+		pci_priv->disable_pc = false;
 
 	if (pci_priv->vermeer_isolated_sleep) {
 		mutex_lock(&pci_priv->bus_lock);

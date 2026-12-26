@@ -4929,11 +4929,10 @@ static int cnss_qcom_devcd_dump(struct device *dev, void *data, size_t datalen,
 	ret = wait_for_completion_timeout(&dump_done,
 					  msecs_to_jiffies(timeout));
 	if (!ret)
-		cnss_pr_err("Timeout waiting (%dms) for saving dump to file system, continuing recovery\n",
+		cnss_pr_err("Timeout waiting (%dms) for saving dump to file system\n",
 			    timeout);
 
-	/* devcoredump retains ownership of desc/data and calls freev later. */
-	return 0;
+	return ret ? 0 : -ETIMEDOUT;
 }
 
 /* Since the elf32 and elf64 identification is identical apart from
