@@ -81,7 +81,17 @@ my $kwrite = index($helper, 'kernel_write(file, buf, len, &pos);');
 my $truncate = index($helper, 'vfs_truncate(&file->f_path, len)');
 my $update_time = index($helper, 'file_update_time(file);');
 my $fsync = index($helper, 'vfs_fsync(file, 0)');
-before($gate, $rewind, 'context gate before kmsg_dump');
+my $backup = index($dump, 'alt_pstore_backup(alt_pstore_buf, len);');
+before($getbuf, $backup, 'copy kmsg before reserved RAM backup');
+before($backup, $gate, 'retain atomic panics before blocking context gate');
+before($gate, $save, 'gate before enabling interrupts');
+before(index($dump, 'pm_suspend_in_progress()'), $save, 'avoid sleeping UFS');
+has($src, 'postcore_initcall_sync(vermeer_ramoops_init)', 'bind before arm64 resource reservation');
+has($src, 'platform_device_register_data(NULL, "ramoops"', 'dynamic ramoops');
+has($src, 'len > sizeof(r->data)', 'retained payload length bound');
+has($src, 'crc32_le(0, buf, len) != readl(&r->crc)', 'retained payload CRC');
+before(index($src, 'alt_pstore_recover(file)'), index($src, 'smp_store_release(&t->file'),
+       'recover before arming next panic slot');
 before($rewind, $getbuf, 'kmsg_dump rewind before get_buffer');
 before($getbuf, $save, 'buffer copy before IRQ handling');
 before($save, $preempt_on, 'IRQ save before preemption restore');
@@ -107,6 +117,8 @@ has($geni, 'module_param_named(con_enabled, console_enabled, bool, 0444);',
     'GENI console mute parameter');
 has($geni, 'if (!console_enabled && !oops_in_progress && !panic_in_progress())',
     'GENI console mute guard preserves oops/panic');
+has($boot, '"loglevel="', 'ABL console loglevel filter');
+has($boot, 'loglevel_filtered', 'loglevel filter counter');
 
 my $mount = slurp('drivers/platform/xiaomi/vermeer/mount.c');
 has($mount, '#include <linux/vermeer_alt_pstore.h>', 'mount include');
@@ -144,8 +156,13 @@ for my $option (
 ) {
     has($board, "$option=y\n", "board.config $option");
 }
-has($board, 'console=ttyMSM0,115200n8 earlycon', 'serial console cmdline');
-die "ttynull console still selected\n" if index($board, 'console=ttynull') >= 0;
+has($board, 'console=ttynull earlycon loglevel=3',
+    'normal console disabled, earlycon retained');
+has($board, "CONFIG_CONSOLE_LOGLEVEL_DEFAULT=3\n",
+    'critical-only normal console loglevel');
+has(slurp('arch/arm64/configs/gki_defconfig'), "CONFIG_NULL_TTY=y\n",
+    'built-in ttynull console');
+die "synchronous UART console selected\n" if index($board, 'console=ttyMSM') >= 0;
 
 my $build_mk = slurp('build.mk');
 has($build_mk, "VERMEER_DEBUG ?= 1\n", 'default debug build');

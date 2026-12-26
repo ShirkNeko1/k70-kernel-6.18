@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Vermeer panic log dump fallback for devices where pstore/ramoops does not
- * survive a reboot.
+ * Vermeer ramoops, PM progress and rotating panic logs.
  *
  * Inspired by Ynkcc/kpm_alt_pstore: before panic() stops the secondary CPUs,
  * copy the kernel log ring buffer into a static buffer and persist it to one
@@ -13,29 +12,38 @@
  * picks the next slot: an existing empty placeholder first, then the lowest
  * missing slot, then the slot with the oldest modification time, so at most
  * 10 panic logs are kept across reboots.
- * Blocking filesystem I/O needs working interrupts, so the dump only runs
+ * Blocking filesystem I/O needs working interrupts, so direct file I/O only runs
  * when vpanic() was entered from plain task context and temporarily restores
  * the IRQs and preemption that panic disabled.
  */
 #include <linux/atomic.h>
+#include <linux/crc32.h>
 #include <linux/cred.h>
 #include <linux/dcache.h>
 #include <linux/err.h>
 #include <linux/fs.h>
 #include <linux/fs_struct.h>
+#include <linux/io.h>
 #include <linux/irqflags.h>
 #include <linux/kernel.h>
 #include <linux/kmsg_dump.h>
+#include <linux/moduleparam.h>
 #include <linux/namei.h>
+#include <linux/of_reserved_mem.h>
 #include <linux/path.h>
 #include <linux/pid.h>
+#include <linux/platform_device.h>
 #include <linux/preempt.h>
 #include <linux/printk.h>
+#include <linux/pstore_ram.h>
 #include <linux/rcupdate.h>
 #include <linux/sched.h>
 #include <linux/sched/task.h>
+#include <linux/sizes.h>
+#include <linux/slab.h>
 #include <linux/stat.h>
 #include <linux/string.h>
+#include <linux/suspend.h>
 #include <linux/time64.h>
 #include <linux/types.h>
 #include <linux/vermeer_alt_pstore.h>
@@ -63,6 +71,81 @@ static struct vermeer_alt_pstore_target alt_pstore_targets[] = {
 /* Keep the panic path free of large allocations. */
 static char alt_pstore_buf[VERMEER_ALT_PSTORE_BUF_SIZE];
 static atomic_t alt_pstore_dumping = ATOMIC_INIT(0);
+
+/* Last 256 KiB, disjoint from ramoops. Publish magic after payload. */
+#define VERMEER_PM_TAG 0x564d0100U
+#define VERMEER_DUMP_MAGIC 0x564b0101U
+struct vermeer_retained {
+	u32 phase;
+	u32 magic;
+	u32 len;
+	u32 crc;
+	u8 data[SZ_256K - 4 * sizeof(u32)];
+};
+
+static_assert(sizeof(struct vermeer_retained) == SZ_256K);
+static struct vermeer_retained __iomem *retained;
+static atomic_t recovering = ATOMIC_INIT(0);
+
+/* Remain readable after early boot messages rotate out of the printk ring. */
+static unsigned int previous_pm_phase;
+module_param(previous_pm_phase, uint, 0400);
+
+static void alt_pstore_backup(const char *buf, size_t len)
+{
+	struct vermeer_retained __iomem *r = READ_ONCE(retained);
+
+	if (!r)
+		return;
+	if (len > sizeof(r->data)) {
+		buf += len - sizeof(r->data);
+		len = sizeof(r->data);
+	}
+	writel(0, &r->magic);
+	memcpy_toio(r->data, buf, len);
+	writel(len, &r->len);
+	writel(crc32_le(0, buf, len), &r->crc);
+	writel(VERMEER_DUMP_MAGIC, &r->magic);
+}
+
+/* Called with the mount task's credentials before publishing the slot.
+ * Never wait for this reader from panic context.
+ */
+static bool alt_pstore_recover(struct file *file)
+{
+	struct vermeer_retained __iomem *r = retained;
+	loff_t pos = 0;
+	char *buf;
+	u32 len;
+	bool saved = false;
+
+	if (!r || readl(&r->magic) != VERMEER_DUMP_MAGIC ||
+	    atomic_cmpxchg(&recovering, 0, 1))
+		return false;
+
+	len = readl(&r->len);
+	if (!len || len > sizeof(r->data))
+		goto out;
+	buf = kvmalloc(len, GFP_KERNEL);
+	if (!buf)
+		goto out;
+	memcpy_fromio(buf, r->data, len);
+	if (crc32_le(0, buf, len) != readl(&r->crc) ||
+	    atomic_read(&alt_pstore_dumping))
+		goto free;
+	if (kernel_write(file, buf, len, &pos) != len ||
+	    (i_size_read(file_inode(file)) > len &&
+	     vfs_truncate(&file->f_path, len)) || vfs_fsync(file, 0))
+		goto free;
+	if (!atomic_read(&alt_pstore_dumping))
+		writel(0, &r->magic);
+	saved = true;
+free:
+	kvfree(buf);
+out:
+	atomic_set(&recovering, 0);
+	return saved;
+}
 
 static void alt_pstore_slot_path(const struct vermeer_alt_pstore_target *t,
 				 int slot, char *buf, size_t size)
@@ -139,6 +222,7 @@ void vermeer_alt_pstore_mount(const char *mount)
 	struct vermeer_alt_pstore_target *t;
 	struct file *file;
 	const struct cred *cred;
+	bool restored = false;
 	int slot, i;
 
 	for (i = 0; i < ARRAY_SIZE(alt_pstore_targets); i++) {
@@ -153,6 +237,7 @@ void vermeer_alt_pstore_mount(const char *mount)
 			WRITE_ONCE(t->cred, cred);
 		}
 
+pick_slot:
 		slot = alt_pstore_pick_slot(t);
 		alt_pstore_slot_path(t, slot, t->path, sizeof(t->path));
 		file = filp_open(t->path, O_WRONLY | O_CREAT | O_NOFOLLOW,
@@ -161,6 +246,12 @@ void vermeer_alt_pstore_mount(const char *mount)
 			pr_warn("Vermeer alt_pstore: cannot arm %s: %pe\n",
 				t->path, file);
 			return;
+		}
+		if (!restored && alt_pstore_recover(file)) {
+			pr_info("Vermeer alt_pstore: recovered %s\n", t->path);
+			filp_close(file, NULL);
+			restored = true;
+			goto pick_slot;
 		}
 		/* Publish the credentials before the file handle. */
 		smp_store_release(&t->file, file);
@@ -271,21 +362,27 @@ void vermeer_alt_pstore_panic(void)
 	if (atomic_cmpxchg(&alt_pstore_dumping, 0, 1))
 		return;
 
-	/*
-	 * vpanic() disabled local IRQs and preemption on this CPU. If it was
-	 * entered from plain task context, undo only panic's own
-	 * preempt_disable() so blocking VFS I/O can sleep. Panics from
-	 * hardirq/NMI or while holding spinlocks keep the original path.
-	 */
-	if (!in_task() || preempt_count() != PREEMPT_DISABLE_OFFSET)
-		return;
-
 	kmsg_dump_rewind(&iter);
 	if (!kmsg_dump_get_buffer(&iter, true, alt_pstore_buf,
 				  sizeof(alt_pstore_buf), &len) || !len) {
 		pr_err("Vermeer alt_pstore: no kmsg data to dump\n");
 		return;
 	}
+	alt_pstore_backup(alt_pstore_buf, len);
+
+	/* UFS or its workers may be suspended. Let panic reach ramoops. */
+	if (pm_suspend_in_progress())
+		return;
+
+	/*
+	 * vpanic() disabled local IRQs and preemption on this CPU. If it was
+	 * entered from plain task context, undo only panic's own
+	 * preempt_disable() so blocking VFS I/O can sleep. Panics from
+	 * hardirq/NMI or while holding spinlocks only use the RAM backup here.
+	 */
+	if (!in_task() || preempt_count() != PREEMPT_DISABLE_OFFSET)
+		return;
+
 	pr_info("Vermeer alt_pstore: panic dump starting (%zu bytes)\n", len);
 
 	local_irq_save(flags);
@@ -306,9 +403,84 @@ void vermeer_alt_pstore_panic(void)
 		preempt_disable_notrace();
 	local_irq_restore(flags);
 
+	if (!ret && retained)
+		writel(0, &retained->magic);
 	if (!ret)
 		pr_info("Vermeer alt_pstore: dumped %zu bytes to %s\n",
 			len, t->path);
 	else
 		pr_err("Vermeer alt_pstore: dump failed: %d\n", ret);
 }
+void vermeer_pm_mark(enum vermeer_pm_phase phase)
+{
+	struct vermeer_retained __iomem *r = READ_ONCE(retained);
+
+	if (r)
+		writel(VERMEER_PM_TAG | phase, &r->phase);
+}
+EXPORT_SYMBOL_GPL(vermeer_pm_mark);
+
+static int vermeer_pm_notify(struct notifier_block *nb, unsigned long action,
+			     void *unused)
+{
+	if (action == PM_SUSPEND_PREPARE)
+		vermeer_pm_mark(VERMEER_PM_PREPARE);
+	else if (action == PM_POST_SUSPEND)
+		vermeer_pm_mark(VERMEER_PM_POST);
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block vermeer_pm_nb = {
+	.notifier_call = vermeer_pm_notify,
+};
+
+static int __init vermeer_ramoops_init(void)
+{
+	struct ramoops_platform_data data = {
+		.mem_size = SZ_4M - SZ_256K,
+		.record_size = SZ_256K,
+		.console_size = SZ_1M,
+		.pmsg_size = SZ_1M,
+		.max_reason = KMSG_DUMP_OOPS,
+	};
+	struct platform_device *pdev;
+	struct reserved_mem *mem;
+	struct device_node *np;
+	u32 prev;
+
+	if (!of_machine_is_compatible("xiaomi,vermeer"))
+		return 0;
+	np = of_find_node_by_path("/reserved-memory/vermeer-pstore");
+	if (!np)
+		return -ENODEV;
+	mem = of_reserved_mem_lookup(np);
+	of_node_put(np);
+	if (!mem || !mem->base || mem->size != SZ_4M) {
+		pr_err("Vermeer: no usable ramoops reservation\n");
+		return -ENODEV;
+	}
+
+	data.mem_address = mem->base;
+	retained = ioremap_wc(mem->base + data.mem_size, SZ_256K);
+	if (retained) {
+		prev = readl(&retained->phase);
+		previous_pm_phase = (prev & ~0xffU) == VERMEER_PM_TAG ? prev & 0xff : 0;
+		if (previous_pm_phase)
+			pr_info("Vermeer: previous PM phase=%u\n", previous_pm_phase);
+		vermeer_pm_mark(VERMEER_PM_BOOT);
+		if (register_pm_notifier(&vermeer_pm_nb))
+			pr_warn("Vermeer: PM notifier unavailable\n");
+	} else {
+		pr_warn("Vermeer: retained panic mapping unavailable\n");
+	}
+
+	pdev = platform_device_register_data(NULL, "ramoops", PLATFORM_DEVID_NONE,
+					     &data, sizeof(data));
+	return PTR_ERR_OR_ZERO(pdev);
+}
+/*
+ * Bind after ramoops_init(), before arm64's arch_initcall reserves busy
+ * children under dynamic no-map resources (persistent_ram_iomap needs
+ * request_mem_region to succeed).
+ */
+postcore_initcall_sync(vermeer_ramoops_init);
