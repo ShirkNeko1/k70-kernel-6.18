@@ -25,6 +25,8 @@ properties:
   interrupts:
     maxItems: 1
 
+  wakeup-source: true
+
   mboxes:
     maxItems: 1
     description:

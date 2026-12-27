@@ -9,11 +9,12 @@ from build_bt_hal import TARGET, build_stub
 
 LIBS = {
     "libc.so": ("LIBC", "__libc_init __stack_chk_fail _exit open close pread write "
-                "clock_gettime poll strstr sscanf snprintf pthread_create memset"),
+                "clock_gettime poll strcmp strstr sscanf snprintf pthread_create memset"),
     "libhidlbase.so": ("", "_ZN7android8hardware22configureRpcThreadpoolEmb "
                        "_ZN7android8hardware17joinRpcThreadpoolEv"),
     "libsensorndkbridge.so": ("", "ALooper_prepare ALooper_pollOnce ALooper_wake "
                               "ASensorManager_getInstance ASensorManager_getDefaultSensor "
+                              "ASensorManager_getSensorList ASensor_getName ASensor_getType "
                               "ASensorManager_createEventQueue ASensorManager_destroyEventQueue "
                               "ASensorEventQueue_registerSensor ASensorEventQueue_disableSensor "
                               "ASensorEventQueue_getEvents"),

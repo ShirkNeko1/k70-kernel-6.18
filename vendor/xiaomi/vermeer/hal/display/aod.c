@@ -11,7 +11,10 @@ enum { LIGHT = 5, PROXIMITY = 8 };
 enum { COVERED = 3, MIN_DBV = 0x155, MAX_DBV = 0xfff, WINDOW_MS = 250 };
 
 enum { COVER_MS = 500, RETRY_MS = 250, MAX_RETRIES = 3 };
-enum { REFERENCE_MS = 1500, REARM_MS = 2000, UNCOVER_MS = 350 };
+enum { REFERENCE_MS = 1500, UNCOVER_MS = 350 };
+enum { FALL_MIN_MS = 60, FALL_MAX_MS = 650, SHADE_MS = 800 };
+/* On-change ALS must be able to resolve the intermediate samples. */
+enum { LIGHT_PERIOD_US = 20000 };
 
 struct ambient {
 	unsigned int session, sent, dbv;
@@ -20,9 +23,11 @@ struct ambient {
 	unsigned int count;
 	int64_t deadline, cover_at, retry_at;
 	unsigned int retries;
-	float reference, minimum;
-	int64_t reference_at, rearm_after, uncover_at;
-	bool rearm;
+	float reference, minimum, last_lux;
+	int64_t reference_at, uncover_at, fall_at, light_at;
+	int64_t prox_timestamp;
+	unsigned int steps, middle, tail;
+	bool optical;
 };
 
 /* Board tuning, not a stock lux table. Keep the two DTBO endpoints. */
@@ -61,29 +66,90 @@ static unsigned int flush_light(struct ambient *a, int64_t now)
 {
 	if (!a->count || now < a->deadline)
 		return 0;
-	a->dbv = light_dbv(a->sum / a->count);
+	/* An on-change sensor need not repeat the last sample. A window
+	 * spanning a large transition must settle at its final brightness.
+	 */
+	float mean = a->sum / a->count;
+
+	if (a->last_lux > mean * 2 || a->last_lux * 2 < mean)
+		mean = a->last_lux;
+	a->dbv = light_dbv(mean);
 	a->count = 0;
 	a->sum = 0;
 	return target(a);
 }
 
-/* The Xiaomi on-change sensor can stop reporting either edge while still
- * registered. A sudden drop in ALS requests a new proximity sample. Darkness
- * alone must never blank a clock, even with the lights switched off.
+/* A fast crossing can skip the second middle sample. Still require a
+ * longer sequence of falling samples, including the tail near zero.
  */
+static bool falling_edge(const struct ambient *a)
+{
+	return (a->steps >= 4 && a->middle >= 2) ||
+	       (a->steps >= 5 && a->middle == 1 && a->tail >= 3);
+}
+
+/*
+ * OS4 sometimes reports far throughout a palm cover. The TCS3720 then
+ * records a short ramp through several intermediate levels to near zero.
+ * A single drop (including lights out), slow fades and partial shadows
+ * are insufficient. Use sensor time, since suspend can batch the ramp.
+ */
+static void check_fall(struct ambient *a, float lux, int64_t now)
+{
+	/* Near the sensor floor a palm can produce a small upward fluctuation.
+	 * Do not count it as a step or extend the original time window.
+	 */
+	if (falling_edge(a) && lux * 8 <= a->reference &&
+	    lux >= a->last_lux && lux <= a->last_lux + 0.75f)
+		return;
+	if (a->reference < 12 || lux >= a->last_lux ||
+	    lux > a->reference * 0.95f ||
+	    (a->steps && now <= a->light_at)) {
+		a->steps = 0;
+		return;
+	}
+	if (!a->steps) {
+		if (a->last_lux < a->reference * 0.85f)
+			return;
+		a->fall_at = now;
+		a->middle = 0;
+		a->tail = 0;
+	}
+	if (a->middle == 1 && a->last_lux >= a->reference * 0.25f &&
+	    lux <= a->reference * 0.1f && now - a->light_at <= 60)
+		a->tail = 1;
+	else if (a->tail)
+		a->tail++;
+	a->steps++;
+	if (lux > a->reference * 0.1f && lux < a->reference * 0.85f)
+		a->middle++;
+	if (falling_edge(a) && now - a->fall_at >= FALL_MIN_MS &&
+	    lux <= 1.5f && lux * 12 <= a->reference &&
+	    (lux > 0 || a->last_lux * 8 <= a->reference)) {
+		a->optical = true;
+		a->cover_at = now + SHADE_MS;
+		a->steps = 0;
+	}
+}
+
 static void check_light(struct ambient *a, float lux, int64_t now)
 {
+	if (a->optical && a->cover_at && lux * 8 > a->reference) {
+		a->optical = false;
+		a->cover_at = 0;
+	}
 	if (!a->near && !a->cover_at) {
-		if (a->reference >= 2 && lux * 2 <= a->reference &&
-		    now >= a->rearm_after) {
-			a->rearm = true;
-			a->rearm_after = now + REARM_MS;
+		if (a->steps && now - a->fall_at > FALL_MAX_MS)
+			a->steps = 0;
+		if (!a->steps && now - a->reference_at >= REFERENCE_MS) {
+			a->reference = a->last_lux;
+			a->reference_at = now;
 		}
-		if (!a->dbv || lux >= a->reference ||
-		    now - a->reference_at >= REFERENCE_MS) {
+		if (lux >= a->reference) {
 			a->reference = lux;
 			a->reference_at = now;
 		}
+		check_fall(a, lux, now);
 		a->minimum = lux;
 		return;
 	}
@@ -94,7 +160,7 @@ static void check_light(struct ambient *a, float lux, int64_t now)
 	if (!a->dbv || lux < a->minimum)
 		a->minimum = lux;
 	if (lux >= a->minimum + 2 && lux >= a->minimum * 2 &&
-	    lux >= a->reference * 0.6f) {
+	    lux >= a->reference * (a->optical ? 0.3f : 0.6f)) {
 		if (!a->uncover_at)
 			a->uncover_at = now + UNCOVER_MS;
 	} else {
@@ -107,22 +173,32 @@ static unsigned int update(struct ambient *a, int type, float value, int64_t now
 	if (!(value >= 0))
 		return 0;
 	if (type == PROXIMITY) {
-		a->rearm = false;
+		a->steps = 0;
 		a->uncover_at = 0;
 		/* Proximity is on-change. A repeated near must not restart the timer. */
 		if (value < 1) {
-			if (!a->near && !a->cover_at)
+			if (!a->near && (!a->cover_at || a->cover_at > now + COVER_MS))
 				a->cover_at = now + COVER_MS;
+			a->optical = false;
 			return 0;
 		}
 		a->cover_at = 0;
+		a->optical = false;
 		a->near = false;
 		return target(a);
 	}
-	if (type != LIGHT)
+	if (type != LIGHT || now < a->light_at)
 		return 0;
+	/* Don't wait for another event (or an awake CPU) after a sparse
+	 * light/dark transition. A single step changes DBV only.
+	 */
+	bool jump = (value <= 1.5f && a->last_lux >= 12) ||
+		    (value >= 12 && a->last_lux <= 1.5f);
+
 	check_light(a, value, now);
-	if (a->near || !a->dbv) {
+	a->light_at = now;
+	a->last_lux = value;
+	if (a->near || !a->dbv || jump) {
 		a->dbv = light_dbv(value);
 		a->count = 0;
 		a->sum = 0;
@@ -135,14 +211,14 @@ static unsigned int update(struct ambient *a, int type, float value, int64_t now
 	return flush_light(a, now);
 }
 
-/* A failed Display On can otherwise leave the clock hidden indefinitely
+/* A failed Display On or Off can leave the wrong frame indefinitely
  * when both sensors are stable. Retry the current target, never a saved DBV.
  */
 static void write_result(struct ambient *a, unsigned int level, bool ok, int64_t now)
 {
 	a->sent = ok ? level : 0;
 	a->retry_at = 0;
-	if (ok || level == COVERED)
+	if (ok)
 		a->retries = 0;
 	else if (a->retries < MAX_RETRIES) {
 		a->retries++;
@@ -155,8 +231,11 @@ static unsigned int expire(struct ambient *a, int64_t now)
 	unsigned int level = flush_light(a, now);
 
 	if (a->uncover_at && now >= a->uncover_at) {
+		a->reference = a->last_lux;
+		a->reference_at = now;
 		a->uncover_at = 0;
 		a->cover_at = 0;
+		a->optical = false;
 		a->near = false;
 		level = target(a);
 	}
@@ -185,6 +264,17 @@ static int next_timeout(const struct ambient *a, int64_t now)
 	return !next ? -1 : next > now ? next - now : 0;
 }
 
+/* Ignore stale or replayed proximity samples. */
+static bool fresh_proximity(struct ambient *a, int64_t timestamp)
+{
+	if (timestamp <= 0)
+		return true;
+	if (timestamp <= a->prox_timestamp)
+		return false;
+	a->prox_timestamp = timestamp;
+	return true;
+}
+
 #ifndef HOST_TEST
 /* arm64 ASensorEvent and the subset of the Bionic/NDK ABI used here. */
 struct event {
@@ -200,6 +290,7 @@ extern int close(int);
 extern long pread(int, void *, size_t, long);
 extern long write(int, const void *, size_t);
 extern int poll(struct pollfd *, unsigned int, int);
+extern int strcmp(const char *, const char *);
 extern char *strstr(const char *, const char *);
 extern int sscanf(const char *, const char *, ...);
 extern int snprintf(char *, size_t, const char *, ...);
@@ -211,6 +302,9 @@ extern void *ALooper_prepare(int);
 extern int ALooper_pollOnce(int, int *, int *, void **);
 extern void ALooper_wake(void *);
 extern void *ASensorManager_getInstance(void);
+extern int ASensorManager_getSensorList(void *, const void *const **);
+extern const char *ASensor_getName(const void *);
+extern int ASensor_getType(const void *);
 extern const void *ASensorManager_getDefaultSensor(void *, int);
 extern void *ASensorManager_createEventQueue(void *, void *, int, int (*)(int, int, void *), void *);
 extern int ASensorManager_destroyEventQueue(void *, void *);
@@ -256,7 +350,8 @@ static int64_t now_ms(void)
 {
 	struct timespec t;
 
-	if (clock_gettime(1 /* CLOCK_MONOTONIC */, &t)) {
+	/* Android sensor timestamps use CLOCK_BOOTTIME, including suspend. */
+	if (clock_gettime(7 /* CLOCK_BOOTTIME */, &t)) {
 		stopping = true;
 		return 0;
 	}
@@ -283,9 +378,22 @@ static void apply_level(unsigned int level)
 static int samples(int fd, int events, void *data)
 {
 	struct event ev;
+	bool changed = false;
 
-	while (!stopping && ASensorEventQueue_getEvents(queue, &ev, 1) == 1)
-		apply_level(update(&state, ev.type, ev.data[0], now_ms()));
+	while (!stopping && ASensorEventQueue_getEvents(queue, &ev, 1) == 1) {
+		if (ev.type == PROXIMITY && !fresh_proximity(&state, ev.timestamp))
+			continue;
+		int64_t now = now_ms();
+		int64_t sample = ev.timestamp / 1000000;
+
+		if (sample <= 0 || sample > now)
+			sample = now;
+		if (update(&state, ev.type, ev.data[0], sample))
+			changed = true;
+	}
+	/* Never replay obsolete dimming writes from a suspended interval. */
+	if (changed)
+		apply_level(target(&state));
 	return 1;
 }
 
@@ -294,10 +402,45 @@ static void unsubscribe(void *manager, const void *light, const void *prox)
 {
 	if (!queue)
 		return;
-	ASensorEventQueue_disableSensor(queue, light);
+	if (light)
+		ASensorEventQueue_disableSensor(queue, light);
 	ASensorEventQueue_disableSensor(queue, prox);
 	ASensorManager_destroyEventQueue(manager, queue);
 	queue = NULL;
+}
+
+/* The OS4 vendor bridge lacks getDefaultSensorEx. Match the wake-up
+ * variant by type and exact name, never by its runtime handle.
+ */
+static const void *wakeup_light(void *manager)
+{
+	const void *const *list = NULL;
+	int count = ASensorManager_getSensorList(manager, &list);
+
+	for (int i = 0; list && i < count; i++) {
+		if (ASensor_getType(list[i]) != LIGHT)
+			continue;
+		const char *name = ASensor_getName(list[i]);
+
+		if (name && !strcmp(name, "TCS3720ALSPRX Ambient Light Sensor Wakeup"))
+			return list[i];
+	}
+	return NULL;
+}
+
+static const void *subscribe_light(void *manager, void *events)
+{
+	const void *light = wakeup_light(manager);
+
+	if (light && !ASensorEventQueue_registerSensor(events, light, LIGHT_PERIOD_US, 0))
+		return light;
+
+	const void *fallback = ASensorManager_getDefaultSensor(manager, LIGHT);
+
+	if (fallback && fallback != light &&
+	    !ASensorEventQueue_registerSensor(events, fallback, LIGHT_PERIOD_US, 0))
+		return fallback;
+	return NULL;
 }
 
 static void *control(void *unused)
@@ -308,30 +451,30 @@ static void *control(void *unused)
 
 	if (!manager || !looper)
 		_exit(1);
-	const void *light = ASensorManager_getDefaultSensor(manager, LIGHT);
+	const void *light = NULL;
 	const void *prox = ASensorManager_getDefaultSensor(manager, PROXIMITY);
-	if (!light || !prox || pthread_create(&thread, NULL, watch_panel, looper))
+	if (!prox || pthread_create(&thread, NULL, watch_panel, looper))
 		_exit(1);
 	while (!stopping) {
 		unsigned int session = generation;
 
 		if (state.session != session) {
 			unsubscribe(manager, light, prox);
+			light = NULL;
 			state = (struct ambient){ .session = session };
 			if (session & 1) {
 				queue = ASensorManager_createEventQueue(manager, looper, 0, samples, NULL);
-				if (!queue || ASensorEventQueue_registerSensor(queue, light, 200000, 0) ||
-				    ASensorEventQueue_registerSensor(queue, prox, 200000, 0))
+				if (!queue || ASensorEventQueue_registerSensor(queue, prox, 200000, 0))
+					break;
+				light = subscribe_light(manager, queue);
+				if (!light)
 					break;
 			}
 		}
-		/* Drain the batch first. A proximity event in it cancels rearm. */
-		if (state.rearm && !stopping && generation == state.session) {
-			state.rearm = false;
-			if (ASensorEventQueue_disableSensor(queue, prox) ||
-			    ASensorEventQueue_registerSensor(queue, prox, 200000, 0))
-				break;
-		}
+		/* Keep proximity registered for the whole session. Restarting
+		 * it on a falling light edge can discard the approaching hand.
+		 * Expire after draining so a batched uncover cancels a stale cover.
+		 */
 		apply_level(expire(&state, now_ms()));
 		int timeout = next_timeout(&state, now_ms());
 

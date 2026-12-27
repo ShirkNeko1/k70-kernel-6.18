@@ -25,6 +25,16 @@ EXPECTED = {
 
 
 class N11DozeTest(unittest.TestCase):
+    def test_sensor_wake_transport(self):
+        tree = HERE.parents[3] / "vermeer-assets/vermeer.dtb"
+        for edge in ("adsp", "cdsp", "modem"):
+            props = subprocess.check_output(
+                ["fdtget", "-p", tree, "/smp2p-" + edge], text=True).splitlines()
+            self.assertEqual("wakeup-source" in props, edge == "adsp")
+        self.assertEqual(subprocess.check_output(
+            ["fdtget", "-t", "s", tree, "/smp2p-adsp/sleepstate-in", "qcom,entry-name"],
+            text=True).strip(), "sleepstate_see")
+
     def test_ambient_overlay(self):
         import overlay
 
@@ -50,6 +60,59 @@ class N11DozeTest(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "Unexpected OS4 sensors"):
             overlay.fix_aod_sensor(bytes(1059104))
+
+    def test_wakeup_light(self):
+        source = (HERE.parent / "hal/display/aod.c").read_text()
+        code = r"""
+#include <assert.h>
+#include <stddef.h>
+#include <string.h>
+enum { LIGHT = 5, LIGHT_PERIOD_US = 20000 };
+static const char normal[] = "TCS3720ALSPRX Ambient Light Sensor Non-wakeup";
+static const char wake[] = "TCS3720ALSPRX Ambient Light Sensor Wakeup";
+static const void *const sensors[] = { normal, "other", wake };
+static int count, fail, calls;
+static int ASensorManager_getSensorList(void *manager, const void *const **list)
+{
+    *list = sensors;
+    return count;
+}
+static int ASensor_getType(const void *s) { return s == sensors[1] ? 8 : LIGHT; }
+static const char *ASensor_getName(const void *s) { return s == sensors[1] ? wake : s; }
+static const void *ASensorManager_getDefaultSensor(void *manager, int type)
+{
+    assert(type == LIGHT);
+    return normal;
+}
+static int ASensorEventQueue_registerSensor(void *q, const void *s, int period, int latency)
+{
+    assert(q && period == 20000 && !latency);
+    calls++;
+    return fail == 2 || (fail == 1 && s == wake);
+}
+""" + source[source.index("static const void *wakeup_light("):
+             source.index("static void *control(")] + r"""
+int main(void)
+{
+    count = 3;
+    assert(subscribe_light(NULL, &calls) == wake && calls == 1);
+    fail = 1;
+    assert(subscribe_light(NULL, &calls) == normal && calls == 3);
+    count = 2;
+    assert(subscribe_light(NULL, &calls) == normal && calls == 4);
+    count = -1;
+    assert(subscribe_light(NULL, &calls) == normal && calls == 5);
+    fail = 2;
+    count = 3;
+    assert(!subscribe_light(NULL, &calls) && calls == 7);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "light"
+            subprocess.run(["cc", "-Wall", "-Werror", "-O2", "-x", "c", "-",
+                            "-o", str(binary)], input=code, text=True, check=True)
+            subprocess.run([binary], check=True)
 
     def test_ambient_policy(self):
         code = r"""
@@ -100,11 +163,10 @@ int main(void)
     assert(expire(&a, 4180) == 1800);
     write_result(&a, 1800, true, 4180);
     assert(next_timeout(&a, 4180) == -1);
-    assert(!update(&a, LIGHT, 0, 4200));
-    assert(expire(&a, 4450) == MIN_DBV);
-    write_result(&a, MIN_DBV, false, 4450);
+    assert(update(&a, LIGHT, 0, 4200) == MIN_DBV);
+    write_result(&a, MIN_DBV, false, 4200);
     for (int i = 1; i <= 3; ++i) {
-        int now = 4450 + i * 250;
+        int now = 4200 + i * 250;
         assert(expire(&a, now) == MIN_DBV);
         write_result(&a, MIN_DBV, false, now);
     }
@@ -118,14 +180,13 @@ int main(void)
     assert(next_timeout(&a, 6030) == -1 && !expire(&a, 7000));
 
     /* A late hand cover: ALS still works, but the on-change distance
-     * sensor last reported far at subscription. Ask for a fresh sample.
+     * sensor reports near partway through the fall.
      */
     a.sent = update(&a, LIGHT, 62, 0);
     assert(!update(&a, PROXIMITY, 5, 1));
     assert(!update(&a, LIGHT, 60, 15000));
-    assert(!a.rearm);
-    assert(!update(&a, LIGHT, 26, 15100) && a.rearm);
-    assert(!update(&a, PROXIMITY, 0, 15200) && !a.rearm);
+    assert(!update(&a, LIGHT, 26, 15100));
+    assert(!update(&a, PROXIMITY, 0, 15200));
     update(&a, LIGHT, 10, 15300);
     assert(expire(&a, 15700) == COVERED);
     write_result(&a, COVERED, true, 15700);
@@ -147,10 +208,10 @@ int main(void)
 
     /* Turning the room lights off alone never hides AOD. */
     assert(!update(&a, LIGHT, 62, 19000));
-    assert(!update(&a, LIGHT, 0, 19100) && a.rearm);
-    a.rearm = false;
+    assert(update(&a, LIGHT, 0, 19100) == MIN_DBV);
+    write_result(&a, MIN_DBV, true, 19100);
     update(&a, LIGHT, 0, 19400);
-    assert(!a.rearm && !a.near && !a.cover_at);
+    assert(!a.near && !a.cover_at);
     assert(!expire(&a, 319400));
     /* A near before the first light reading has no rebound baseline yet. */
     a = (struct ambient){ .session = 5 };
@@ -161,6 +222,174 @@ int main(void)
     update(&a, LIGHT, 60, 550);
     assert(a.uncover_at && update(&a, PROXIMITY, 5, 560) == light_dbv(60));
     assert(!a.uncover_at && !expire(&a, 1000));
+
+    /* An uncovered phone can see a large light drop. With only a far
+     * sample, a drop at 9.2 s used to send Display Off at 10 s.
+     */
+    a = (struct ambient){ .session = 7 };
+    a.sent = update(&a, LIGHT, 60, 0);
+    assert(fresh_proximity(&a, 1000000));
+    assert(!update(&a, PROXIMITY, 5, 1));
+    assert(!update(&a, LIGHT, 10, 9200));
+    assert(!fresh_proximity(&a, 1000000));
+    assert(expire(&a, 9450) == light_dbv(10));
+    write_result(&a, a.dbv, true, 9450);
+    assert(!expire(&a, 10000) && !a.near && !a.cover_at);
+    assert(next_timeout(&a, 10000) == -1);
+    struct ambient dim = a;
+    assert(!expire(&a, 3611200) && !a.near);
+
+    /* A dip and rebound in one batch need no subscription change. */
+    a = (struct ambient){ .session = 9 };
+    a.sent = update(&a, LIGHT, 60, 0);
+    update(&a, LIGHT, 10, 15000);
+    update(&a, LIGHT, 60, 15010);
+    assert(!a.cover_at);
+    assert(expire(&a, 15250) != COVERED && next_timeout(&a, 15250) == -1);
+
+    /* A late near after the drop works without another ALS
+     * sample. Time alone never uncovers a confirmed cover.
+     */
+    a = dim;
+    assert(fresh_proximity(&a, 11300000000LL));
+    assert(!update(&a, PROXIMITY, 0, 11300));
+    assert(!expire(&a, 11799));
+    assert(expire(&a, 11800) == COVERED);
+    write_result(&a, COVERED, true, 11800);
+    assert(next_timeout(&a, 11800) == -1);
+    assert(!expire(&a, 41800) && a.near);
+    assert(!expire(&a, 3611800) && a.near);
+    struct ambient hidden = a;
+    assert(update(&a, PROXIMITY, 5, 3611900) == light_dbv(10) && !a.near);
+    a = hidden;
+    assert(!update(&a, LIGHT, 60, 3612000));
+    assert(!expire(&a, 3612349) && a.near);
+    assert(expire(&a, 3612350) == light_dbv(60) && !a.near);
+
+    /* Two OS4 palm covers, rounded relative times and representative
+     * lux values. The proximity sensor never reported near. */
+    const struct { int ms; float lux; } ramps[][9] = {
+        {{0, 45}, {65, 41}, {105, 39}, {154, 37}, {194, 27},
+         {219, 19}, {244, 10}, {259, 3.75}, {373, 1.12}},
+        {{0, 46}, {25, 42}, {50, 39}, {75, 31}, {90, 21},
+         {115, 15}, {180, 10}, {204, 6}, {245, 1}},
+    };
+    for (int i = 0; i < 2; ++i) {
+        a = (struct ambient){ .session = 11 };
+        a.sent = update(&a, LIGHT, 45, 0);
+        assert(!update(&a, PROXIMITY, 5, 1));
+        for (int j = 0; j < 9; ++j) {
+            int t = 60000 + ramps[i][j].ms;
+            unsigned int v = update(&a, LIGHT, ramps[i][j].lux, t);
+            assert(v != COVERED);
+            if (v) write_result(&a, v, true, t);
+        }
+        int dark = 60000 + ramps[i][8].ms;
+        assert(a.optical && a.cover_at == dark + 800);
+        struct ambient brief = a;
+        update(&brief, LIGHT, 44, dark + 400);
+        assert(expire(&brief, dark + 1000) != COVERED && !brief.near);
+        /* The whole gesture may have arrived after resume. */
+        struct ambient batch = a;
+        update(&batch, LIGHT, 0.5, dark + 1000);
+        update(&batch, LIGHT, 44, dark + 5000);
+        assert(expire(&batch, dark + 8000) != COVERED && !batch.near);
+        /* A real near takes over, a fresh far always releases. */
+        struct ambient prox = a;
+        update(&prox, PROXIMITY, 0, dark + 5);
+        assert(!prox.optical && expire(&prox, dark + 505) == COVERED);
+        write_result(&prox, COVERED, true, dark + 505);
+        assert(update(&prox, PROXIMITY, 5, dark + 510) >= MIN_DBV);
+        update(&a, LIGHT, 0.38, dark + 40);
+        update(&a, LIGHT, i ? 0.38 : 3.62, dark + 760);
+        assert(expire(&a, dark + 799) != COVERED);
+        assert(expire(&a, dark + 800) == COVERED);
+        write_result(&a, COVERED, false, dark + 800);
+        assert(expire(&a, dark + 1050) == COVERED);
+        write_result(&a, COVERED, true, dark + 1050);
+        assert(!expire(&a, dark + 31000) && a.near);
+        assert(!expire(&a, dark + 3600000) && a.near);
+        update(&a, LIGHT, 45, dark + 3600001);
+        assert(!expire(&a, dark + 3600350));
+        assert(expire(&a, dark + 3600351) == light_dbv(45) && !a.near);
+    }
+    /* Rapid cover on OS4: only one middle sample, then a steep
+     * crossing and several small steps. No distance transition. */
+    const struct { int ms; float lux; } rapid[] = {
+        {0, 97.25}, {282, 90.5}, {301, 57.75}, {329, 5.88},
+        {348, 3.88}, {368, 2.5}, {397, 1.5}, {434, 0.88}, {528, 0.25},
+    };
+    a = (struct ambient){ .session = 15 };
+    for (unsigned i = 0; i < sizeof(rapid) / sizeof(rapid[0]); i++) {
+        int t = 20000 + rapid[i].ms;
+        unsigned int level = update(&a, LIGHT, rapid[i].lux, t);
+        assert(level != COVERED);
+        if (level) write_result(&a, level, true, t);
+    }
+    assert(a.cover_at == 21197 && a.optical);
+    struct ambient early = a;
+    update(&early, LIGHT, 96, 21190);
+    assert(expire(&early, 23000) != COVERED && !early.near);
+    assert(expire(&a, 21196) != COVERED && expire(&a, 21197) == COVERED);
+    write_result(&a, COVERED, true, 21197);
+    for (int i = 1; i <= 120; i++) {
+        int t = 21197 + 1000 * i;
+        assert(!update(&a, LIGHT, i % 2 ? 0.25 : 0.38, t));
+        assert(!expire(&a, t) && a.near);
+    }
+    assert(!update(&a, LIGHT, 96, 145000));
+    assert(!expire(&a, 145349));
+    assert(expire(&a, 145350) == light_dbv(96) && !a.near);
+
+    /* A single low reading on resume must dim immediately, never
+     * hide. The only returning light sample must restore full DBV. */
+    a = (struct ambient){ .session = 17 };
+    a.sent = update(&a, LIGHT, 98, 1);
+    update(&a, LIGHT, 97, 2600);
+    assert(update(&a, LIGHT, 0.5, 2900) == light_dbv(0.5));
+    write_result(&a, a.dbv, true, 2900);
+    assert(!a.cover_at && !expire(&a, 30000));
+    update(&a, LIGHT, 0.38, 30500);
+    assert(update(&a, LIGHT, 96, 33500) == light_dbv(96));
+    write_result(&a, a.dbv, true, 33500);
+    assert(!update(&a, LIGHT, 0.25, 31000));
+    assert(!expire(&a, 45000) && a.dbv == light_dbv(96) && !a.near);
+    /* Old high readings in a window must not swamp the final low
+     * sample, and vice versa if there is no further change. */
+    for (int i = 0; i < 10; i++)
+        update(&a, LIGHT, 95, 50000 + 20 * i);
+    update(&a, LIGHT, 5, 50210);
+    assert(expire(&a, 50250) == light_dbv(5));
+    write_result(&a, a.dbv, true, 50250);
+    for (int i = 0; i < 10; i++)
+        update(&a, LIGHT, 5, 51000 + 20 * i);
+    update(&a, LIGHT, 95, 51210);
+    assert(expire(&a, 51250) == light_dbv(95));
+
+    /* A half-lux upward fluctuation near the floor does not restart
+     * the ramp or count as an extra falling sample. */
+    a = (struct ambient){ .session = 13 };
+    const float noisy[] = {38, 34, 30, 24, 17, 11, 6, 4, 2.12, 2.62, 2.12, 1.12};
+    for (int i = 0; i < 12; ++i)
+        update(&a, LIGHT, noisy[i], 15000 + i * 40);
+    assert(a.optical && expire(&a, 16240) == COVERED);
+    /* Partial shadows, slow fades, instant lights out, a dark room,
+     * sparse samples and a burst with no elapsed time cannot blank. */
+    const float fades[][6] = {
+        {60, 50, 38, 26, 15, 10}, {60, 50, 38, 26, 15, 0},
+        {60, 0, 0, 0, 0, 0}, {5, 4, 3, 2, 1, 0},
+        {60, 26, 10, 0, 0, 0}, {60, 50, 38, 26, 15, 0},
+        {60, 56, 55, 54, 30, 0}, {60, 50, 38, 26, 15, 0},
+        {96, 58, 5, 5, 5, 0}, {96, 55, 5, 4, 3, 2},
+    };
+    for (unsigned i = 0; i < sizeof(fades) / sizeof(fades[0]); i++) {
+        a = (struct ambient){ .session = 13 };
+        for (int j = 0; j < 6; j++) {
+            int t = 10000 + j * (i == 1 ? 500 : i == 5 ? 0 : 40);
+            assert(update(&a, LIGHT, fades[i][j], t) != COVERED);
+        }
+        assert(expire(&a, 3600000) != COVERED && !a.near && !a.cover_at);
+    }
     return 0;
 }
 """
@@ -209,8 +438,8 @@ int main(void)
         sections = [
             ("#define N11_SLEEP_IN_MS", "struct vermeer_n11_cmd {"),
             ("static bool n11_can_hold(", "static void n11_rail_off_work("),
-            ("static int vermeer_n11_prepare(", "static void n11_fod_ready("),
-            ("static int vermeer_n11_disable(", "static const struct drm_display_mode"),
+            ("static void n11_drop_retained_locked(", "static void n11_fod_ready("),
+            ("static int vermeer_n11_enable(", "static const struct drm_display_mode"),
         ]
         functions = "\n".join(driver[driver.index(start):driver.index(end)]
                               for start, end in sections)

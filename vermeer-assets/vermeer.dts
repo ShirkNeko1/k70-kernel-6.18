@@ -1107,6 +1107,7 @@
 
 	smp2p-adsp {
 		compatible = "qcom,smp2p";
+		wakeup-source;
 		qcom,smem = <0x1bb 0x1ad>;
 		interrupts-extended = <0x2e 0x03 0x02 0x01>;
 		mboxes = <0x2e 0x03 0x02>;

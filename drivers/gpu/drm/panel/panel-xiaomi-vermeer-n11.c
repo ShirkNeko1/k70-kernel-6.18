@@ -331,6 +331,8 @@ struct vermeer_n11 {
 	bool rate_pending;
 	u32 power_events;
 	u32 aod_session;
+	u32 aod_resumes;
+	bool aod_retained;
 	u16 aod_peak_dbv;
 	u32 doze_changes;
 	u32 doze_errors;
@@ -1264,6 +1266,22 @@ unlock:
 	return ret;
 }
 
+/* A failed DRM resume can leave a retained panel without a live DSI host.
+ * Release its existing votes before a later cold prepare or teardown.
+ */
+static void n11_drop_retained_locked(struct vermeer_n11 *ctx)
+{
+	lockdep_assert_held(&ctx->dsi_lock);
+	if (!ctx->aod_retained)
+		return;
+
+	ctx->aod_retained = false;
+	n11_aod_session_locked(ctx, false);
+	ctx->lp = (struct n11_low_power){};
+	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+	vermeer_n11_power_off(ctx);
+}
+
 static int vermeer_n11_prepare(struct drm_panel *panel)
 {
 	struct vermeer_n11 *ctx = to_vermeer_n11(panel);
@@ -1278,6 +1296,15 @@ static int vermeer_n11_prepare(struct drm_panel *panel)
 	mutex_lock(&ctx->dsi_lock);
 	ctx->reset_overlap_us = 0;
 	ctx->prepare_us = 0;
+	if (ctx->aod_retained && pm_suspend_target_state == PM_SUSPEND_TO_IDLE &&
+	    (ctx->aod_session & 1) && !ctx->lp.blanking) {
+		ctx->aod_retained = false;
+		ctx->aod_resumes++;
+		WRITE_ONCE(ctx->prepared, true);
+		ret = 0;
+		goto unlock;
+	}
+	n11_drop_retained_locked(ctx);
 	reuse = n11_finish_hold_locked(ctx, true);
 power_on:
 	ret = reuse ? 0 : vermeer_n11_power_on(ctx);
@@ -1419,13 +1446,15 @@ static int vermeer_n11_enable(struct drm_panel *panel)
 	 * during the OFF -> DOZE transition) leaves the DDIC in a state where the
 	 * next wake-up stays blank. Only non-native rates need re-applying.
 	 */
-	if (ctx->dsi_active && READ_ONCE(ctx->refresh_rate) != 120) {
+	/* A retained DDIC is still in doze. Defer timing changes until NOLP. */
+	if (ctx->dsi_active && !ctx->lp.applied && READ_ONCE(ctx->refresh_rate) != 120) {
 		ret = vermeer_n11_apply_refresh_rate(ctx);
 		if (ret)
 			dev_warn(&ctx->dsi->dev, "Cannot restore %u Hz: %d\n",
 				 READ_ONCE(ctx->refresh_rate), ret);
 	}
-	ctx->rate_pending = false;
+	if (!ctx->lp.applied)
+		ctx->rate_pending = false;
 	ret = n11_apply_doze_locked(ctx);
 	vermeer_thermal_screen(ctx->dsi_active && !ctx->lp.applied);
 	if (!ret && ctx->pending_lhbm)
@@ -1444,11 +1473,27 @@ static int vermeer_n11_disable(struct drm_panel *panel)
 {
 	struct vermeer_n11 *ctx = to_vermeer_n11(panel);
 	struct mipi_dsi_device *dsi = ctx->dsi;
-	int off_ret, sleep_ret;
+	int off_ret = 0, sleep_ret = 0;
 
 	cancel_delayed_work_sync(&ctx->bl_work);
 	cancel_delayed_work_sync(&ctx->gamma_work);
 	mutex_lock(&ctx->dsi_lock);
+	/*
+	 * MSM disables the bridge during system sleep even when Android is
+	 * still in DOZE_SUSPEND. The command-mode DDIC can keep the last
+	 * frame (or Display Off for a cover) while DSI and DPU are down.
+	 * Keep the session and its sensor subscription across this modeset.
+	 */
+	if (pm_suspend_target_state == PM_SUSPEND_TO_IDLE &&
+	    system_state == SYSTEM_RUNNING && !ctx->quiescing &&
+	    ctx->dsi_active && (ctx->aod_session & 1) &&
+	    ctx->lp.requested && ctx->lp.applied && !ctx->lp.blanking &&
+	    !ctx->lp.fod_normal && !ctx->lp.retry && !ctx->lhbm_on &&
+	    !ctx->pending_lhbm) {
+		ctx->dsi_active = false;
+		ctx->aod_retained = true;
+		goto unlock;
+	}
 	/*
 	 * Only bridge a normal lit display to a possible short AOD transition.
 	 * AOD timeout, FOD, failed transitions and shutdown use full power-off.
@@ -1476,6 +1521,7 @@ static int vermeer_n11_disable(struct drm_panel *panel)
 		ctx->sleep_start = ktime_get();
 	else
 		msleep(N11_SLEEP_IN_MS);
+unlock:
 	mutex_unlock(&ctx->dsi_lock);
 	cancel_delayed_work_sync(&ctx->gamma_work);
 	cancel_delayed_work_sync(&ctx->bl_work);
@@ -1497,12 +1543,15 @@ static int vermeer_n11_unprepare(struct drm_panel *panel)
 	cancel_delayed_work_sync(&ctx->gamma_work);
 	mutex_lock(&ctx->dsi_lock);
 	ctx->dsi_active = false;
+	WRITE_ONCE(ctx->prepared, false);
+	if (ctx->aod_retained)
+		goto unlock;
 	ctx->bl_initialized = false;
 	ctx->em_32pulse = false;
 	ctx->gamma_update_pending = false;
-	WRITE_ONCE(ctx->prepared, false);
 	ctx->lhbm_on = false;
 	n11_unprepare_rails_locked(ctx);
+unlock:
 	mutex_unlock(&ctx->dsi_lock);
 	cancel_delayed_work_sync(&ctx->gamma_work);
 	return 0;
@@ -1796,11 +1845,12 @@ static ssize_t doze_state_show(struct device *dev,
 	len = sysfs_emit(buf,
 			 "active=%u requested=%u applied=%u fod_normal=%u lhbm=%u "
 			 "power=%u changes=%u errors=%u session=%u ambient=%u "
-			 "aod_dbv=%u aod_peak_dbv=%u\n",
+			 "aod_dbv=%u aod_peak_dbv=%u aod_resumes=%u\n",
 			 ctx->dsi_active, ctx->lp.requested, ctx->lp.applied,
 			 ctx->lp.fod_normal, ctx->lhbm_on, ctx->power_events,
 			 ctx->doze_changes, ctx->doze_errors, ctx->aod_session,
-			 ctx->lp.ambient, ctx->lp.applied_dbv, ctx->aod_peak_dbv);
+			 ctx->lp.ambient, ctx->lp.applied_dbv, ctx->aod_peak_dbv,
+			 ctx->aod_resumes);
 	mutex_unlock(&ctx->dsi_lock);
 	return len;
 }
@@ -2329,10 +2379,12 @@ static int vermeer_n11_probe(struct mipi_dsi_device *dsi)
 	return 0;
 }
 
-static void n11_quiesce(struct vermeer_n11 *ctx)
+static void n11_quiesce(struct vermeer_n11 *ctx, bool teardown)
 {
 	mutex_lock(&ctx->dsi_lock);
 	ctx->quiescing = true;
+	if (teardown)
+		n11_drop_retained_locked(ctx);
 	mutex_unlock(&ctx->dsi_lock);
 	/* The worker also takes dsi_lock. Do not wait for it under the lock. */
 	flush_delayed_work(&ctx->rail_off_work);
@@ -2340,7 +2392,7 @@ static void n11_quiesce(struct vermeer_n11 *ctx)
 
 static int n11_suspend(struct device *dev)
 {
-	n11_quiesce(dev_get_drvdata(dev));
+	n11_quiesce(dev_get_drvdata(dev), false);
 	return 0;
 }
 
@@ -2358,14 +2410,14 @@ static DEFINE_SIMPLE_DEV_PM_OPS(n11_pm_ops, n11_suspend, n11_resume);
 
 static void n11_shutdown(struct mipi_dsi_device *dsi)
 {
-	n11_quiesce(mipi_dsi_get_drvdata(dsi));
+	n11_quiesce(mipi_dsi_get_drvdata(dsi), true);
 }
 
 static void vermeer_n11_remove(struct mipi_dsi_device *dsi)
 {
 	struct vermeer_n11 *ctx = mipi_dsi_get_drvdata(dsi);
 
-	n11_quiesce(ctx);
+	n11_quiesce(ctx, true);
 	vermeer_n11_mi_disp_exit(ctx);
 	cancel_work_sync(&ctx->doze_work);
 	cancel_delayed_work_sync(&ctx->fod_ready_work);
