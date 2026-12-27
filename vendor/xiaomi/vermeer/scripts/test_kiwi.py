@@ -1327,12 +1327,35 @@ struct mhi_controller { int pm_mutex; };
 static int locked;
 #define mutex_lock(l) do { assert(!locked); locked = 1; } while (0)
 #define mutex_unlock(l) do { assert(locked); locked = 0; } while (0)
+struct cnss_plat_data { int driver_state; };
 struct cnss_pci_data {
     struct pci_dev *pci_dev;
     bool vermeer_mhi_waking;
     struct mhi_controller *mhi_ctrl;
     int vermeer_rc0, mhi_state, qmi_send_usage_count, blocked, vermeer_l1_users;
+    struct cnss_plat_data *plat_priv;
 };
+#define CONFIG_XIAOMI_VERMEER_DEBUG 1
+#define READ_ONCE(x) (x)
+#define CNSS_IN_SUSPEND_RESUME 1
+static bool vermeer_wow_probe, vermeer_wow_hold, lose_link;
+static bool vermeer_wow_l1_hold, vermeer_wow_vote, vermeer_wow_db;
+static int tracing;
+#define cnss_rc0_db_trace(p, start) do { assert(tracing != (start)); tracing = (start); } while (0)
+static int votes, waits;
+static void cnss_rc0_wow_vote(struct mhi_controller *ctrl, bool get)
+{
+    assert(locked && votes == !get);
+    votes = get;
+}
+#define cnss_rc0_wow_wait(c, vote) do { \
+    assert(locked && wake.held && !pci_priv->vermeer_mhi_waking); \
+    assert(votes == (vote)); waits++; \
+    if (vote) cnss_rc0_wow_vote(c, false); \
+} while (0)
+static int samples, holds;
+#define cnss_rc0_sample_m3(c, phase) do { assert(locked && pci_priv->vermeer_mhi_waking); samples++; } while (0)
+#define msleep(ms) do { assert(locked && !pci_priv->vermeer_mhi_waking && (ms) == 450); holds++; pci_priv->blocked = lose_link; } while (0)
 enum { CNSS_MHI_RESUME, CNSS_MHI_SUSPEND, CNSS_MHI_POWERING_OFF };
 #define lockdep_assert_held(l) assert(!locked)
 static int transitions, probes, releases, fail;
@@ -1367,7 +1390,8 @@ static int cnss_pci_set_mhi_state(struct cnss_pci_data *p, int state)
 int main(void) {
     struct pci_dev dev = {0};
     struct mhi_controller ctrl = {};
-    struct cnss_pci_data p = {&dev, false, &ctrl, 1, 0, 1, 0, 0};
+    struct cnss_plat_data plat = {};
+    struct cnss_pci_data p = {&dev, false, &ctrl, 1, 0, 1, 0, 0, &plat};
     p.mhi_state = CNSS_MHI_POWERING_OFF;
     assert(cnss_pci_resume_bus(&p) == -EBUSY && !probes);
     assert(cnss_pci_suspend_bus(&p) == -EBUSY && !transitions);
@@ -1390,6 +1414,71 @@ int main(void) {
     assert(!cnss_pci_resume_bus(&p) && transitions == 2);
     assert(!cnss_pci_resume_bus(&p) && transitions == 2 && probes == 3);
     assert(!locked && releases == 2 && !p.vermeer_mhi_waking);
+    assert(!samples && !holds);
+    vermeer_wow_db = vermeer_wow_l1_hold = vermeer_wow_vote = true;
+    vermeer_wow_probe = vermeer_wow_hold = true;
+    assert(!cnss_pci_suspend_bus(&p) && !cnss_pci_resume_bus(&p));
+    assert(!samples && !holds && !waits && !votes);
+    plat.driver_state = CNSS_IN_SUSPEND_RESUME;
+    lose_link = true;
+    assert(!cnss_pci_suspend_bus(&p) && cnss_pci_resume_bus(&p) == -ENOLINK);
+    assert(!locked && releases == 4 && !p.vermeer_mhi_waking);
+    assert(samples == 1 && holds == 1 && p.mhi_state == CNSS_MHI_SUSPEND);
+    p.blocked = lose_link = false;
+    assert(!cnss_pci_resume_bus(&p) && samples == 4 && holds == 2);
+    vermeer_wow_hold = false;
+    assert(!cnss_pci_suspend_bus(&p) && !cnss_pci_resume_bus(&p));
+    assert(samples == 6 && holds == 2 && !locked && !p.vermeer_mhi_waking);
+    assert(waits == 2 && !votes);
+    assert(!cnss_pci_suspend_bus(&p));
+    fail = 1;
+    assert(cnss_pci_resume_bus(&p) == -EIO && !votes && waits == 2 && !locked);
+    fail = vermeer_wow_vote = false;
+    assert(!cnss_pci_resume_bus(&p) && waits == 3 && !votes);
+    vermeer_wow_l1_hold = false;
+    vermeer_wow_vote = true;
+    assert(!cnss_pci_suspend_bus(&p) && !cnss_pci_resume_bus(&p));
+    assert(waits == 3 && !votes && !locked && !tracing);
+}
+""")
+
+    def test_rc0_doorbell_order(self):
+        src = (WLAN / 'platform/cnss2/pci.c').read_text()
+        i = src.index('enum { DB_EVENT')
+        j = src.index('static void cnss_rc0_db_trace', i)
+        run_c(r"""
+#include <assert.h>
+#include <stdbool.h>
+#define __iomem
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+typedef unsigned int u32;
+struct cnss_pci_data {
+    unsigned vermeer_chdb, vermeer_erdb, vermeer_db_active, vermeer_db_count;
+    unsigned char vermeer_db_seq[32];
+};
+struct mhi_controller { void *regs, *wake_db; unsigned max_chan, total_ev_rings; };
+""" + src[i:j] + r"""
+int main(void) {
+    char regs[4096];
+    struct mhi_controller c = {regs, regs + 0x7f8, 128, 2};
+    struct cnss_pci_data p = {};
+#define io(off, val, wr) cnss_rc0_db_io(&p, &c, regs + (off), val, wr)
+    io(0x18, 0x400, false);
+    io(0x20, 0x800, false);
+    io(0x7f8, 1, true);
+    assert(!p.vermeer_db_count);
+    p.vermeer_db_active = 1;
+    io(0x7fc, 0, true);
+    io(0x7f8, 1, true);
+    io(0x808, 12, true);
+    io(0x70, 12, true);
+    io(0x4a8, 12, true);
+    io(0x7f8, 0, true);
+    assert(p.vermeer_db_count == 5 && p.vermeer_db_seq[0] == DB_WAKE_ON);
+    assert(p.vermeer_db_seq[1] == DB_EVENT + 1 && p.vermeer_db_seq[2] == DB_CMD);
+    assert(p.vermeer_db_seq[3] == 21 && p.vermeer_db_seq[4] == DB_WAKE_OFF);
+    for (int i = 0; i < 300; i++) io(0x800, 0, true);
+    assert(p.vermeer_db_count == 33);
 }
 """)
 
@@ -1667,7 +1756,7 @@ struct cnss_pci_data {
     struct cnss_plat_data *plat_priv;
     struct cnss_wlan_driver *driver_ops;
     int vermeer_m3_reported, disable_pc, vermeer_rc0, pci_link_down_ind;
-    int vermeer_isolated_sleep, default_state;
+    int vermeer_isolated_sleep, default_state, vermeer_skip_m3;
 };
 static struct cnss_pci_data priv;
 static int idle, blocked, marks, calls, saves, powered;
@@ -1712,6 +1801,11 @@ int main(void)
     assert(cnss_pci_resume_noirq(&d) == -ENOLINK && calls == 1);
     priv.pci_link_down_ind = 0;
     assert(cnss_pci_resume_noirq(&d) == -EIO && calls == 2 && !saves);
+    priv.vermeer_m3_reported = plat.driver_state = 0;
+    priv.vermeer_skip_m3 = 1;
+    assert(!cnss_pci_suspend_noirq(&d) && saves == 1 && !priv.disable_pc);
+    priv.vermeer_skip_m3 = 0;
+    assert(!cnss_pci_suspend_noirq(&d) && saves == 1);
 }
 """)
 

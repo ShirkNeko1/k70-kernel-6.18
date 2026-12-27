@@ -320,6 +320,14 @@ Vermeer 默认内建 `CONFIG_INTERCONNECT_QCOM_BCM_VOTER_VERMEER=y`。`bcm-voter
 
 分别测试冷启动、系统设置中重复开关 Wi-Fi、WPA2/WPA3 联网、热点、LFR3 跨 AP 漫游和蓝牙并用。确认漫游后的双向流量、地址和重连情况。拔掉 USB，分别测试未关联、联网无流量和接收消息时的多轮熄屏待机。对照前后启动 ID、`/sys/power/mem_sleep`、`/sys/power/suspend_stats/`、`/proc/interrupts` 的 `vermeer-wlan-wake`、唤醒源及电量。s2idle 成功次数不能单独证明平台已进入最深低功耗状态。
 
+RC0 系统 WoW 默认跳过 MHI M3。仅调试版提供 `/sys/module/cnss2/parameters/` 下默认关闭的 root 实验开关。`vermeer_wow_m3=Y` 允许系统挂起尝试 M3，仍尊重驱动的禁止省电投票。`vermeer_wow_delay=Y` 在成功退出 M3 后、恢复 WLAN 主机驱动前等待 450 ms，会增加唤醒延迟。实验存在固件崩溃和 Wi-Fi 失联风险。拔线熄屏前记录启动 ID、挂起统计和 dmesg，恢复后立即采集并将两项写回 N。按日志顺序对照 `WoW M3 resumed`、`WoW host resume`、主机唤醒指示与 RDDM。没有第一条标记时不能认定延迟实验已执行。
+
+排查 M3 时，先记录 `/sys/module/pcie_qcom_vermeer/parameters/{auto_handoff,once}`。仅在 once 为 0 时临时将 auto_handoff 设为 N 可排除自动 DRV 交接，采集后恢复原值。CNSS 的 `vermeer_wow_probe=Y` 在系统恢复的 RC0 受保护访问窗口中记录设备与主机的执行环境和 MHI 状态。配合 `vermeer_wow_hold=Y` 可在 L1 退出后、请求 M0 前保持 450 ms 并复读，期间保持总线和 MHI PM 互斥锁，关闭 BAR 访问窗口。两个延迟同时启用会额外等待约 900 ms，仅用于短时诊断。设备 EE 2 为 AMSS、3 为 RDDM，状态 0x5 为 M3、0x2 为 M0、0xff 为 SYS_ERR。首次采样已在 L1 退出之后，不能据此还原睡眠期间的固件线程状态。
+
+启用采样后，`vermeer_wow_l1_hold=Y` 将成功恢复 M0 后的 `vermeer_pcie_mhi_end()` 推迟约 900 ms。先保持 `vermeer_wow_vote=N`，比较 WAKE#、RDDM 与 `WoW calling L1 restore` 的顺序。该标记只表示即将调用恢复函数，不能证明链路实际进入了 L1。再单独设 `vermeer_wow_vote=Y` 可在 M3 时预留一份 MHI 唤醒引用，恢复成功后约 450 ms 归还，失败时立即归还。用 `WoW L1 hold start`、`WoW L1 midpoint` 的 refs 和 wake 核对。全部延迟开启会额外等待约 1.8 秒，测试结束将 CNSS 实验开关全部写回 N。
+
+在采样模式下，`vermeer_wow_db=Y` 记录请求 M0 前至调用 L1 恢复前的门铃顺序。若未开启 L1 延迟，采集窗口会在恢复 M0 后立即结束。`WoW DB mapped=1/1` 表示初始化时取得两个门铃基址。W+ 和 W- 为唤醒门铃置位与清零，En 为事件环，Cn 为通道，CMD 为命令环。最多保留前 32 次低字写入，超出时显示省略号。记录仅能证明主机发起写入，无法证明设备已经消费。
+
 若无法休眠，先核对 last_failed_dev、last_failed_step、未完成的 MHI 请求和 WAKE# 中断增量。若恢复后 Wi-Fi 失联，查找 PCIe SError、Timeout、MHI、SMMU、PM 失败及看门狗记录。若复位，保留 pstore 和启动原因，停止反复复现。
 
 ### WALT 调频与选核
