@@ -3,6 +3,7 @@
 
 #include "pci_platform.h"
 #include "debug.h"
+#include <linux/of_address.h>
 #include <linux/pm.h>
 #include <linux/of_address.h>
 
@@ -105,6 +106,15 @@ int cnss_rc_rtpm_mgmt_wrapper(struct pci_dev *pdev, bool link_up,
 	struct device *dev, *host_bridge_dev;
 	struct pci_dev *root_port;
 	bool current_ignore_children;
+
+	/*
+	 * Vermeer's DesignWare host holds its own runtime PM reference
+	 * from probe. Never drop that vote or override ignore_children.
+	 * The callers save/restore the endpoint and manage D3hot/D0.
+	 */
+	if (pdev->device == KIWI_DEVICE_ID &&
+	    of_machine_is_compatible("xiaomi,vermeer"))
+		return pci_dev_is_disconnected(pdev) ? -ENODEV : 0;
 
 	root_port = pcie_find_root_port(pdev);
 	if (!root_port) {
@@ -258,25 +268,191 @@ int cnss_set_pci_pwrctrl(struct cnss_pci_data *pci_priv, bool power_on)
 	return 0;
 }
 
+/* The HAL worker takes SRNG locks while draining the queue. Serialize
+ * only the first/last hardware vote with bus PM, never the ring writes.
+ * Timestamp updates use the same bounded vote as HAL batches.
+ */
+int __cnss_pci_prevent_l1(struct device *dev)
+{
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+	struct cnss_pci_data *priv = cnss_get_pci_priv(to_pci_dev(dev));
+	int ret;
+
+	if (!priv)
+		return -ENODEV;
+	if (!priv->vermeer_rc0)
+		return 0;
+
+	lockdep_assert_held(&priv->bus_lock);
+	if (!test_bit(CNSS_MHI_POWER_ON, &priv->mhi_state) ||
+	    cnss_pci_is_device_awake(dev) < 0)
+		return -EHOSTDOWN;
+	if (priv->vermeer_l1_users == UINT_MAX)
+		return -EOVERFLOW;
+	if (!priv->vermeer_l1_users) {
+		ret = vermeer_pcie_mhi_begin(priv->pci_dev, &priv->vermeer_l1_wake);
+		if (ret)
+			return ret;
+		if (cnss_pci_is_device_awake(dev) < 0) {
+			vermeer_pcie_mhi_end(&priv->vermeer_l1_wake);
+			return -EHOSTDOWN;
+		}
+		reinit_completion(&priv->vermeer_l1_idle);
+	}
+	priv->vermeer_l1_users++;
+#endif
+	return 0;
+}
+
+/* ACK 6.18 drivers/bus/mhi/host/internal.h. Do not change the global
+ * controller timeout for a HAL batch. The shortest HIF drain is 250 ms.
+ */
+#define CNSS_HAL_PM_M0 BIT(2)
+#define CNSS_HAL_PM_M2 BIT(3)
+#define CNSS_HAL_WAKE_MS 50
+
+static void cnss_hal_wake_put(struct mhi_controller *ctrl)
+{
+	read_lock_bh(&ctrl->pm_lock);
+	ctrl->wake_put(ctrl, false);
+	read_unlock_bh(&ctrl->pm_lock);
+}
+
+static int cnss_hal_wake_get(struct cnss_pci_data *priv)
+{
+	struct mhi_controller *ctrl = priv->mhi_ctrl;
+	struct device *dev = &priv->pci_dev->dev;
+	long left;
+
+	/* Use the same forced controller vote as __mhi_device_get_sync().
+	 * L1 is already excluded. Do not trigger a runtime resume in M3.
+	 */
+	read_lock_bh(&ctrl->pm_lock);
+	if (!ctrl->wake_get || !ctrl->wake_put ||
+	    (ctrl->pm_state != CNSS_HAL_PM_M0 && ctrl->pm_state != CNSS_HAL_PM_M2) ||
+	    cnss_pci_is_device_awake(dev) < 0 ||
+	    test_bit(CNSS_DEV_ERR_NOTIFY, &priv->plat_priv->driver_state)) {
+		read_unlock_bh(&ctrl->pm_lock);
+		return -EHOSTDOWN;
+	}
+	ctrl->wake_get(ctrl, true);
+	read_unlock_bh(&ctrl->pm_lock);
+
+	left = wait_event_timeout(ctrl->state_event,
+				  READ_ONCE(ctrl->pm_state) != CNSS_HAL_PM_M2 ||
+				  cnss_pci_is_device_awake(dev) < 0,
+				  msecs_to_jiffies(CNSS_HAL_WAKE_MS));
+	if (left && READ_ONCE(ctrl->pm_state) == CNSS_HAL_PM_M0 &&
+	    cnss_pci_is_device_awake(dev) == 1)
+		return 0;
+
+	cnss_hal_wake_put(ctrl);
+	return left ? -EAGAIN : -ETIMEDOUT;
+}
+
 int cnss_pci_prevent_l1(struct device *dev)
 {
-	return 0;
+	struct cnss_pci_data *priv = cnss_get_pci_priv(to_pci_dev(dev));
+	int ret;
+
+	if (!priv)
+		return -ENODEV;
+	if (!priv->vermeer_rc0)
+		return 0;
+	mutex_lock(&priv->bus_lock);
+	ret = __cnss_pci_prevent_l1(dev);
+	if (!ret) {
+		/* Reserve the bus before dropping bus_lock for M2 -> M0.
+		 * The outstanding L1 user excludes suspend and teardown.
+		 */
+		mutex_unlock(&priv->bus_lock);
+		ret = cnss_hal_wake_get(priv);
+		if (!ret) {
+			atomic_inc(&priv->vermeer_ecam_wakes);
+			return 0;
+		}
+		mutex_lock(&priv->bus_lock);
+		__cnss_pci_allow_l1(dev);
+	}
+	mutex_unlock(&priv->bus_lock);
+	return ret;
 }
 EXPORT_SYMBOL(cnss_pci_prevent_l1);
 
-int __cnss_pci_prevent_l1(struct device *dev)
+void __cnss_pci_allow_l1(struct device *dev)
 {
-	return 0;
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+	struct cnss_pci_data *priv = cnss_get_pci_priv(to_pci_dev(dev));
+
+	if (!priv || !priv->vermeer_rc0)
+		return;
+	lockdep_assert_held(&priv->bus_lock);
+	if (!priv->vermeer_l1_users) {
+		cnss_pr_err("RC0 unpaired L1 release\n");
+		return;
+	}
+	/* Release even on link loss. The host tracks failed PARF cleanup. */
+	if (!--priv->vermeer_l1_users) {
+		vermeer_pcie_mhi_end(&priv->vermeer_l1_wake);
+		complete_all(&priv->vermeer_l1_idle);
+	}
+#endif
 }
 
 void cnss_pci_allow_l1(struct device *dev)
 {
+	struct cnss_pci_data *priv = cnss_get_pci_priv(to_pci_dev(dev));
+
+	if (!priv || !priv->vermeer_rc0)
+		return;
+	if (atomic_dec_if_positive(&priv->vermeer_ecam_wakes) < 0) {
+		cnss_pr_err("RC0 unpaired ECAM wake release\n");
+		return;
+	}
+	/* Pair even after DEV_ERR_NOTIFY. Keep L1 blocked through wake DB. */
+	cnss_hal_wake_put(priv->mhi_ctrl);
+	mutex_lock(&priv->bus_lock);
+	__cnss_pci_allow_l1(dev);
+	mutex_unlock(&priv->bus_lock);
 }
 EXPORT_SYMBOL(cnss_pci_allow_l1);
 
-void __cnss_pci_allow_l1(struct device *dev)
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+/* ACK may briefly enter M2 with dev_wake held. Serialize the actual
+ * doorbell with mhi_pm_m1_transition(), never the sleeping wake request.
+ * Caller holds an ECAM vote and the SRNG lock. No bus_lock here.
+ */
+bool cnss_vermeer_lock_m0(struct device *dev)
 {
+	struct cnss_pci_data *priv = cnss_get_pci_priv(to_pci_dev(dev));
+	struct mhi_controller *ctrl;
+
+	if (!priv || !priv->vermeer_rc0 || !priv->mhi_ctrl)
+		return false;
+	ctrl = priv->mhi_ctrl;
+	/* Both the SRNG and timestamp callers disable BH. Never wait on an MHI writer
+	 * from inside the ring lock.
+	 */
+	if (!read_trylock(&ctrl->pm_lock))
+		return false;
+	if (ctrl->pm_state == CNSS_HAL_PM_M0 && atomic_read(&priv->vermeer_ecam_wakes) &&
+	    atomic_read(&ctrl->dev_wake) &&
+	    !test_bit(CNSS_DEV_ERR_NOTIFY, &priv->plat_priv->driver_state) &&
+	    cnss_pci_is_device_awake(dev) == 1)
+		return true;
+	read_unlock(&ctrl->pm_lock);
+	return false;
 }
+EXPORT_SYMBOL_GPL(cnss_vermeer_lock_m0);
+
+void cnss_vermeer_unlock_m0(struct device *dev)
+{
+	struct cnss_pci_data *priv = cnss_get_pci_priv(to_pci_dev(dev));
+
+	read_unlock(&priv->mhi_ctrl->pm_lock);
+}
+EXPORT_SYMBOL_GPL(cnss_vermeer_unlock_m0);
+#endif
 
 int cnss_pci_fmd_enable(struct cnss_pci_data *pci_priv)
 {
@@ -365,101 +541,6 @@ void cnss_register_iommu_fault_handler(struct cnss_pci_data *pci_priv)
 }
 #endif
 
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 5, 0))
-int cnss_pci_get_iommu_addr(struct cnss_pci_data *pci_priv,
-			    struct device_node *iommu_group_node)
-{
-	struct pci_dev *pci_dev = pci_priv->pci_dev;
-	struct device_node *of_node;
-	const u32 *maps;
-	const u32 *end;
-	int size, ret;
-	char iommu_name[CNSS_IOMMU_NODE_NAME_MAX_LEN];
-
-	if (!pci_priv->plat_priv) {
-		cnss_pr_err("plat_priv is NULL\n");
-		return -EINVAL;
-	}
-
-	ret = snprintf(iommu_name, CNSS_IOMMU_NODE_NAME_MAX_LEN,
-			"cnss_pci%d_iommu_region_partition",
-			pci_priv->plat_priv->rc_num);
-	if (ret < 0 || ret >= CNSS_IOMMU_NODE_NAME_MAX_LEN) {
-		cnss_pr_err("Failed to get iommu node rc:%d ret:%d\n",
-			    pci_priv->plat_priv->rc_num, ret);
-		return -EINVAL;
-	}
-
-	of_node = of_find_node_by_name(pci_dev->dev.of_node,
-				       iommu_name);
-	if (!of_node)
-		/*
-		 * fallback to check default name
-		 * cnss_pci0_iommu_region_partition
-		 * again,in case DTS name is not
-		 * matching to actual rc number
-		 */
-		of_node = of_find_node_by_name(pci_dev->dev.of_node,
-				"cnss_pci0_iommu_region_partition");
-	if (!of_node)
-		return -EINVAL;
-
-	maps = of_get_property(of_node, "iommu-addresses", &size);
-	if (!maps) {
-		of_node_put(of_node);
-		return -EINVAL;
-	}
-
-	end = maps + size / sizeof(u32);
-
-	pci_priv->smmu_iova_start = 0;
-
-	while (maps < end) {
-		phys_addr_t iova;
-		size_t length;
-
-		/*
-		 * Skip the device phandle and if required later, we can
-		 * check if the device phandle matches with pci_dev->dev.of_node
-		 */
-		maps++;
-
-		maps = of_translate_dma_region(pci_dev->dev.of_node, maps,
-					       &iova, &length);
-
-		/*
-		 * Assuming a single contiguous DMA address range
-		 */
-		if (!pci_priv->smmu_iova_start)
-			pci_priv->smmu_iova_start = length;
-		else
-			pci_priv->smmu_iova_len =
-					iova - pci_priv->smmu_iova_start;
-	}
-
-	of_node_put(of_node);
-
-	return (pci_priv->smmu_iova_start && pci_priv->smmu_iova_len) ?
-		0 : -EINVAL;
-}
-#else
-int cnss_pci_get_iommu_addr(struct cnss_pci_data *pci_priv,
-			    struct device_node *iommu_group_node)
-{
-	u32 addr_win[2];
-	int ret;
-
-	ret = of_property_read_u32_array(iommu_group_node,
-					 "qcom,iommu-dma-addr-pool",
-					 addr_win, ARRAY_SIZE(addr_win));
-
-	pci_priv->smmu_iova_start = addr_win[0];
-	pci_priv->smmu_iova_len = addr_win[1];
-
-	return ret;
-}
-#endif
-
 int cnss_pci_init_smmu(struct cnss_pci_data *pci_priv)
 {
 	struct pci_dev *pci_dev = pci_priv->pci_dev;
@@ -476,6 +557,10 @@ int cnss_pci_init_smmu(struct cnss_pci_data *pci_priv)
 	cnss_pr_dbg("Initializing SMMU\n");
 
 	pci_priv->iommu_domain = iommu_get_domain_for_dev(&pci_dev->dev);
+	if (!pci_priv->iommu_domain) {
+		of_node_put(of_node);
+		return -ENODEV;
+	}
 	ret = of_property_read_string(of_node, "qcom,iommu-dma",
 				      &iommu_dma_type);
 	if (!ret && !strcmp("fastmap", iommu_dma_type)) {

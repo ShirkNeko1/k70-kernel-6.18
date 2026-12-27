@@ -2172,6 +2172,8 @@ void hif_pci_deconfigure_grp_irq(struct hif_softc *scn)
 			hif_ext_group->numirq = 0;
 		}
 	}
+	/* All registrations are gone. Never enable a freed vector. */
+	HIF_GET_PCI_SOFTC(scn)->vermeer_dp_irqs_masked = false;
 }
 
 /**
@@ -2372,6 +2374,44 @@ static inline void hif_pci_config_low_power_int_register(struct hif_softc *scn,
 }
 #endif
 
+/* CE masking alone leaves the independent IRQF_NO_SUSPEND DP vectors
+ * able to queue another NAPI poll after hif_try_complete_tasks().
+ * PM serialization keeps the group registrations stable across this pair.
+ */
+static void hif_vermeer_dp_irqs(struct hif_softc *scn, bool mask)
+{
+	struct hif_pci_softc *sc = HIF_GET_PCI_SOFTC(scn);
+	struct HIF_CE_state *ce = HIF_GET_CE_STATE(scn);
+	int i, j;
+
+	if (!IS_ENABLED(CONFIG_PCIE_QCOM_VERMEER_DRV) ||
+	    sc->vermeer_dp_irqs_masked == mask)
+		return;
+	if (mask && (!sc->pdev || sc->pdev->vendor != 0x17cb ||
+		     sc->pdev->device != KIWI_DEVICE_ID ||
+		     pci_domain_nr(sc->pdev->bus) ||
+		     pld_is_one_msi(sc->dev) || pld_get_enable_intx(sc->dev)))
+		return;
+
+	for (i = 0; i < ce->hif_num_extgroup; i++) {
+		struct hif_exec_context *grp = ce->hif_ext_group[i];
+
+		if (!grp || !grp->irq_requested)
+			continue;
+		for (j = 0; j < grp->numirq; j++) {
+			int irq = grp->os_irq[j];
+
+			if (irq <= 0 || irq == scn->wake_irq)
+				continue;
+			if (mask)
+				disable_irq(irq);
+			else
+				enable_irq(irq);
+		}
+	}
+	sc->vermeer_dp_irqs_masked = mask;
+}
+
 /**
  * hif_pci_bus_suspend(): prepare hif for suspend
  * @scn: hif context
@@ -2383,6 +2423,9 @@ int hif_pci_bus_suspend(struct hif_softc *scn)
 	QDF_STATUS ret;
 
 	hif_apps_irqs_disable(GET_HIF_OPAQUE_HDL(scn));
+	if (IS_ENABLED(CONFIG_PCIE_QCOM_VERMEER_DRV) &&
+	    hif_can_suspend_link(GET_HIF_OPAQUE_HDL(scn)))
+		hif_vermeer_dp_irqs(scn, true);
 
 	/*
 	 * In an unlikely case, if draining becomes infinite loop,
@@ -2394,9 +2437,20 @@ int hif_pci_bus_suspend(struct hif_softc *scn)
 
 	if (QDF_IS_STATUS_ERROR(hif_try_complete_tasks(scn)) ||
 	    (ret == -EAGAIN)) {
+		hif_vermeer_dp_irqs(scn, false);
 		hif_apps_irqs_enable(GET_HIF_OPAQUE_HDL(scn));
 		return -EBUSY;
 	}
+
+#if defined(CONFIG_PCIE_QCOM_VERMEER_DRV) && defined(QCA_WIFI_KIWI) && \
+	defined(FEATURE_HAL_DELAYED_REG_WRITE)
+	if (HIF_GET_PCI_SOFTC(scn)->vermeer_dp_irqs_masked &&
+	    !hal_vermeer_pause_writes(scn->hal_soc)) {
+		hif_vermeer_dp_irqs(scn, false);
+		hif_apps_irqs_enable(GET_HIF_OPAQUE_HDL(scn));
+		return -EBUSY;
+	}
+#endif
 
 	/* Stop the HIF Sleep Timer */
 	hif_cancel_deferred_target_sleep(scn);
@@ -2503,14 +2557,24 @@ bool hif_log_pcie_info(struct hif_softc *scn, uint8_t *data,
  */
 int hif_pci_bus_resume(struct hif_softc *scn)
 {
+	struct hif_pci_softc *sc = HIF_GET_PCI_SOFTC(scn);
 	int errno;
 
-	scn->bus_suspended = false;
-
+	if (!sc->vermeer_dp_irqs_masked)
+		scn->bus_suspended = false;
 	errno = __hif_check_link_status(scn);
 	if (errno)
 		return errno;
 
+	if (sc->vermeer_dp_irqs_masked) {
+		scn->bus_suspended = false;
+		qdf_atomic_set(&scn->link_suspended, 0);
+#if defined(CONFIG_PCIE_QCOM_VERMEER_DRV) && defined(QCA_WIFI_KIWI) && \
+	defined(FEATURE_HAL_DELAYED_REG_WRITE)
+		hal_vermeer_resume_writes(scn->hal_soc);
+#endif
+		hif_vermeer_dp_irqs(scn, false);
+	}
 	hif_apps_irqs_enable(GET_HIF_OPAQUE_HDL(scn));
 
 	return 0;
@@ -2544,6 +2608,12 @@ int hif_pci_bus_suspend_noirq(struct hif_softc *scn)
  */
 int hif_pci_bus_resume_noirq(struct hif_softc *scn)
 {
+	/* RC0 noirq only restores the host. CNSS resumes MHI in the
+	 * sleepable phase before calling hif_pci_bus_resume().
+	 */
+	if (HIF_GET_PCI_SOFTC(scn)->vermeer_dp_irqs_masked)
+		return 0;
+
 	/* a vote for link up can come in the middle of the ongoing resume
 	 * process. hence, clear the link suspend flag once
 	 * hif_bus_resume_noirq() succeeds since PCIe link is already resumed
@@ -2576,6 +2646,11 @@ void hif_pci_disable_isr(struct hif_softc *scn)
 {
 	struct hif_pci_softc *sc = HIF_GET_PCI_SOFTC(scn);
 
+	/* Recovery can reach here before DP has unregistered its IRQs.
+	 * Stop new schedules before napi_disable() and netif_napi_del().
+	 */
+	if (scn->request_irq_done)
+		hif_vermeer_dp_irqs(scn, true);
 	hif_exec_kill(&scn->osc);
 	hif_nointrs(scn);
 	hif_free_msi_ctx(scn);

@@ -26,7 +26,6 @@ extern enum log_level cnss_kernel_log_level;
 #if IS_ENABLED(CONFIG_IPC_LOGGING)
 #include <linux/ipc_logging.h>
 #include <asm/current.h>
-#include <soc/oplus/system/oplus_project.h>
 
 extern void *cnss_ipc_log_context;
 extern void *cnss_ipc_log_long_context;
@@ -102,20 +101,13 @@ extern enum log_level cnss_ipc_log_level;
 		}							\
 	} while (0)
 #else
-//#ifndef OPLUS_FEATURE_WIFI_DCS_SWITCH
-//modify for: close bug in user build
 #define CNSS_ASSERT(_condition) do {					\
 		if (!(_condition)) {					\
 			cnss_pr_err("ASSERT at line %d\n",		\
 				    __LINE__);				\
-			if ((FACTORY == get_eng_version()) || (AGING == get_eng_version())) {	\
-				BUG();					\
-			} else {					\
-				WARN_ON(1);				\
-			}						\
+			WARN_ON(1);					\
 		}							\
 	} while (0)
-//#endif /* OPLUS_FEATURE_WIFI_DCS_SWITCH */
 #endif
 
 #define cnss_fatal_err(_fmt, ...)					\

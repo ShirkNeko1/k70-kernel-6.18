@@ -4115,6 +4115,62 @@ static void dp_htt_t2h_primary_link_migration(struct htt_soc *soc,
 }
 #endif
 
+/*
+ * k618: Wi-Fi 1. An RX ADDBA of the firmware's new peer can come with its early peer map (see
+ * dp_k618_map_stash() in dp_peer.c); it is kept until that map is replayed (then replayed itself)
+ * or the id is unmapped or the DP soc goes away.
+ */
+#include <linux/bottom_half.h>
+#include <linux/spinlock.h>
+
+#define K618_EARLY_ADDBA_KEEP 16
+
+struct k618_early_addba {
+	struct dp_soc *soc;
+	uint32_t seq;
+	uint16_t peer_id;
+	uint16_t win_sz;
+	uint8_t tid;
+};
+
+static struct k618_early_addba k618_early_addbas[K618_EARLY_ADDBA_KEEP];
+static uint32_t k618_early_addba_seq;
+static DEFINE_SPINLOCK(k618_early_addba_lock);
+
+void dp_k618_addba_stash(struct dp_soc *soc, uint16_t peer_id, uint8_t tid,
+						 uint16_t win_sz)
+{
+	struct k618_early_addba *e, *slot = NULL, *free = NULL, *oldest = NULL;
+	int i;
+
+	spin_lock_bh(&k618_early_addba_lock);
+	for (i = 0; i < K618_EARLY_ADDBA_KEEP; i++) {
+		e = &k618_early_addbas[i];
+		if (!e->soc) {
+			if (!free)
+				free = e;
+			continue;
+		}
+		if (e->soc == soc && e->peer_id == peer_id && e->tid == tid) {
+			slot = e;
+			break;
+		}
+		if (!oldest || (int32_t)(e->seq - oldest->seq) < 0)
+			oldest = e;
+	}
+	if (!slot)
+		slot = free ? free : oldest;
+	slot->soc = soc;
+	slot->seq = ++k618_early_addba_seq;
+	slot->peer_id = peer_id;
+	slot->tid = tid;
+	slot->win_sz = win_sz;
+	spin_unlock_bh(&k618_early_addba_lock);
+
+	dp_err("k618: RX ADDBA of peer_id %u tid %u win %u before its peer map, kept",
+		   peer_id, tid, win_sz);
+}
+
 /**
  * dp_htt_rx_addba_handler() - RX Addba HTT msg handler
  * @soc: DP Soc handler
@@ -4135,6 +4191,7 @@ dp_htt_rx_addba_handler(struct dp_soc *soc, uint16_t peer_id,
 
 	if (!peer) {
 		dp_err("Peer not found peer id %d", peer_id);
+		dp_k618_addba_stash(soc, peer_id, tid, win_sz);	/* k618: Wi-Fi 1 */
 		return;
 	}
 
@@ -4153,6 +4210,38 @@ dp_htt_rx_addba_handler(struct dp_soc *soc, uint16_t peer_id,
 
 	dp_info("PeerID %d BAW %d TID %d stat %d",
 		peer_id, win_sz, tid, status);
+}
+
+/*
+ * k618: Wi-Fi 1 -- the kept RX ADDBAs of peer_id (HTT_INVALID_PEER: all of this soc's): replayed
+ * (apply, after the id's early map was) or dropped
+ */
+void dp_k618_addba_flush(struct dp_soc *soc, uint16_t peer_id, bool apply)
+{
+	struct k618_early_addba todo[K618_EARLY_ADDBA_KEEP];
+	int i, n = 0;
+
+	spin_lock_bh(&k618_early_addba_lock);
+	for (i = 0; i < K618_EARLY_ADDBA_KEEP; i++) {
+		struct k618_early_addba *e = &k618_early_addbas[i];
+
+		if (e->soc != soc ||
+			(peer_id != HTT_INVALID_PEER && e->peer_id != peer_id))
+			continue;
+		if (apply)
+			todo[n++] = *e;
+		e->soc = NULL;
+	}
+	spin_unlock_bh(&k618_early_addba_lock);
+
+	for (i = 0; i < n; i++) {
+		dp_err("k618: replaying the early RX ADDBA: peer_id %u tid %u win %u",
+			   todo[i].peer_id, todo[i].tid, todo[i].win_sz);
+		local_bh_disable();
+		dp_htt_rx_addba_handler(soc, todo[i].peer_id, todo[i].tid,
+								todo[i].win_sz);
+		local_bh_enable();
+	}
 }
 
 /**

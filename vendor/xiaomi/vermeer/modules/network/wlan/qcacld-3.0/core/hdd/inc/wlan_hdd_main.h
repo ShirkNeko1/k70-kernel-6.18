@@ -2247,6 +2247,7 @@ struct hdd_tx_powerboost {
  * @mc_sus_event_var: Completion variable to indicate Mc Thread Suspended
  * @is_scheduler_suspended: true if the MC Thread is suspended
  * @is_ol_rx_thread_suspended: true if the RX Thread is suspended
+ * @tx_pm_transition: cfg80211 suspend/resume may intentionally stop TX
  * @hdd_wlan_suspended: true if the HDD is suspended
  * @suspended: unused???
  * @is_pktlog_enabled: true if pktlog is enabled, used to start pktlog after
@@ -2318,6 +2319,7 @@ struct hdd_tx_powerboost {
  * @pm_qos_request: Is PM QoS requested
  * @nan_datapath_enabled: Is NAN datapath enabled
  * @driver_status: Present state of driver cds modules
+ * @idle_shutdown_busy: serialize idle shutdown and nonblocking ON cancellation
  * @psoc_idle_timeout_work: delayed work for psoc idle shutdown
  * @pm_notifier: PM notifier of hdd modules
  * @acs_policy: ACS DFS policy
@@ -2475,6 +2477,7 @@ struct hdd_context {
 	bool is_ol_rx_thread_suspended;
 #endif
 
+	bool tx_pm_transition;
 	bool hdd_wlan_suspended;
 	bool suspended;
 	bool is_pktlog_enabled;
@@ -2578,6 +2581,7 @@ struct hdd_context {
 	bool nan_datapath_enabled;
 #endif
 	enum driver_modules_status driver_status;
+	atomic_t idle_shutdown_busy;
 	struct qdf_delayed_work psoc_idle_timeout_work;
 	struct notifier_block pm_notifier;
 	struct acs_dfs_policy acs_policy;
@@ -6257,10 +6261,6 @@ static inline void wlan_hdd_link_speed_update(struct wlan_objmgr_psoc *psoc,
 {}
 #endif
 
-//#ifdef OPLUS_FEATURE_WIFI_WSA
-//Add for STBC&MRC
-int send_oplus_uevent(const char *src);
-//#endif OPLUS_FEATURE_WIFI_WSA
 
 /**
  * hdd_update_multicast_list() - update the multicast list

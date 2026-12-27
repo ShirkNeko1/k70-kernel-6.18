@@ -22,6 +22,7 @@
   *
   */
 
+#include <net/gro.h>
 #include <wlan_dp_priv.h>
 #include <wlan_dp_main.h>
 #include <wlan_dp_txrx.h>

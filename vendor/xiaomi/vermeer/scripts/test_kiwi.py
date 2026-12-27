@@ -20,9 +20,10 @@ class Kiwi(unittest.TestCase):
     def test_action_range(self):
         base = WLAN / 'qcacld-3.0/components/action_oui'
         header = (base / 'dispatcher/inc/wlan_action_oui_public_struct.h').read_text()
-        policy = (base / 'core/inc/wlan_action_oui_main.h').read_text()
+        policy = (base / 'core/src/wlan_action_oui_main.c').read_text()
         start = header.index('enum action_oui_id {')
-        end = policy.index('wlan_action_oui_max_ext_num(')
+        dynamic = policy.index('bool wlan_action_oui_is_dynamic(')
+        end = policy.index('uint32_t\nwlan_action_oui_max_ext_num(')
         src = """
 #include <assert.h>
 #include <stdbool.h>
@@ -30,11 +31,21 @@ class Kiwi(unittest.TestCase):
 #define ACTION_OUI_MAX_EXT_TO_FW 10
 #define ACTION_OUI_MAX_EXT_HOST_ONLY 100
 """ + header[start:header.index('};', start)+2] + '\n' + policy[
-            policy.index('static inline uint32_t', policy.index('wlan_action_oui_max_ext_num()')):policy.index('}', end)+1] + """
+            dynamic:policy.index('\n}', dynamic)+2] + """
+#define TOTAL_NO_OUI_EXT 23
+#define TOTAL_NO_BFORMER_OUI_EXT 24
+#define ACTION_OUI_MAX_HOST_FW_EXT 30
+""" + policy[end:policy.index('\n}', end)+2] + """
 int main(void)
 {
     for (int i = 0; i < ACTION_OUI_MAXIMUM_ID; ++i) {
-        assert(wlan_action_oui_max_ext_num(i) == (i < LIMIT ? 10 : 100));
+        int expected = i < LIMIT ? 10 : 100;
+        if (i == ACTION_OUI_ALLOW_NSS_GREATER_THAN_2 ||
+            i == ACTION_OUI_DISALLOW_NSS_GREATER_THAN_2)
+            expected = 23;
+        if (i == ACTION_OUI_ALLOW_UL_TX_BEAMFORMER)
+            expected = 24;
+        assert(wlan_action_oui_max_ext_num(i) == expected);
     }
 }
 """
@@ -139,6 +150,8 @@ typedef unsigned u32;
 enum { CNSS_BDF_ELF, CNSS_BDF_BIN, CNSS_BDF_REGDB, CNSS_BDF_HDS };
 struct cnss_plat_data {
     unsigned device_id;
+    char bdfname_dt[64];
+#define cnss_pr_dbg(...)
     struct { unsigned board_id; } board_info;
     struct { unsigned chip_id; } chip_info;
 };
@@ -283,7 +296,7 @@ struct platform_device { struct { struct device_node *of_node; } dev; };
 struct cnss_plat_data {
     struct platform_device *plat_dev;
     int device_id;
-    bool is_fw_managed_pwr;
+    enum { CNSS_POWER_CTRL_HOST, CNSS_POWER_CTRL_SCMI, CNSS_POWER_CTRL_ALWAYS_ON } pwr_ctrl_mode;
 };
 #define KIWI_DEVICE_ID 0x1107
 static bool vermeer;
@@ -298,15 +311,15 @@ static int of_property_read_u32(struct device_node *np, const char *key, u32 *mo
 int main(void) {
     struct device_node node = { .mode = 2 };
     struct platform_device dev = { .dev.of_node = &node };
-    struct cnss_plat_data p = { .plat_dev = &dev, .device_id = KIWI_DEVICE_ID };
+    struct cnss_plat_data p = { .plat_dev = &dev, .device_id = KIWI_DEVICE_ID, .pwr_ctrl_mode = CNSS_POWER_CTRL_ALWAYS_ON };
     assert(!cnss_pwrseq_managed(&p));
     vermeer = true;
     for (node.mode = -1; node.mode <= 3; node.mode++)
         assert(cnss_pwrseq_managed(&p) == (node.mode == 2));
     node.mode = 2;
-    p.is_fw_managed_pwr = true;
+    p.pwr_ctrl_mode = CNSS_POWER_CTRL_SCMI;
     assert(!cnss_pwrseq_managed(&p));
-    p.is_fw_managed_pwr = false;
+    p.pwr_ctrl_mode = CNSS_POWER_CTRL_ALWAYS_ON;
     p.device_id++;
     assert(!cnss_pwrseq_managed(&p));
 }
@@ -667,6 +680,7 @@ typedef int QDF_STATUS;
 struct net_device { int dummy; } dev;
 struct dp_rx_thread { struct net_device *netdev; int napi; };
 int step, fail;
+#define dp_rx_thread_set_dummy_netdev_ptr(t,n) ((t)->netdev = (n))
 #define dp_rx_thread_get_dummy_netdev_ptr(t) ((t)->netdev)
 int qdf_net_if_create_dummy_if(struct net_device **p) {
     if (fail) return 1;
@@ -693,6 +707,85 @@ int main(void) {
 }
 """)
 
+    def test_rc0_system_wow_m0(self):
+        src = (WLAN / 'platform/cnss2/pci.c').read_text()
+        start = src.index('static int cnss_pci_suspend(')
+        end = src.index('static int cnss_pci_suspend_late(', start)
+        run_c(r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <errno.h>
+typedef unsigned u32;
+struct device { int state_saved; };
+#define pci_dev device
+struct mhi_controller { unsigned nr_irqs; };
+struct cnss_plat_data { int pwr_ctrl_mode, driver_state, rc_pm_control; };
+struct cnss_pci_data {
+    struct cnss_plat_data *plat_priv;
+    struct mhi_controller *mhi_ctrl;
+    int vermeer_rc0, vermeer_mhi_stopping, vermeer_isolated_sleep;
+    int vermeer_sync_pending, mhi_state, drv_supported, drv_connected_last;
+    int disable_pc, pci_link_down_ind, pci_link_state;
+};
+static struct cnss_pci_data priv;
+static int suspended, resumed, fail, restart, bus, locked;
+#define to_pci_dev(d) (d)
+#define cnss_get_pci_priv(d) ((void)(d), &priv)
+#define cnss_is_device_powered_on(p) true
+#define CNSS_POWER_CTRL_SCMI 1
+#define PCI_LINK_UP 1
+#define CNSS_MHI_INIT 0
+#define READ_ONCE(v) (v)
+#define mutex_lock(l) assert(!locked++)
+#define mutex_unlock(l) assert(locked-- == 1)
+#define cnss_rc0_isolated_idle(p) false
+#define synchronize_irq(i) ((void)0)
+#define cnss_rc0_inaccessible(p) false
+#define cnss_rc0_ready(p) true
+#define cnss_pci_get_auto_suspended(p) false
+#define test_bit(b,p) false
+#define set_bit(b,p) (*(p) = 1)
+#define clear_bit(b,p) (*(p) = 0)
+#define cnss_should_suspend_pwroff(d) true
+#define cnss_suspend_pci_link(p) (assert(0), -1)
+#define cnss_power_off_device(p) assert(0)
+#define cnss_pr_err(...)
+#define cnss_pr_dbg(...)
+#define cnss_pr_info(...)
+#define cnss_pci_get_drv_connected(p) true
+#define cancel_delayed_work_sync(w) true
+#define cnss_pci_suspend_driver(p) (suspended++, fail)
+static int cnss_pci_resume_driver(struct cnss_pci_data *p) { resumed++; return 0; }
+#define vermeer_pm_mark(x) ((void)0)
+#define cnss_pci_suspend_bus(p) (assert(locked), bus++, 0)
+#define cnss_pci_resume_bus(p) (assert(locked), bus--, 0)
+#define pci_save_state(d) (assert(0), -1)
+#define cnss_pci_set_monitor_wake_intr(p,v) ((void)0)
+#define cnss_rc0_restart_sync(p) (restart++)
+#define cnss_rc0_clear_m3(p) ((void)0)
+""" + src[start:end] + r"""
+int main(void) {
+    struct device d = {};
+    struct cnss_plat_data plat = {};
+    priv.plat_priv = &plat;
+    priv.mhi_state = 1;
+    priv.vermeer_rc0 = 1;
+    fail = -EBUSY;
+    assert(cnss_pci_suspend(&d) == -EBUSY && !priv.disable_pc);
+    assert(!bus && !plat.driver_state && restart == 1);
+    fail = 0;
+    assert(!cnss_pci_suspend(&d) && priv.disable_pc && !bus);
+    assert(plat.driver_state && priv.vermeer_sync_pending && suspended == 2);
+    /* resume_bus checks the MHI suspend bit before touching hardware. */
+    assert(!cnss_pci_resume(&d) && !priv.disable_pc && bus == -1);
+    assert(!plat.driver_state && resumed == 1 && restart == 2 && !locked);
+    priv.vermeer_rc0 = 0;
+    bus = 0;
+    assert(!cnss_pci_suspend(&d) && !priv.disable_pc && bus == 1);
+    assert(!cnss_pci_resume(&d) && !bus && resumed == 2 && !locked);
+}
+""")
+
     def test_rc0_mhi_lock_order(self):
         src = (WLAN / 'platform/cnss2/pci.c').read_text()
         def ordered(start, *steps):
@@ -714,7 +807,7 @@ int main(void) {
                 'mutex_unlock(&pci_priv->bus_lock)',
                 'cnss_pci_set_mhi_state(pci_priv, CNSS_MHI_POWER_OFF)')
         io = src.index('static int cnss_mhi_reg_io(')
-        callbacks = src[io:src.index('#define SOC_HW_VERSION_OFFS', io)]
+        callbacks = src[io:src.index('static int cnss_get_soc_info_pre_mhi(', io)]
         self.assertNotIn('mutex_lock(', callbacks)
         self.assertEqual(callbacks.count('cnss_mhi_reg_io(pci_priv, mhi_ctrl,'), 2)
 
@@ -1019,6 +1112,36 @@ int main(void) {
             for step in steps:
                 self.assertIn(step, body)
                 body = body.split(step, 1)[1]
+
+    def test_rc0_recovery_notifier_registration(self):
+        power = (WLAN / 'platform/cnss2/power.c').read_text()
+        start = power.index('void cnss_pm_notifier_init(')
+        end = power.index('\n}', power.index('void cnss_pm_notifier_deinit(', start))
+        run_c(r"""
+#include <assert.h>
+struct notifier_block { int notifier_call, priority; };
+struct cnss_plat_data {
+    int pwrseq_managed, pwr_ctrl_mode;
+    struct notifier_block pm_notifier;
+};
+#define CNSS_POWER_CTRL_SCMI 1
+#define cnss_pm_notify 42
+static int count;
+#define register_pm_notifier(b) do { assert((b)->notifier_call == 42); count++; } while (0)
+#define unregister_pm_notifier(b) do { assert(count == 1); count--; } while (0)
+""" + power[start:end+2] + r"""
+int main(void) {
+    for (int seq = 0; seq <= 1; seq++) {
+        for (int mode = 0; mode <= 2; mode++) {
+            struct cnss_plat_data p = {seq, mode};
+            cnss_pm_notifier_init(&p);
+            assert(count == (seq || mode == CNSS_POWER_CTRL_SCMI));
+            cnss_pm_notifier_deinit(&p);
+            assert(!count);
+        }
+    }
+}
+""")
 
     def test_vermeer_recovery_pm(self):
         cnss = WLAN / 'platform/cnss2'
@@ -1327,35 +1450,12 @@ struct mhi_controller { int pm_mutex; };
 static int locked;
 #define mutex_lock(l) do { assert(!locked); locked = 1; } while (0)
 #define mutex_unlock(l) do { assert(locked); locked = 0; } while (0)
-struct cnss_plat_data { int driver_state; };
 struct cnss_pci_data {
     struct pci_dev *pci_dev;
     bool vermeer_mhi_waking;
     struct mhi_controller *mhi_ctrl;
     int vermeer_rc0, mhi_state, qmi_send_usage_count, blocked, vermeer_l1_users;
-    struct cnss_plat_data *plat_priv;
 };
-#define CONFIG_XIAOMI_VERMEER_DEBUG 1
-#define READ_ONCE(x) (x)
-#define CNSS_IN_SUSPEND_RESUME 1
-static bool vermeer_wow_probe, vermeer_wow_hold, lose_link;
-static bool vermeer_wow_l1_hold, vermeer_wow_vote, vermeer_wow_db;
-static int tracing;
-#define cnss_rc0_db_trace(p, start) do { assert(tracing != (start)); tracing = (start); } while (0)
-static int votes, waits;
-static void cnss_rc0_wow_vote(struct mhi_controller *ctrl, bool get)
-{
-    assert(locked && votes == !get);
-    votes = get;
-}
-#define cnss_rc0_wow_wait(c, vote) do { \
-    assert(locked && wake.held && !pci_priv->vermeer_mhi_waking); \
-    assert(votes == (vote)); waits++; \
-    if (vote) cnss_rc0_wow_vote(c, false); \
-} while (0)
-static int samples, holds;
-#define cnss_rc0_sample_m3(c, phase) do { assert(locked && pci_priv->vermeer_mhi_waking); samples++; } while (0)
-#define msleep(ms) do { assert(locked && !pci_priv->vermeer_mhi_waking && (ms) == 450); holds++; pci_priv->blocked = lose_link; } while (0)
 enum { CNSS_MHI_RESUME, CNSS_MHI_SUSPEND, CNSS_MHI_POWERING_OFF };
 #define lockdep_assert_held(l) assert(!locked)
 static int transitions, probes, releases, fail;
@@ -1390,8 +1490,7 @@ static int cnss_pci_set_mhi_state(struct cnss_pci_data *p, int state)
 int main(void) {
     struct pci_dev dev = {0};
     struct mhi_controller ctrl = {};
-    struct cnss_plat_data plat = {};
-    struct cnss_pci_data p = {&dev, false, &ctrl, 1, 0, 1, 0, 0, &plat};
+    struct cnss_pci_data p = {&dev, false, &ctrl, 1, 0, 1, 0, 0};
     p.mhi_state = CNSS_MHI_POWERING_OFF;
     assert(cnss_pci_resume_bus(&p) == -EBUSY && !probes);
     assert(cnss_pci_suspend_bus(&p) == -EBUSY && !transitions);
@@ -1414,71 +1513,6 @@ int main(void) {
     assert(!cnss_pci_resume_bus(&p) && transitions == 2);
     assert(!cnss_pci_resume_bus(&p) && transitions == 2 && probes == 3);
     assert(!locked && releases == 2 && !p.vermeer_mhi_waking);
-    assert(!samples && !holds);
-    vermeer_wow_db = vermeer_wow_l1_hold = vermeer_wow_vote = true;
-    vermeer_wow_probe = vermeer_wow_hold = true;
-    assert(!cnss_pci_suspend_bus(&p) && !cnss_pci_resume_bus(&p));
-    assert(!samples && !holds && !waits && !votes);
-    plat.driver_state = CNSS_IN_SUSPEND_RESUME;
-    lose_link = true;
-    assert(!cnss_pci_suspend_bus(&p) && cnss_pci_resume_bus(&p) == -ENOLINK);
-    assert(!locked && releases == 4 && !p.vermeer_mhi_waking);
-    assert(samples == 1 && holds == 1 && p.mhi_state == CNSS_MHI_SUSPEND);
-    p.blocked = lose_link = false;
-    assert(!cnss_pci_resume_bus(&p) && samples == 4 && holds == 2);
-    vermeer_wow_hold = false;
-    assert(!cnss_pci_suspend_bus(&p) && !cnss_pci_resume_bus(&p));
-    assert(samples == 6 && holds == 2 && !locked && !p.vermeer_mhi_waking);
-    assert(waits == 2 && !votes);
-    assert(!cnss_pci_suspend_bus(&p));
-    fail = 1;
-    assert(cnss_pci_resume_bus(&p) == -EIO && !votes && waits == 2 && !locked);
-    fail = vermeer_wow_vote = false;
-    assert(!cnss_pci_resume_bus(&p) && waits == 3 && !votes);
-    vermeer_wow_l1_hold = false;
-    vermeer_wow_vote = true;
-    assert(!cnss_pci_suspend_bus(&p) && !cnss_pci_resume_bus(&p));
-    assert(waits == 3 && !votes && !locked && !tracing);
-}
-""")
-
-    def test_rc0_doorbell_order(self):
-        src = (WLAN / 'platform/cnss2/pci.c').read_text()
-        i = src.index('enum { DB_EVENT')
-        j = src.index('static void cnss_rc0_db_trace', i)
-        run_c(r"""
-#include <assert.h>
-#include <stdbool.h>
-#define __iomem
-#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
-typedef unsigned int u32;
-struct cnss_pci_data {
-    unsigned vermeer_chdb, vermeer_erdb, vermeer_db_active, vermeer_db_count;
-    unsigned char vermeer_db_seq[32];
-};
-struct mhi_controller { void *regs, *wake_db; unsigned max_chan, total_ev_rings; };
-""" + src[i:j] + r"""
-int main(void) {
-    char regs[4096];
-    struct mhi_controller c = {regs, regs + 0x7f8, 128, 2};
-    struct cnss_pci_data p = {};
-#define io(off, val, wr) cnss_rc0_db_io(&p, &c, regs + (off), val, wr)
-    io(0x18, 0x400, false);
-    io(0x20, 0x800, false);
-    io(0x7f8, 1, true);
-    assert(!p.vermeer_db_count);
-    p.vermeer_db_active = 1;
-    io(0x7fc, 0, true);
-    io(0x7f8, 1, true);
-    io(0x808, 12, true);
-    io(0x70, 12, true);
-    io(0x4a8, 12, true);
-    io(0x7f8, 0, true);
-    assert(p.vermeer_db_count == 5 && p.vermeer_db_seq[0] == DB_WAKE_ON);
-    assert(p.vermeer_db_seq[1] == DB_EVENT + 1 && p.vermeer_db_seq[2] == DB_CMD);
-    assert(p.vermeer_db_seq[3] == 21 && p.vermeer_db_seq[4] == DB_WAKE_OFF);
-    for (int i = 0; i < 300; i++) io(0x800, 0, true);
-    assert(p.vermeer_db_count == 33);
 }
 """)
 
@@ -1486,7 +1520,7 @@ int main(void) {
         src = (WLAN / 'platform/cnss2/pci.c').read_text()
         i = src.index('static bool cnss_rc0_link_unavailable(')
         j = src.index('static int cnss_mhi_reg_io(')
-        k = src.index('#define SOC_HW_VERSION_OFFS', j)
+        k = src.index('static int cnss_get_soc_info_pre_mhi(', j)
         run_c(r"""
 #include <assert.h>
 #include <stdbool.h>
@@ -1556,7 +1590,8 @@ int main(void)
 #include <errno.h>
 #include <stdbool.h>
 struct pci_dev { int dev; };
-struct cnss_plat_data { unsigned long driver_state; };
+struct cnss_plat_data { unsigned long driver_state; bool rc_pm_control; };
+#define cnss_pr_err(...)
 struct cnss_pci_data {
     struct pci_dev *pci_dev;
     struct cnss_plat_data *plat_priv;
@@ -1580,6 +1615,9 @@ int main(void)
 {
     struct cnss_plat_data plat = {0};
     struct cnss_pci_data p = { .plat_priv = &plat, .vermeer_rc0 = true };
+    plat.rc_pm_control = true;
+    assert(cnss_pci_qmi_send_get(&p) == -EINVAL && !refs);
+    plat.rc_pm_control = false;
     fail = 1;
     assert(cnss_pci_qmi_send_get(&p) == -EIO && !refs);
     fail = 0;
@@ -1756,7 +1794,7 @@ struct cnss_pci_data {
     struct cnss_plat_data *plat_priv;
     struct cnss_wlan_driver *driver_ops;
     int vermeer_m3_reported, disable_pc, vermeer_rc0, pci_link_down_ind;
-    int vermeer_isolated_sleep, default_state, vermeer_skip_m3;
+    int vermeer_isolated_sleep, default_state;
 };
 static struct cnss_pci_data priv;
 static int idle, blocked, marks, calls, saves, powered;
@@ -1801,10 +1839,11 @@ int main(void)
     assert(cnss_pci_resume_noirq(&d) == -ENOLINK && calls == 1);
     priv.pci_link_down_ind = 0;
     assert(cnss_pci_resume_noirq(&d) == -EIO && calls == 2 && !saves);
-    priv.vermeer_m3_reported = plat.driver_state = 0;
-    priv.vermeer_skip_m3 = 1;
-    assert(!cnss_pci_suspend_noirq(&d) && saves == 1 && !priv.disable_pc);
-    priv.vermeer_skip_m3 = 0;
+    priv.vermeer_m3_reported = 0;
+    priv.disable_pc = 1;
+    priv.driver_ops = 0;
+    assert(!cnss_pci_suspend_noirq(&d) && saves == 1);
+    d.state_saved = 1;
     assert(!cnss_pci_suspend_noirq(&d) && saves == 1);
 }
 """)

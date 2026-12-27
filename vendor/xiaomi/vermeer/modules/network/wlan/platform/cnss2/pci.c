@@ -4,6 +4,7 @@
  * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
+#include <linux/sched/task.h>
 #include <linux/completion.h>
 #include <linux/io.h>
 #include <linux/irq.h>
@@ -12,8 +13,14 @@
 #include <linux/msi.h>
 #include <linux/of.h>
 #include <linux/of_gpio.h>
+#include <linux/panic.h>
 #include <linux/vmalloc.h>
 #include <linux/suspend.h>
+#include <linux/pm_runtime.h>
+#include <linux/vermeer_alt_pstore.h>
+#include <linux/vermeer_diag.h>
+#include <linux/soc/qcom/vermeer_pcie.h>
+#include <linux/vermeer_wifi.h>
 #include <linux/sched.h>
 #include <linux/version.h>
 #include <linux/nmi.h>
@@ -84,6 +91,12 @@
 static bool cnss_driver_registered;
 
 static DEFINE_SPINLOCK(pci_link_down_lock);
+
+enum cnss_rc0_fault {
+	RC0_FW_OK,
+	RC0_FW_WAIT_RDDM,
+	RC0_FW_QUEUED,
+};
 static DEFINE_SPINLOCK(pci_reg_window_lock);
 static DEFINE_SPINLOCK(time_sync_lock);
 
@@ -975,6 +988,10 @@ __cnss_start_rddm_timer(struct cnss_pci_data *pci_priv,
 {
 	int ret;
 
+	if (pci_priv->vermeer_rc0 &&
+	    test_bit(CNSS_MHI_POWERING_OFF, &pci_priv->mhi_state))
+		return;
+
 	ret = mod_timer(&pci_priv->dev_rddm_timer,
 			jiffies + msecs_to_jiffies(DEV_RDDM_TIMEOUT));
 	cnss_pr_dbg("Start RDDM timer @%s(%d), ret %d\n", func, line, ret);
@@ -1142,127 +1159,60 @@ void cnss_mhi_controller_set_base(struct cnss_pci_data *pci_priv,
 }
 #endif /* CONFIG_MHI_BUS_MISC */
 
-static void cnss_mhi_process_sfr(struct image_info *rddm_image,
-				 struct file_info *info)
-{
-	struct mhi_buf *mhi_buf = rddm_image->mhi_buf;
-	u8 *sfr_buf, *file_offset = info->file_offset;
-	u32 file_size = info->file_size;
-	u32 rem_seg_len = info->rem_seg_len;
-	u32 seg_idx = info->seg_idx;
-
-	sfr_buf = kzalloc(file_size + 1, GFP_KERNEL);
-	if (!sfr_buf)
-		return;
-
-	while (file_size) {
-		/* file offset starting from seg base */
-		if (!rem_seg_len) {
-			file_offset = mhi_buf[seg_idx].buf;
-			if (file_size > mhi_buf[seg_idx].len)
-				rem_seg_len = mhi_buf[seg_idx].len;
-			else
-				rem_seg_len = file_size;
-		}
-
-		if (file_size <= rem_seg_len) {
-			memcpy(sfr_buf, file_offset, file_size);
-			break;
-		}
-
-		memcpy(sfr_buf, file_offset, rem_seg_len);
-		sfr_buf += rem_seg_len;
-		file_size -= rem_seg_len;
-		rem_seg_len = 0;
-		seg_idx++;
-		if (seg_idx == rddm_image->entries) {
-			cnss_pr_err("invalid size for SFR file\n");
-			goto err;
-		}
-	}
-	sfr_buf[info->file_size] = '\0';
-
-	/* force sfr string to log in kernel msg */
-	cnss_pr_err("%s\n", sfr_buf);
-err:
-	kfree(sfr_buf);
-}
-
-static int cnss_mhi_find_next_file_offset(struct image_info *rddm_image,
-					  struct file_info *info,
-					  struct rddm_table_info *table_info)
-{
-	struct mhi_buf *mhi_buf = rddm_image->mhi_buf;
-
-	if (info->rem_seg_len >= table_info->size) {
-		info->file_offset += table_info->size;
-		info->rem_seg_len -= table_info->size;
-		return 0;
-	}
-
-	info->file_size = table_info->size - info->rem_seg_len;
-	info->rem_seg_len = 0;
-	/* iterate over segments until eof is reached */
-	while (info->file_size) {
-		info->seg_idx++;
-		if (info->seg_idx == rddm_image->entries) {
-			cnss_pr_err("invalid size for file %s\n",
-				    table_info->file_name);
-			return -EINVAL;
-		}
-		if (info->file_size > mhi_buf[info->seg_idx].len) {
-			info->file_size -= mhi_buf[info->seg_idx].len;
-		} else {
-			info->file_offset = mhi_buf[info->seg_idx].buf +
-				info->file_size;
-			info->rem_seg_len = mhi_buf[info->seg_idx].len -
-				info->file_size;
-			info->file_size = 0;
-		}
-	}
-
-	return 0;
-}
-
+/* ACK MHI places the BHIE vector table after the RDDM data segments. */
 static void cnss_mhi_dump_sfr(struct cnss_pci_data *pci_priv)
 {
-	struct image_info *rddm_image = pci_priv->mhi_ctrl->rddm_image;
-	struct mhi_buf *mhi_buf = rddm_image->mhi_buf;
-	struct rddm_header *rddm_header =
-		(struct rddm_header *)mhi_buf->buf;
-	struct rddm_table_info *table_info;
-	struct file_info info;
-	u32 table_size, n;
+	const struct image_info *image = pci_priv->mhi_ctrl->rddm_image;
+	const struct rddm_header *header;
+	const struct mhi_buf *buf;
+	const size_t start = offsetof(struct rddm_header, table_info);
+	char reason[256];
+	size_t offset, copied = 0, size, count;
+	u32 i;
 
-	memset(&info, 0, sizeof(info));
-
-	if (rddm_header->header_size > sizeof(*rddm_header) ||
-	    rddm_header->header_size < 8) {
-		cnss_pr_err("invalid reported header size %u\n",
-			    rddm_header->header_size);
+	if (!image || image->entries < 2 || !image->mhi_buf)
 		return;
-	}
 
-	table_size = (rddm_header->header_size - 8) / sizeof(*table_info);
-	if (!table_size) {
-		cnss_pr_err("invalid rddm table size %u\n", table_size);
+	buf = image->mhi_buf;
+	header = buf[0].buf;
+	if (!header || buf[0].len < start)
 		return;
+
+	offset = header->header_size;
+	if (offset < start || offset > sizeof(*header) || offset > buf[0].len)
+		return;
+
+	count = (offset - start) / sizeof(header->table_info[0]);
+	for (i = 0; i < count; i++) {
+		const struct rddm_table_info *file = &header->table_info[i];
+
+		if (!strncmp(file->file_name, "Q6-SFR.bin", sizeof(file->file_name))) {
+			size = min_t(u64, file->size, sizeof(reason) - 1);
+			break;
+		}
+		if (file->size > SIZE_MAX - offset)
+			return;
+		offset += file->size;
 	}
+	if (i == count || !size)
+		return;
 
-	info.file_offset = (u8 *)rddm_header + rddm_header->header_size;
-	info.rem_seg_len = mhi_buf[0].len - rddm_header->header_size;
-	for (n = 0; n < table_size; n++) {
-		table_info = &rddm_header->table_info[n];
+	for (i = 0; i < image->entries - 1; i++) {
+		size_t len;
 
-		if (!strcmp(table_info->file_name, "Q6-SFR.bin")) {
-			    info.file_size = table_info->size;
-			    cnss_mhi_process_sfr(rddm_image, &info);
+		if (offset >= buf[i].len) {
+			offset -= buf[i].len;
+			continue;
+		}
+		len = min_t(size_t, size - copied, buf[i].len - offset);
+		memcpy(reason + copied, (u8 *)buf[i].buf + offset, len);
+		copied += len;
+		if (copied == size) {
+			reason[copied] = '\0';
+			cnss_pr_err("Firmware crash reason: %s\n", reason);
 			return;
 		}
-
-		if (cnss_mhi_find_next_file_offset(rddm_image, &info,
-						   table_info))
-			return;
+		offset = 0;
 	}
 }
 
@@ -1359,10 +1309,31 @@ void cnss_unregister_iommu_fault_handler(struct cnss_pci_data *pci_priv)
 }
 #endif
 
+/* IRQ and timer paths cannot resume a runtime-suspended PCI function.
+ * Check cached state only. MHI still needs its own registers to exit M3.
+ */
+static bool cnss_rc0_link_unavailable(struct cnss_pci_data *priv)
+{
+	return vermeer_pcie_rc0_blocked() || READ_ONCE(priv->pci_link_down_ind) ||
+	       READ_ONCE(priv->pci_link_state) == PCI_LINK_DOWN ||
+	       READ_ONCE(priv->pci_dev->current_state) != PCI_D0 ||
+	       pci_dev_is_disconnected(priv->pci_dev);
+}
+
+static bool cnss_rc0_inaccessible(struct cnss_pci_data *priv)
+{
+	return priv->vermeer_rc0 && (READ_ONCE(priv->vermeer_mhi_stopping) ||
+				    cnss_rc0_link_unavailable(priv));
+}
+
 int cnss_pci_check_link_status(struct cnss_pci_data *pci_priv)
 {
 	u16 device_id;
 	int mismatch_count;
+
+	if (cnss_rc0_inaccessible(pci_priv) ||
+	    (pci_priv->vermeer_rc0 && test_bit(CNSS_MHI_SUSPEND, &pci_priv->mhi_state)))
+		return -EACCES;
 
 	if (pci_priv->pci_link_state == PCI_LINK_DOWN) {
 		cnss_pr_dbg("%ps: PCIe link is in suspend state\n",
@@ -1462,6 +1433,10 @@ int cnss_pci_reg_read(struct cnss_pci_data *pci_priv,
 	struct cnss_plat_data *plat_priv = pci_priv->plat_priv;
 	bool in_panic;
 
+	if (cnss_rc0_inaccessible(pci_priv) ||
+	    (pci_priv->vermeer_rc0 && test_bit(CNSS_MHI_SUSPEND, &pci_priv->mhi_state)))
+		return -EACCES;
+
 	if (!in_interrupt() && !irqs_disabled()) {
 		ret = cnss_pci_check_link_status(pci_priv);
 		if (ret)
@@ -1501,6 +1476,10 @@ int cnss_pci_reg_write(struct cnss_pci_data *pci_priv, u32 offset,
 	int ret;
 	struct cnss_plat_data *plat_priv = pci_priv->plat_priv;
 	bool in_panic;
+
+	if (cnss_rc0_inaccessible(pci_priv) ||
+	    (pci_priv->vermeer_rc0 && test_bit(CNSS_MHI_SUSPEND, &pci_priv->mhi_state)))
+		return -EACCES;
 
 	if (!in_interrupt() && !irqs_disabled()) {
 		ret = cnss_pci_check_link_status(pci_priv);
@@ -1908,12 +1887,9 @@ static void cnss_pci_bhi_debug_reg_dump(struct cnss_pci_data *pci_priv)
 	}
 }
 
-int cnss_suspend_pci_link(struct cnss_pci_data *pci_priv)
+static int cnss_pci_enter_d3(struct cnss_pci_data *pci_priv)
 {
 	int ret = 0;
-
-	if (!pci_priv)
-		return -ENODEV;
 
 	if (pci_priv->pci_link_state == PCI_LINK_DOWN) {
 		cnss_pr_info("PCI link is already suspended\n");
@@ -1930,8 +1906,11 @@ int cnss_suspend_pci_link(struct cnss_pci_data *pci_priv)
 
 	if (pci_priv->pci_dev->device != QCA6174_DEVICE_ID) {
 		ret = pci_set_power_state(pci_priv->pci_dev, PCI_D3hot);
-		if (ret)
+		if (ret) {
 			cnss_pr_err("Failed to set D3Hot, err =  %d\n", ret);
+			if (pci_priv->vermeer_rc0)
+				return ret;
+		}
 	}
 
 	/* Always do PCIe L2 suspend during power off/PCIe link recovery */
@@ -1954,12 +1933,26 @@ out:
 	return ret;
 }
 
+int cnss_suspend_pci_link(struct cnss_pci_data *pci_priv)
+{
+	if (!pci_priv)
+		return -ENODEV;
+	if (READ_ONCE(pci_priv->vermeer_mhi_stopping))
+		return -ESHUTDOWN;
+	if (READ_ONCE(pci_priv->vermeer_l1_users))
+		return -EBUSY;
+
+	return cnss_pci_enter_d3(pci_priv);
+}
+
 int cnss_resume_pci_link(struct cnss_pci_data *pci_priv)
 {
 	int ret = 0;
 
 	if (!pci_priv)
 		return -ENODEV;
+	if (READ_ONCE(pci_priv->vermeer_mhi_stopping))
+		return -ESHUTDOWN;
 
 	if (pci_priv->plat_priv &&
 	    test_bit(PREVENT_PCI_LINK_RESUME,
@@ -2738,6 +2731,8 @@ static void cnss_pci_set_mhi_state_bit(struct cnss_pci_data *pci_priv,
 		break;
 	case CNSS_MHI_POWER_OFF:
 	case CNSS_MHI_FORCE_POWER_OFF:
+		if (pci_priv->vermeer_rc0)
+			clear_bit(CNSS_MHI_SUSPEND, &pci_priv->mhi_state);
 		clear_bit(CNSS_MHI_POWER_ON, &pci_priv->mhi_state);
 		clear_bit(CNSS_MHI_POWERING_OFF, &pci_priv->mhi_state);
 		clear_bit(CNSS_MHI_TRIGGER_RDDM, &pci_priv->mhi_state);
@@ -2821,7 +2816,7 @@ static int cnss_pci_set_mhi_state(struct cnss_pci_data *pci_priv,
 	case CNSS_MHI_SUSPEND:
 retry_mhi_suspend:
 		mutex_lock(&pci_priv->mhi_ctrl->pm_mutex);
-		if (pci_priv->drv_connected_last)
+		if (!pci_priv->vermeer_rc0 && pci_priv->drv_connected_last)
 			ret = cnss_mhi_pm_fast_suspend(pci_priv, true);
 		else
 			ret = mhi_pm_suspend(pci_priv->mhi_ctrl);
@@ -2834,6 +2829,14 @@ retry_mhi_suspend:
 		}
 		break;
 	case CNSS_MHI_RESUME:
+		/* RC0 takes pm_mutex before requesting L1 exit. Its LPASS
+		 * handoff is owned by the host, not CNSS fast DRV.
+		 */
+		if (pci_priv->vermeer_rc0) {
+			lockdep_assert_held(&pci_priv->mhi_ctrl->pm_mutex);
+			ret = mhi_pm_resume(pci_priv->mhi_ctrl);
+			break;
+		}
 		mutex_lock(&pci_priv->mhi_ctrl->pm_mutex);
 		if (pci_priv->drv_connected_last) {
 			ret = __cnss_pci_prevent_l1(&pci_priv->pci_dev->dev);
@@ -3233,6 +3236,8 @@ int cnss_pci_start_mhi(struct cnss_pci_data *pci_priv)
 		cnss_pr_err("pci_priv is NULL\n");
 		return -ENODEV;
 	}
+	if (READ_ONCE(pci_priv->vermeer_mhi_stopping))
+		return -ESHUTDOWN;
 
 	plat_priv = pci_priv->plat_priv;
 	if (test_bit(FBC_BYPASS, &plat_priv->ctrl_params.quirks))
@@ -3242,6 +3247,11 @@ int cnss_pci_start_mhi(struct cnss_pci_data *pci_priv)
 		pci_priv->mhi_ctrl->timeout_ms = MHI_TIMEOUT_OVERWRITE_MS;
 	cnss_mhi_set_m2_timeout_ms(pci_priv, MHI_M2_TIMEOUT_MS);
 
+	if (pci_priv->vermeer_rc0) {
+		WRITE_ONCE(pci_priv->vermeer_host_stopped, false);
+		atomic_set(&pci_priv->vermeer_fw_fault, RC0_FW_OK);
+		atomic_set(&pci_priv->rddm_timeout_cnt, 0);
+	}
 	ret = cnss_pci_set_mhi_state(pci_priv, CNSS_MHI_INIT);
 	if (ret)
 		return ret;
@@ -3299,26 +3309,156 @@ retry:
 	return ret;
 }
 
-static void
+static void cnss_rc0_block_mhi_io(struct cnss_pci_data *priv, bool stop)
+{
+	unsigned long flags;
+
+	raw_spin_lock_irqsave(&priv->vermeer_mhi_io_lock, flags);
+	WRITE_ONCE(priv->vermeer_mhi_stopping, stop);
+	raw_spin_unlock_irqrestore(&priv->vermeer_mhi_io_lock, flags);
+}
+
+/* Forced MHI shutdown skips the endpoint RESET. Stop new bus-master
+ * requests before the MHI worker destroys channels and releases mappings.
+ * The PCI pending bit only covers outstanding non-posted requests.
+ */
+static int cnss_rc0_stop_dma(struct cnss_pci_data *priv)
+{
+	struct pci_dev *pdev = priv->pci_dev;
+	struct vermeer_pcie_wake wake;
+	u16 cmd;
+	int ret;
+
+	lockdep_assert_held(&priv->bus_lock);
+	/* Retrying a failed stop must never reopen the BAR gate. */
+	cnss_rc0_block_mhi_io(priv, true);
+	if (priv->vermeer_l1_users || cnss_rc0_link_unavailable(priv))
+		return -ENOLINK;
+	ret = vermeer_pcie_mhi_begin(pdev, &wake);
+	if (ret)
+		return ret;
+
+	pci_clear_master(pdev);
+	if (pci_read_config_word(pdev, PCI_COMMAND, &cmd) ||
+	    cmd == 0xffff || (cmd & PCI_COMMAND_MASTER))
+		ret = -EIO;
+	else if (!pci_wait_for_pending_transaction(pdev))
+		ret = -ETIMEDOUT;
+	else if (cnss_rc0_link_unavailable(priv) ||
+		 pci_read_config_word(pdev, PCI_COMMAND, &cmd) ||
+		 cmd == 0xffff || (cmd & PCI_COMMAND_MASTER))
+		ret = -EIO;
+	vermeer_pcie_mhi_end(&wake);
+	return ret;
+}
+
+static int
 cnss_pci_power_off_mhi(struct cnss_pci_data *pci_priv, bool mhi_force_power_off)
 {
 	struct cnss_plat_data *plat_priv = pci_priv->plat_priv;
+	int ret;
+
+	if (READ_ONCE(pci_priv->vermeer_mhi_stopping))
+		return -ESHUTDOWN;
 
 	if (test_bit(FBC_BYPASS, &plat_priv->ctrl_params.quirks))
-		return;
+		return 0;
 
 	if (!test_bit(CNSS_MHI_POWER_ON, &pci_priv->mhi_state)) {
 		cnss_pr_dbg("MHI is already powered off\n");
-		return;
+		return 0;
 	}
 	cnss_wlan_adsp_pc_enable(pci_priv, true);
-	cnss_pci_set_mhi_state_bit(pci_priv, CNSS_MHI_RESUME);
-	cnss_pci_set_mhi_state_bit(pci_priv, CNSS_MHI_POWERING_OFF);
+	if (pci_priv->vermeer_rc0) {
+		/* Serialize with bus PM, but drop bus_lock before power_down
+		 * flushes the MHI state worker. M3 cannot transition directly
+		 * to SHUTDOWN_PROCESS. Keep BAR access blocked through teardown.
+		 */
+		struct mhi_controller *ctrl = pci_priv->mhi_ctrl;
+		unsigned long flags;
 
-	if (!pci_priv->pci_link_down_ind && !mhi_force_power_off)
-		cnss_pci_set_mhi_state(pci_priv, CNSS_MHI_POWER_OFF);
+		mutex_lock(&pci_priv->bus_lock);
+		/* Close admission under the same lock as the first force vote. */
+		write_lock_irqsave(&ctrl->pm_lock, flags);
+		cnss_pci_set_mhi_state_bit(pci_priv, CNSS_MHI_POWERING_OFF);
+		write_unlock_irqrestore(&ctrl->pm_lock, flags);
+		if (test_bit(CNSS_MHI_SUSPEND, &pci_priv->mhi_state) ||
+		    test_bit(CNSS_DEV_ERR_NOTIFY, &plat_priv->driver_state) ||
+		    cnss_rc0_inaccessible(pci_priv))
+			mhi_force_power_off = true;
+		mutex_unlock(&pci_priv->bus_lock);
+
+		wake_up_all(&ctrl->state_event);
+		/* The timestamp worker takes bus_lock. Drain it outside both
+		 * PM mutexes, including boot failure and dump cleanup paths.
+		 */
+		cancel_delayed_work_sync(&pci_priv->time_sync_work);
+		cnss_timer_delete_sync(&pci_priv->boot_debug_timer);
+		cnss_timer_delete_sync(&pci_priv->dev_rddm_timer);
+		/* POWERING_OFF rejects new votes. allow_l1 needs bus_lock. */
+		if (!wait_for_completion_timeout(&pci_priv->vermeer_force_idle,
+						 msecs_to_jiffies(1000)) ||
+		    !wait_for_completion_timeout(&pci_priv->vermeer_l1_idle,
+						 msecs_to_jiffies(1000))) {
+			cnss_rc0_block_mhi_io(pci_priv, true);
+			WRITE_ONCE(pci_priv->vermeer_dma_pending, true);
+			cnss_pr_err("RC0 force wake or L1 users did not drain before shutdown\n");
+			return -EBUSY;
+		}
+		if (mhi_force_power_off || cnss_rc0_inaccessible(pci_priv)) {
+			mhi_force_power_off = true;
+			mutex_lock(&pci_priv->bus_lock);
+			ret = cnss_rc0_stop_dma(pci_priv);
+			if ((ret == -EBUSY || ret == -ETIMEDOUT || ret == -EIO) &&
+			    !cnss_rc0_link_unavailable(pci_priv)) {
+				usleep_range(2000, 3000);
+				ret = cnss_rc0_stop_dma(pci_priv);
+			}
+			WRITE_ONCE(pci_priv->vermeer_dma_pending, ret != 0);
+			mutex_unlock(&pci_priv->bus_lock);
+			if (ret) {
+				/* Keep POWERING_OFF and the BAR gate closed. The MHI
+				 * disable worker itself can unmap channel buffers.
+				 */
+				cnss_pr_err("RC0 DMA stop failed (%d), retaining MHI mappings\n",
+					    ret);
+				return ret;
+			}
+		}
+	} else {
+		cnss_pci_set_mhi_state_bit(pci_priv, CNSS_MHI_RESUME);
+		cnss_pci_set_mhi_state_bit(pci_priv, CNSS_MHI_POWERING_OFF);
+	}
+
+	/* RC0 can only enter forced teardown via the checked DMA path. */
+	if (!pci_priv->vermeer_rc0 && pci_priv->pci_link_down_ind)
+		mhi_force_power_off = true;
+	if (mhi_force_power_off)
+		ret = cnss_pci_set_mhi_state(pci_priv, CNSS_MHI_FORCE_POWER_OFF);
 	else
-		cnss_pci_set_mhi_state(pci_priv, CNSS_MHI_FORCE_POWER_OFF);
+		ret = cnss_pci_set_mhi_state(pci_priv, CNSS_MHI_POWER_OFF);
+	if (ret && pci_priv->vermeer_rc0) {
+		cnss_rc0_block_mhi_io(pci_priv, true);
+		return ret;
+	}
+
+	if (pci_priv->vermeer_rc0) {
+		int gets = atomic_read(&pci_priv->pm_stats.runtime_get_id[RTPM_ID_MHI]);
+		int puts = atomic_read(&pci_priv->pm_stats.runtime_put_id[RTPM_ID_MHI]);
+
+		/* A channel reset owns the pending skb and its runtime PM put.
+		 * Never compensate by clearing counters or guessing a put count.
+		 */
+		if (gets != puts || atomic_read(&pci_priv->mhi_ctrl->pending_pkts) ||
+		    atomic_read(&pci_priv->mhi_ctrl->dev_wake))
+			cnss_pr_err("RC0 MHI shutdown: pending=%d wake=%d gets=%d puts=%d\n",
+				    atomic_read(&pci_priv->mhi_ctrl->pending_pkts),
+				    atomic_read(&pci_priv->mhi_ctrl->dev_wake), gets, puts);
+		/* No MHI IRQ producer remains after mhi_power_down(). */
+		cnss_timer_delete_sync(&pci_priv->dev_rddm_timer);
+		cnss_rc0_block_mhi_io(pci_priv, false);
+	}
+	return 0;
 }
 
 static void cnss_pci_deinit_mhi(struct cnss_pci_data *pci_priv)
@@ -3446,8 +3586,9 @@ static int cnss_pci_get_device_timestamp(struct cnss_pci_data *pci_priv,
 	case PEACH_DEVICE_ID:
 	case COLOGNE_DEVICE_ID:
 	case FIG_DEVICE_ID:
-		cnss_pci_reg_read(pci_priv, PCIE_MHI_TIME_LOW, &low);
-		cnss_pci_reg_read(pci_priv, PCIE_MHI_TIME_HIGH, &high);
+		if (cnss_pci_reg_read(pci_priv, PCIE_MHI_TIME_LOW, &low) ||
+		    cnss_pci_reg_read(pci_priv, PCIE_MHI_TIME_HIGH, &high))
+			return -EIO;
 		break;
 	default:
 		cnss_pci_reg_read(pci_priv, WLAON_GLOBAL_COUNTER_CTRL3, &low);
@@ -3531,22 +3672,13 @@ static void cnss_pci_time_sync_reg_update(struct cnss_pci_data *pci_priv,
 		    time_reg_low, low, time_reg_high, high);
 }
 
-static int cnss_pci_update_timestamp(struct cnss_pci_data *pci_priv)
+static int cnss_pci_write_timestamp(struct cnss_pci_data *pci_priv)
 {
 	struct cnss_plat_data *plat_priv = pci_priv->plat_priv;
-	struct device *dev = &pci_priv->pci_dev->dev;
 	unsigned long flags = 0;
 	u64 host_time_us, device_time_us, offset;
 	u32 low, high;
 	int ret;
-
-	ret = __cnss_pci_prevent_l1(dev);
-	if (ret)
-		goto out;
-
-	ret = cnss_pci_force_wake_get(pci_priv);
-	if (ret)
-		goto allow_l1;
 
 	spin_lock_irqsave(&time_sync_lock, flags);
 	cnss_pci_clear_time_sync_counter(pci_priv);
@@ -3556,13 +3688,12 @@ static int cnss_pci_update_timestamp(struct cnss_pci_data *pci_priv)
 	cnss_pci_clear_time_sync_counter(pci_priv);
 	spin_unlock_irqrestore(&time_sync_lock, flags);
 	if (ret)
-		goto force_wake_put;
+		return ret;
 
 	if (host_time_us < device_time_us) {
 		cnss_pr_err("Host time (%llu us) is smaller than device time (%llu us), stop\n",
 			    host_time_us, device_time_us);
-		ret = -EINVAL;
-		goto force_wake_put;
+		return -EINVAL;
 	}
 
 	offset = host_time_us - device_time_us;
@@ -3575,11 +3706,52 @@ static int cnss_pci_update_timestamp(struct cnss_pci_data *pci_priv)
 
 	cnss_pci_time_sync_reg_update(pci_priv, low, high);
 
-force_wake_put:
-	cnss_pci_force_wake_put(pci_priv);
+	return 0;
+}
+
+static int cnss_pci_update_timestamp(struct cnss_pci_data *pci_priv)
+{
+	struct device *dev = &pci_priv->pci_dev->dev;
+	int ret;
+
+#if defined(CONFIG_PCIE_QCOM_VERMEER_DRV) && IS_ENABLED(CONFIG_PCIE_QCOM_ECAM)
+	if (pci_priv->vermeer_rc0) {
+		/* The public ECAM pair reserves L1 under bus_lock, but drops
+		 * the mutex before waiting for M0. BH stays off only for MMIO.
+		 */
+		ret = cnss_pci_prevent_l1(dev);
+		if (ret)
+			return ret;
+		local_bh_disable();
+		if (cnss_vermeer_lock_m0(dev)) {
+			ret = cnss_pci_write_timestamp(pci_priv);
+			cnss_vermeer_unlock_m0(dev);
+		} else {
+			ret = -EAGAIN;
+		}
+		local_bh_enable();
+		cnss_pci_allow_l1(dev);
+		return ret;
+	}
+#endif
+	mutex_lock(&pci_priv->bus_lock);
+	ret = __cnss_pci_prevent_l1(dev);
+	if (ret)
+		goto out;
+
+	/* Workqueue context with runtime PM held. ACK lacks the atomic
+	 * MHI extension. Pair the sleeping vote even on a firmware error.
+	 */
+	ret = cnss_pci_force_wake_request_sync(dev, 0);
+	if (ret)
+		goto allow_l1;
+
+	ret = cnss_pci_write_timestamp(pci_priv);
+	mhi_device_put(pci_priv->mhi_ctrl->mhi_dev);
 allow_l1:
 	__cnss_pci_allow_l1(dev);
 out:
+	mutex_unlock(&pci_priv->bus_lock);
 	return ret;
 }
 
@@ -3607,9 +3779,7 @@ static void cnss_pci_time_sync_work_hdlr(struct work_struct *work)
 	if (cnss_pci_pm_runtime_get_sync(pci_priv, RTPM_ID_CNSS) < 0)
 		goto runtime_pm_put;
 
-	mutex_lock(&pci_priv->bus_lock);
 	cnss_pci_update_timestamp(pci_priv);
-	mutex_unlock(&pci_priv->bus_lock);
 	schedule_delayed_work(&pci_priv->time_sync_work,
 			      msecs_to_jiffies(time_sync_period_ms));
 
@@ -3789,6 +3959,7 @@ int cnss_pci_call_driver_remove(struct cnss_pci_data *pci_priv)
 		return -ENODEV;
 
 	plat_priv = pci_priv->plat_priv;
+	WRITE_ONCE(pci_priv->vermeer_host_stopped, false);
 
 	if (test_bit(CNSS_IN_COLD_BOOT_CAL, &plat_priv->driver_state) ||
 	    test_bit(CNSS_FW_BOOT_RECOVERY, &plat_priv->driver_state) ||
@@ -3806,11 +3977,13 @@ int cnss_pci_call_driver_remove(struct cnss_pci_data *pci_priv)
 
 	if (test_bit(CNSS_DRIVER_UNLOADING, &plat_priv->driver_state)) {
 		pci_priv->driver_ops->remove(pci_priv->pci_dev);
+		WRITE_ONCE(pci_priv->vermeer_host_stopped, true);
 		clear_bit(CNSS_DRIVER_PROBED, &plat_priv->driver_state);
 	} else if (test_bit(CNSS_DRIVER_RECOVERY, &plat_priv->driver_state) &&
 	    test_bit(CNSS_DRIVER_PROBED, &plat_priv->driver_state)) {
 		complete(&plat_priv->rddm_complete);
 		pci_priv->driver_ops->shutdown(pci_priv->pci_dev);
+		WRITE_ONCE(pci_priv->vermeer_host_stopped, true);
 	} else if (test_bit(CNSS_DRIVER_IDLE_SHUTDOWN,
 			    &plat_priv->driver_state)) {
 		ret = pci_priv->driver_ops->idle_shutdown(pci_priv->pci_dev);
@@ -3819,6 +3992,7 @@ int cnss_pci_call_driver_remove(struct cnss_pci_data *pci_priv)
 				  &plat_priv->driver_state);
 			return ret;
 		}
+		WRITE_ONCE(pci_priv->vermeer_host_stopped, !ret);
 	}
 
 	plat_priv->get_info_cb_ctx = NULL;
@@ -4156,6 +4330,93 @@ static int cnss_disable_pcie_device(struct cnss_pci_data *pci_priv)
 }
 #endif
 
+/* Only the serialized CNSS lifecycle worker can finish an interrupted
+ * teardown. Never issue a PM resume or re-enable bus mastering here.
+ * A new WLAN start must go through the ordinary cold power-up path.
+ */
+static int cnss_rc0_retry_dma_shutdown(struct cnss_pci_data *priv)
+{
+	struct cnss_plat_data *plat = priv->plat_priv;
+	struct pci_dev *pdev = priv->pci_dev;
+	unsigned long flags;
+	int ret;
+
+	if (current_work() != &plat->event_work ||
+	    !READ_ONCE(priv->vermeer_dma_pending) ||
+	    READ_ONCE(plat->pm_suspend_in_progress) ||
+	    test_bit(CNSS_IN_SUSPEND_RESUME, &plat->driver_state) ||
+	    test_bit(CNSS_IN_REBOOT, &plat->driver_state) ||
+	    !test_bit(CNSS_PCI_PROBE_DONE, &plat->driver_state))
+		return -ESHUTDOWN;
+
+	if (pm_runtime_get_if_active(&priv->pci_dev->dev) <= 0)
+		return -EBUSY;
+
+	/* Never wait for a remove or PCI PM callback holding the device. */
+	if (!pci_dev_trylock(pdev)) {
+		ret = -EBUSY;
+		goto put;
+	}
+	mutex_lock(&priv->bus_lock);
+	if (priv->vermeer_isolated_sleep ||
+	    !test_bit(CNSS_MHI_POWERING_OFF, &priv->mhi_state) ||
+	    !test_bit(CNSS_MHI_POWER_ON, &priv->mhi_state) ||
+	    priv->qmi_send_usage_count || priv->vermeer_l1_users ||
+	    !completion_done(&priv->vermeer_force_idle) ||
+	    READ_ONCE(plat->pm_suspend_in_progress) ||
+	    !test_bit(CNSS_PCI_PROBE_DONE, &plat->driver_state) ||
+	    !cnss_is_device_powered_on(plat) || !pci_is_enabled(pdev) ||
+	    pci_channel_offline(pdev) || priv->pci_link_state != PCI_LINK_UP) {
+		ret = -EBUSY;
+	} else {
+		ret = cnss_rc0_stop_dma(priv);
+		if (ret == -ENOLINK || ret == -ETIMEDOUT || ret == -EIO) {
+			ret = vermeer_pcie_recover_link(pdev, priv->default_state);
+			if (!ret) {
+				spin_lock_irqsave(&pci_link_down_lock, flags);
+				priv->pci_link_down_ind = false;
+				spin_unlock_irqrestore(&pci_link_down_lock, flags);
+				/* Reset alone never authorizes unmapping. */
+				ret = cnss_rc0_stop_dma(priv);
+			}
+		}
+	}
+	mutex_unlock(&priv->bus_lock);
+	pci_dev_unlock(pdev);
+	if (ret)
+		goto put;
+
+	/* mhi_power_down flushes its state worker. Do not hold bus_lock. */
+	WRITE_ONCE(priv->vermeer_dma_pending, false);
+	ret = cnss_pci_set_mhi_state(priv, CNSS_MHI_FORCE_POWER_OFF);
+	if (ret)
+		goto put;
+	cnss_timer_delete_sync(&priv->dev_rddm_timer);
+	if (cnss_rc0_link_unavailable(priv)) {
+		ret = -ENOLINK;
+		goto put;
+	}
+
+	/* Only the verified shutdown may enter D3 with the BAR gate closed. */
+	ret = cnss_pci_enter_d3(priv);
+	if (ret)
+		goto put;
+	ret = cnss_pci_set_mhi_state(priv, CNSS_MHI_DEINIT);
+	if (ret)
+		goto put;
+	cnss_power_off_device(plat);
+	priv->remap_window = 0;
+	if (test_and_clear_bit(CNSS_DRIVER_IDLE_SHUTDOWN, &plat->driver_state))
+		clear_bit(CNSS_DEV_ERR_NOTIFY, &plat->driver_state);
+	clear_bit(CNSS_FW_READY, &plat->driver_state);
+	clear_bit(CNSS_FW_MEM_READY, &plat->driver_state);
+	cnss_rc0_block_mhi_io(priv, false);
+	cnss_pr_info("RC0 DMA stop verified, completed deferred shutdown\n");
+put:
+	pm_runtime_put_noidle(&priv->pci_dev->dev);
+	return ret;
+}
+
 static int cnss_qca6290_powerup(struct cnss_pci_data *pci_priv)
 {
 	int ret = 0;
@@ -4165,6 +4426,13 @@ static int cnss_qca6290_powerup(struct cnss_pci_data *pci_priv)
 	int retry = 0, bt_en_gpio = plat_priv->pinctrl_info.bt_en_gpio;
 	int sw_ctrl_gpio = plat_priv->pinctrl_info.sw_ctrl_gpio;
 	int wlan_sw_ctrl_gpio = plat_priv->pinctrl_info.wlan_sw_ctrl_gpio;
+	int stop_ret;
+
+	if (READ_ONCE(pci_priv->vermeer_mhi_stopping)) {
+		ret = cnss_rc0_retry_dma_shutdown(pci_priv);
+		if (ret)
+			return ret;
+	}
 
 	if (!pci_priv->mhi_ctrl) {
 		cnss_pr_err("mhi not initiated, exit\n", ret);
@@ -4173,14 +4441,19 @@ static int cnss_qca6290_powerup(struct cnss_pci_data *pci_priv)
 
 	if (plat_priv->ramdump_info_v2.dump_data_valid) {
 		cnss_pci_clear_dump_info(pci_priv);
-		cnss_pci_power_off_mhi(pci_priv, false);
+		stop_ret = cnss_pci_power_off_mhi(pci_priv, false);
+		if (stop_ret)
+			return stop_ret;
 		cnss_suspend_pci_link(pci_priv);
 		cnss_pci_deinit_mhi(pci_priv);
 		cnss_power_off_device(plat_priv);
 	}
 
-	/* Clear QMI send usage count during every power up */
-	pci_priv->qmi_send_usage_count = 0;
+	/* RC0 votes are paired with real runtime PM references. A late
+	 * put must still be able to balance its get across a restart.
+	 */
+	if (!pci_priv->vermeer_rc0)
+		pci_priv->qmi_send_usage_count = 0;
 
 	plat_priv->power_up_error = 0;
 
@@ -4219,11 +4492,10 @@ retry:
 		if (ret == -EAGAIN && retry++ < POWER_ON_RETRY_MAX_TIMES) {
 			cnss_power_off_device(plat_priv);
 			/* Force toggle BT_EN GPIO low */
-			if (retry == POWER_ON_RETRY_MAX_TIMES) {
+			if (retry == POWER_ON_RETRY_MAX_TIMES && bt_en_gpio >= 0) {
 				cnss_pr_dbg("Retry #%d. Set BT_EN GPIO(%u) low\n",
 					    retry, bt_en_gpio);
-				if (bt_en_gpio >= 0)
-					gpio_direction_output(bt_en_gpio, 0);
+				gpio_direction_output(bt_en_gpio, 0);
 				cnss_pr_dbg("BT_EN GPIO val: %d\n",
 					    gpio_get_value(bt_en_gpio));
 			}
@@ -4234,8 +4506,9 @@ retry:
 			msleep(POWER_ON_RETRY_DELAY_MS * retry);
 			goto retry;
 		}
-		/* Assert when it reaches maximum retries */
-		CNSS_ASSERT(0);
+		/* A failed Kiwi restart is reported to the recovery worker. */
+		if (!plat_priv->kiwi_restarting)
+			CNSS_ASSERT(0);
 		goto power_off;
 	}
 
@@ -4248,12 +4521,14 @@ power_on_done:
 	timeout = cnss_get_timeout(plat_priv, CNSS_TIMEOUT_QMI);
 
 	ret = cnss_pci_start_mhi(pci_priv);
+	cnss_boot_result(CNSS_BOOT_MHI, ret);
 	if (ret) {
 		cnss_fatal_err("Failed to start MHI, err = %d\n", ret);
 		if (!test_bit(CNSS_DEV_ERR_NOTIFY, &plat_priv->driver_state) &&
 		    !pci_priv->pci_link_down_ind && timeout) {
 			if (test_bit(CNSS_DRIVER_RECOVERY, &plat_priv->driver_state)) {
-				CNSS_ASSERT(0);
+				if (!plat_priv->kiwi_restarting)
+					CNSS_ASSERT(0);
 				mhi_force_power_off = true;
 			} else {
 				/* Start recovery directly for MHI start failures */
@@ -4290,7 +4565,9 @@ power_on_done:
 
 stop_mhi:
 	cnss_pci_set_wlaon_pwr_ctrl(pci_priv, false, true, true);
-	cnss_pci_power_off_mhi(pci_priv, mhi_force_power_off);
+	stop_ret = cnss_pci_power_off_mhi(pci_priv, mhi_force_power_off);
+	if (stop_ret)
+		return stop_ret;
 	cnss_suspend_pci_link(pci_priv);
 	cnss_pci_deinit_mhi(pci_priv);
 power_off:
@@ -4305,6 +4582,14 @@ static int cnss_qca6290_shutdown(struct cnss_pci_data *pci_priv)
 	struct cnss_plat_data *plat_priv = pci_priv->plat_priv;
 	int do_force_wake = true;
 
+	if (READ_ONCE(pci_priv->vermeer_mhi_stopping)) {
+		ret = cnss_rc0_retry_dma_shutdown(pci_priv);
+		if (!ret) {
+			clear_bit(CNSS_DRIVER_UNLOADING, &plat_priv->driver_state);
+			memset(&print_optimize, 0, sizeof(print_optimize));
+		}
+		return ret;
+	}
 	cnss_pci_pm_runtime_resume(pci_priv);
 
 	ret = cnss_pci_call_driver_remove(pci_priv);
@@ -4326,7 +4611,12 @@ static int cnss_qca6290_shutdown(struct cnss_pci_data *pci_priv)
 		cnss_del_rddm_timer(pci_priv);
 		ret = cnss_pci_collect_dump_info(pci_priv, false);
 
-		if (!plat_priv->recovery_enabled)
+		if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) &&
+		    pci_priv->device_id == KIWI_DEVICE_ID &&
+		    test_bit(CNSS_DRIVER_IDLE_SHUTDOWN, &plat_priv->driver_state))
+			cnss_pr_err("Firmware failure during idle shutdown, RDDM result %d\n",
+				    ret);
+		else if (!plat_priv->recovery_enabled)
 			CNSS_ASSERT(0);
 	}
 
@@ -4337,7 +4627,8 @@ static int cnss_qca6290_shutdown(struct cnss_pci_data *pci_priv)
 
 	if (test_bit(CNSS_DEV_ERR_NOTIFY, &plat_priv->driver_state))
 		do_force_wake = false;
-	cnss_pci_set_wlaon_pwr_ctrl(pci_priv, false, true, do_force_wake);
+	if (!cnss_rc0_inaccessible(pci_priv))
+		cnss_pci_set_wlaon_pwr_ctrl(pci_priv, false, true, do_force_wake);
 
 	/* FBC image will be freed after powering off MHI, so skip
 	 * if RAM dump data is still valid.
@@ -4346,20 +4637,24 @@ static int cnss_qca6290_shutdown(struct cnss_pci_data *pci_priv)
 		goto skip_power_off;
 
 	set_bit(CNSS_SHUTDOWN_DEVICE, &plat_priv->driver_state);
-	if (plat_priv->pm_suspend_in_progress) {
+	if (READ_ONCE(plat_priv->pm_suspend_in_progress)) {
 		/* shutdown suspend, suspend pcie link
 		 * and wlan power off will be handled
 		 * by pcie/cnss pm
 		 */
-		cnss_pci_power_off_mhi(pci_priv, false);
+		ret = cnss_pci_power_off_mhi(pci_priv, false);
+		if (ret)
+			return ret;
 		ret = cnss_disable_pcie_device(pci_priv);
 		if (ret)
 			goto out;
 		cnss_pci_deinit_mhi(pci_priv);
 		goto skip_power_off;
 	} else {
-		cnss_pci_power_off_mhi(pci_priv, false);
-		if (plat_priv->pwr_ctrl_mode == CNSS_POWER_CTRL_ALWAYS_ON)
+		ret = cnss_pci_power_off_mhi(pci_priv, false);
+		if (ret)
+			return ret;
+		if (!pci_priv->vermeer_rc0 && plat_priv->pwr_ctrl_mode == CNSS_POWER_CTRL_ALWAYS_ON)
 			cnss_pci_dev_warm_reset(pci_priv, false);
 
 		ret = cnss_suspend_pci_link(pci_priv);
@@ -4409,6 +4704,10 @@ static int cnss_qca6290_ramdump(struct cnss_pci_data *pci_priv)
 	struct cnss_dump_data *dump_data = &info_v2->dump_data;
 	struct cnss_dump_seg *dump_seg = info_v2->dump_data_vaddr;
 	int ret = 0;
+	int stop_ret;
+
+	if (READ_ONCE(pci_priv->vermeer_mhi_stopping))
+		return -ESHUTDOWN;
 
 	if (!info_v2->dump_data_valid || !dump_seg ||
 	    dump_data->nentries == 0)
@@ -4417,7 +4716,11 @@ static int cnss_qca6290_ramdump(struct cnss_pci_data *pci_priv)
 	ret = cnss_do_elf_ramdump(plat_priv);
 
 	cnss_pci_clear_dump_info(pci_priv);
-	cnss_pci_power_off_mhi(pci_priv, false);
+	if (pci_priv->vermeer_rc0 && READ_ONCE(pci_priv->vermeer_host_stopped))
+		set_bit(CNSS_SHUTDOWN_DEVICE, &plat_priv->driver_state);
+	stop_ret = cnss_pci_power_off_mhi(pci_priv, false);
+	if (stop_ret)
+		return stop_ret;
 	cnss_suspend_pci_link(pci_priv);
 	cnss_pci_deinit_mhi(pci_priv);
 	cnss_power_off_device(plat_priv);
@@ -4463,6 +4766,7 @@ int cnss_pci_dev_powerup(struct cnss_pci_data *pci_priv)
 
 int cnss_pci_dev_shutdown(struct cnss_pci_data *pci_priv)
 {
+	bool pending;
 	int ret = 0;
 
 	if (!pci_priv) {
@@ -4470,6 +4774,7 @@ int cnss_pci_dev_shutdown(struct cnss_pci_data *pci_priv)
 		return -ENODEV;
 	}
 
+	pending = READ_ONCE(pci_priv->vermeer_dma_pending);
 	switch (pci_priv->device_id) {
 	case QCA6174_DEVICE_ID:
 		ret = cnss_qca6174_shutdown(pci_priv);
@@ -4490,6 +4795,15 @@ int cnss_pci_dev_shutdown(struct cnss_pci_data *pci_priv)
 			    pci_priv->device_id);
 		ret = -ENODEV;
 	}
+
+	/* A failed shutdown may be the last event before system sleep.
+	 * Give the serialized worker one chance to restore or isolate RC0.
+	 */
+	if (ret && !pending && pci_priv->vermeer_rc0 &&
+	    READ_ONCE(pci_priv->vermeer_dma_pending) &&
+	    test_bit(CNSS_SHUTDOWN_DEVICE, &pci_priv->plat_priv->driver_state) &&
+	    current_work() == &pci_priv->plat_priv->event_work)
+		ret = cnss_qca6290_shutdown(pci_priv);
 
 	return ret;
 }
@@ -4550,6 +4864,11 @@ int cnss_pci_dev_ramdump(struct cnss_pci_data *pci_priv)
 	case COLOGNE_DEVICE_ID:
 	case FIG_DEVICE_ID:
 		ret = cnss_qca6290_ramdump(pci_priv);
+		if (ret && ret != -ESHUTDOWN && pci_priv->vermeer_rc0 &&
+		    READ_ONCE(pci_priv->vermeer_dma_pending) &&
+		    READ_ONCE(pci_priv->vermeer_host_stopped) &&
+		    current_work() == &pci_priv->plat_priv->event_work)
+			ret = cnss_rc0_retry_dma_shutdown(pci_priv);
 		break;
 	default:
 		cnss_pr_err("Unknown device_id found: 0x%x\n",
@@ -4632,7 +4951,7 @@ reg_driver:
 			       pci_priv->driver_ops);
 }
 
-int cnss_wlan_register_driver(struct cnss_wlan_driver *driver_ops)
+static int cnss_register_host(struct cnss_wlan_driver *driver_ops)
 {
 	int ret = 0;
 	struct cnss_plat_data *plat_priv;
@@ -4756,6 +5075,14 @@ register_driver:
 
 	return ret;
 }
+
+int cnss_wlan_register_driver(struct cnss_wlan_driver *driver_ops)
+{
+	int ret = cnss_register_host(driver_ops);
+
+	cnss_boot_result(CNSS_BOOT_REGISTER, ret);
+	return ret;
+}
 EXPORT_SYMBOL(cnss_wlan_register_driver);
 
 void cnss_wlan_unregister_driver(struct cnss_wlan_driver *driver_ops)
@@ -4770,6 +5097,11 @@ void cnss_wlan_unregister_driver(struct cnss_wlan_driver *driver_ops)
 		return;
 	}
 
+	if (current_work() == &plat_priv->event_work) {
+		cnss_pr_err("Cannot unregister synchronously from CNSS event_work\n");
+		return;
+	}
+
 	mutex_lock(&plat_priv->driver_ops_lock);
 
 	if (plat_priv->device_id == QCA6174_DEVICE_ID)
@@ -4781,12 +5113,7 @@ void cnss_wlan_unregister_driver(struct cnss_wlan_driver *driver_ops)
 	if (!ret) {
 		cnss_pr_err("Timeout (%ums) waiting for driver power up to complete\n",
 			    timeout);
-		//#ifdef OPLUS_FEATURE_WIFI_DCS_SWITCH
-		//lixiong2CONNETIVITY.WIFI.HARDWARE.SWITCH.11817096, modify for 8975
-		//CNSS_ASSERT(0);
-		cnss_pr_err("ASSERT at line %d\n", __LINE__);
-		BUG();
-		//#endif
+		CNSS_ASSERT(0);
 	}
 
 skip_wait_power_up:
@@ -4802,12 +5129,7 @@ skip_wait_power_up:
 	if (!ret) {
 		cnss_pr_err("Timeout (%ums) waiting for recovery to complete\n",
 			    timeout);
-		//#ifdef OPLUS_FEATURE_WIFI_DCS_SWITCH
-                //lixiong2CONNETIVITY.WIFI.HARDWARE.SWITCH.11817096, modify for 8975
-		//CNSS_ASSERT(0);
-		cnss_pr_err("ASSERT at line %d\n", __LINE__);
-		BUG();
-		//#endif
+		CNSS_ASSERT(0);
 	}
 
 skip_wait_recovery:
@@ -4847,17 +5169,18 @@ int cnss_pci_register_driver_hdlr(struct cnss_pci_data *pci_priv,
 int cnss_pci_unregister_driver_hdlr(struct cnss_pci_data *pci_priv)
 {
 	struct cnss_plat_data *plat_priv;
+	int ret;
 
 	if (!pci_priv)
 		return -EINVAL;
 
 	plat_priv = pci_priv->plat_priv;
 	set_bit(CNSS_DRIVER_UNLOADING, &plat_priv->driver_state);
-	cnss_pci_dev_shutdown(pci_priv);
+	ret = cnss_pci_dev_shutdown(pci_priv);
 	pci_priv->driver_ops = NULL;
 	clear_bit(CNSS_DRIVER_REGISTERED, &plat_priv->driver_state);
 
-	return 0;
+	return pci_priv->vermeer_rc0 ? ret : 0;
 }
 
 static int cnss_pci_suspend_driver(struct cnss_pci_data *pci_priv)
@@ -4934,10 +5257,115 @@ cnss_pci_set_power_state(struct pci_dev *pci_dev, pci_power_t state)
 }
 #endif
 
+/* The PCI core owns D-states and config restore on the DesignWare host.
+ * CNSS owns MHI only. Never use the runtime path to signal LPASS.
+ */
+static bool cnss_rc0_ready(struct cnss_pci_data *priv)
+{
+	unsigned long state = READ_ONCE(priv->plat_priv->driver_state);
+
+	return priv->mhi_ctrl && priv->pci_link_state == PCI_LINK_UP &&
+	       !READ_ONCE(priv->pci_link_down_ind) &&
+	       !pci_dev_is_disconnected(priv->pci_dev) &&
+	       priv->pci_dev->current_state == PCI_D0 &&
+	       (state & BIT(CNSS_FW_READY)) &&
+	       !(state & (BIT(CNSS_DRIVER_RECOVERY) | BIT(CNSS_DEV_ERR_NOTIFY) |
+			  BIT(CNSS_DRIVER_UNLOADING) | BIT(CNSS_DRIVER_IDLE_SHUTDOWN) |
+			  BIT(CNSS_DRIVER_IDLE_RESTART))) &&
+	       !timer_pending(&priv->dev_rddm_timer) &&
+	       !timer_pending(&priv->boot_debug_timer);
+}
+
+static bool cnss_rc0_m3_idle(struct cnss_pci_data *priv)
+{
+	struct mhi_controller *ctrl = priv->mhi_ctrl;
+	unsigned long flags;
+	bool idle;
+
+	if (!test_bit(CNSS_MHI_SUSPEND, &priv->mhi_state))
+		return false;
+	if (!cnss_rc0_ready(priv))
+		return false;
+
+	/* Match main's idle/WoW checks before RC0 noirq and the MC0 window. */
+	read_lock_irqsave(&ctrl->pm_lock, flags);
+	idle = ctrl->dev_state == MHI_STATE_M3 &&
+	       !atomic_read(&ctrl->dev_wake) && !atomic_read(&ctrl->pending_pkts);
+	read_unlock_irqrestore(&ctrl->pm_lock, flags);
+	return idle && !pm_wakeup_pending();
+}
+
+static int cnss_rc0_suspend_late(struct cnss_pci_data *priv)
+{
+	struct pci_dev *pdev = priv->pci_dev;
+	int ret;
+
+	if (!test_bit(CNSS_MHI_SUSPEND, &priv->mhi_state))
+		return 0;
+	if (!cnss_rc0_m3_idle(priv))
+		return -EBUSY;
+	if (pm_suspend_target_state != PM_SUSPEND_TO_IDLE ||
+	    !device_may_wakeup(&pdev->dev) || !pdev->dev.power.wakeirq)
+		return 0;
+
+	if (!pci_device_is_present(pdev))
+		return -ENOLINK;
+	/* As in main, state_saved keeps the PCI core from entering D3hot. */
+	ret = pci_save_state(pdev);
+	if (ret)
+		return ret;
+	vermeer_mc_idle_m3(true);
+	priv->vermeer_m3_reported = true;
+	return 0;
+}
+
+static void cnss_rc0_clear_m3(struct cnss_pci_data *priv)
+{
+	if (priv->vermeer_m3_reported) {
+		vermeer_mc_idle_m3(false);
+		priv->vermeer_m3_reported = false;
+	}
+}
+
+static void cnss_rc0_restart_sync(struct cnss_pci_data *priv)
+{
+	if (!priv->vermeer_sync_pending)
+		return;
+	priv->vermeer_sync_pending = false;
+	if (cnss_rc0_ready(priv))
+		schedule_delayed_work(&priv->time_sync_work,
+			msecs_to_jiffies(priv->plat_priv->ctrl_params.time_sync_period));
+}
+
+/* Drain a register callback already past its access check before RC0 may
+ * enter L1 again. Never nest the MHI state transition under this lock.
+ */
+static void cnss_rc0_mhi_window(struct cnss_pci_data *priv, bool open)
+{
+	unsigned long flags;
+
+	raw_spin_lock_irqsave(&priv->vermeer_mhi_io_lock, flags);
+	priv->vermeer_mhi_waking = open;
+	raw_spin_unlock_irqrestore(&priv->vermeer_mhi_io_lock, flags);
+}
+
 int cnss_pci_suspend_bus(struct cnss_pci_data *pci_priv)
 {
 	struct pci_dev *pci_dev = pci_priv->pci_dev;
 	int ret = 0;
+
+	if (pci_priv->vermeer_rc0) {
+		lockdep_assert_held(&pci_priv->bus_lock);
+		if (test_bit(CNSS_MHI_POWERING_OFF, &pci_priv->mhi_state))
+			return -EBUSY;
+		if (cnss_rc0_inaccessible(pci_priv) || !cnss_rc0_ready(pci_priv) ||
+		    pci_priv->vermeer_l1_users || pci_priv->qmi_send_usage_count)
+			return -EBUSY;
+		ret = cnss_pci_set_mhi_state(pci_priv, CNSS_MHI_SUSPEND);
+		if (!ret)
+			cnss_rc0_mhi_window(pci_priv, false);
+		return ret;
+	}
 
 	if (pci_priv->pci_link_state == PCI_LINK_DOWN)
 		goto out;
@@ -4985,6 +5413,43 @@ int cnss_pci_resume_bus(struct cnss_pci_data *pci_priv)
 	struct cnss_plat_data *plat_priv = pci_priv->plat_priv;
 	#endif /* OPLUS_FEATURE_WIFI_DCS_SWITCH*/
 
+	if (pci_priv->vermeer_rc0) {
+		struct vermeer_pcie_wake wake;
+		struct mhi_controller *ctrl = pci_priv->mhi_ctrl;
+
+		lockdep_assert_held(&pci_priv->bus_lock);
+		if (test_bit(CNSS_MHI_POWERING_OFF, &pci_priv->mhi_state))
+			return -EBUSY;
+		if (cnss_rc0_inaccessible(pci_priv))
+			return -ENOLINK;
+		if (!test_bit(CNSS_MHI_SUSPEND, &pci_priv->mhi_state))
+			return 0;
+		if (!ctrl)
+			return -ENODEV;
+
+		/* Never leave L1 inhibited or the M3 BAR gate open while
+		 * waiting for another MHI PM operation to finish.
+		 */
+		mutex_lock(&ctrl->pm_mutex);
+		if (cnss_rc0_inaccessible(pci_priv)) {
+			ret = -ENOLINK;
+			goto unlock_mhi;
+		}
+		if (!test_bit(CNSS_MHI_SUSPEND, &pci_priv->mhi_state))
+			goto unlock_mhi;
+		ret = vermeer_pcie_mhi_begin(pci_dev, &wake);
+		if (ret)
+			goto unlock_mhi;
+
+		cnss_rc0_mhi_window(pci_priv, true);
+		ret = cnss_pci_set_mhi_state(pci_priv, CNSS_MHI_RESUME);
+		cnss_rc0_mhi_window(pci_priv, false);
+		vermeer_pcie_mhi_end(&wake);
+unlock_mhi:
+		mutex_unlock(&ctrl->pm_mutex);
+		return ret;
+	}
+
 	if (pci_priv->pci_link_state == PCI_LINK_UP)
 		goto out;
 
@@ -5030,6 +5495,28 @@ out:
 	return ret;
 }
 
+/* No WoW contract exists after driver shutdown. Retain all mappings
+ * until normal recovery can prove DMA stopped. Never manufacture M3.
+ */
+static bool cnss_rc0_isolated_idle(struct cnss_pci_data *priv)
+{
+	struct mhi_controller *ctrl = priv->mhi_ctrl;
+
+	return priv->vermeer_rc0 && pm_suspend_target_state == PM_SUSPEND_TO_IDLE &&
+	       pm_suspend_no_platform() && priv->default_state && ctrl &&
+	       ctrl->irq && ctrl->nr_irqs && READ_ONCE(priv->vermeer_host_stopped) &&
+	       READ_ONCE(priv->vermeer_mhi_stopping) && READ_ONCE(priv->vermeer_dma_pending) &&
+	       test_bit(CNSS_SHUTDOWN_DEVICE, &priv->plat_priv->driver_state) &&
+	       test_bit(CNSS_MHI_POWERING_OFF, &priv->mhi_state) &&
+	       priv->pci_dev->current_state == PCI_D0 &&
+	       !READ_ONCE(priv->vermeer_l1_users) && !READ_ONCE(priv->qmi_send_usage_count) &&
+	       !atomic_read(&priv->vermeer_ecam_wakes) && !atomic_read(&ctrl->dev_wake) &&
+	       completion_done(&priv->vermeer_force_idle) &&
+	       !work_busy(&ctrl->st_worker) && !timer_pending(&priv->dev_rddm_timer) &&
+	       !timer_pending(&priv->boot_debug_timer) &&
+	       vermeer_pcie_reset_isolated(priv->pci_dev);
+}
+
 static int cnss_pci_suspend(struct device *dev)
 {
 	int ret = 0;
@@ -5050,6 +5537,37 @@ static int cnss_pci_suspend(struct device *dev)
 	if (plat_priv->pwr_ctrl_mode == CNSS_POWER_CTRL_SCMI)
 		/* pcie link will be suspend by pcie PM */
 		goto out;
+
+	if (pci_priv->vermeer_rc0 && READ_ONCE(pci_priv->vermeer_mhi_stopping)) {
+		struct mhi_controller *ctrl = pci_priv->mhi_ctrl;
+		u32 i;
+
+		mutex_lock(&pci_priv->bus_lock);
+		pci_priv->vermeer_isolated_sleep = cnss_rc0_isolated_idle(pci_priv);
+		mutex_unlock(&pci_priv->bus_lock);
+		if (!pci_priv->vermeer_isolated_sleep)
+			return -EBUSY;
+
+		/* PERST prevents new MSI. Drain in-flight handlers outside
+		 * bus_lock and recheck before accepting this suspend.
+		 */
+		for (i = 0; i < ctrl->nr_irqs; i++)
+			synchronize_irq(ctrl->irq[i]);
+		if (!cnss_rc0_isolated_idle(pci_priv)) {
+			mutex_lock(&pci_priv->bus_lock);
+			pci_priv->vermeer_isolated_sleep = false;
+			mutex_unlock(&pci_priv->bus_lock);
+			return -EBUSY;
+		}
+		return 0;
+	}
+
+	/* pci_pm_suspend() does not propagate a failed runtime resume. */
+	if (pci_priv->vermeer_rc0 &&
+	    (cnss_rc0_inaccessible(pci_priv) || !cnss_rc0_ready(pci_priv) ||
+	     cnss_pci_get_auto_suspended(pci_priv) ||
+	     test_bit(CNSS_MHI_SUSPEND, &pci_priv->mhi_state)))
+		return -EAGAIN;
 
 	if (test_bit(CNSS_IN_COLD_BOOT_CAL, &plat_priv->driver_state) ||
 	    test_bit(CNSS_DRIVER_LOADING, &plat_priv->driver_state) ||
@@ -5092,17 +5610,27 @@ static int cnss_pci_suspend(struct device *dev)
 
 	set_bit(CNSS_IN_SUSPEND_RESUME, &plat_priv->driver_state);
 
+	/* The time sync worker takes bus_lock and may resume the endpoint. */
+	if (pci_priv->vermeer_rc0)
+		pci_priv->vermeer_sync_pending =
+			cancel_delayed_work_sync(&pci_priv->time_sync_work);
+
 	ret = cnss_pci_suspend_driver(pci_priv);
 	if (ret)
 		goto clear_flag;
 
+	/* Vermeer: keep MHI in M0 during system WoW (skip CNSS_MHI_SUSPEND) */
+	if (pci_priv->vermeer_rc0)
+		pci_priv->disable_pc = true;
 	if (!pci_priv->disable_pc) {
 		mutex_lock(&pci_priv->bus_lock);
+		if (pci_priv->vermeer_rc0)
+			vermeer_pm_mark(VERMEER_PM_M3_ENTER);
 		ret = cnss_pci_suspend_bus(pci_priv);
 		mutex_unlock(&pci_priv->bus_lock);
 		if (ret)
 			goto resume_driver;
-	} else if (plat_priv->rc_pm_control) {
+	} else if (!pci_priv->vermeer_rc0 && plat_priv->rc_pm_control) {
 		/*
 		 * Saving PCI state is called, so that this forces
 		 * PCIe RC driver to skip PCIe link off during its
@@ -5129,6 +5657,7 @@ resume_driver:
 clear_flag:
 	pci_priv->drv_connected_last = 0;
 	clear_bit(CNSS_IN_SUSPEND_RESUME, &plat_priv->driver_state);
+	cnss_rc0_restart_sync(pci_priv);
 out:
 	return ret;
 }
@@ -5143,12 +5672,29 @@ static int cnss_pci_resume(struct device *dev)
 	if (!pci_priv)
 		goto out;
 
+	if (pci_priv->vermeer_rc0)
+		pci_priv->disable_pc = false;
+
+	if (pci_priv->vermeer_isolated_sleep) {
+		mutex_lock(&pci_priv->bus_lock);
+		pci_priv->vermeer_isolated_sleep = false;
+		mutex_unlock(&pci_priv->bus_lock);
+		return 0;
+	}
+
+	/* Also covers an abort before resume_early. */
+	cnss_rc0_clear_m3(pci_priv);
 	plat_priv = pci_priv->plat_priv;
 	if (!plat_priv)
 		goto out;
 
-	if (pci_priv->pci_link_down_ind)
+	if (pci_priv->pci_link_down_ind) {
+		if (pci_priv->vermeer_rc0) {
+			ret = -ENOLINK;
+			goto finish;
+		}
 		goto out;
+	}
 
 	if (plat_priv->pwr_ctrl_mode == CNSS_POWER_CTRL_SCMI) {
 		/* pcie link has been resumed by pcie bus pm */
@@ -5161,18 +5707,22 @@ static int cnss_pci_resume(struct device *dev)
 
 	if (!pci_priv->disable_pc) {
 		mutex_lock(&pci_priv->bus_lock);
+		if (pci_priv->vermeer_rc0)
+			vermeer_pm_mark(VERMEER_PM_M3_EXIT);
 		ret = cnss_pci_resume_bus(pci_priv);
 		mutex_unlock(&pci_priv->bus_lock);
 		if (ret)
-			goto clear_flag;
+			goto finish;
 	}
 
 	ret = cnss_pci_resume_driver(pci_priv);
-
-clear_flag:
+	if (!ret && pci_priv->vermeer_rc0)
+		vermeer_pm_mark(VERMEER_PM_WLAN_RESUMED);
+finish:
 	pci_priv->drv_connected_last = 0;
 	clear_bit(CNSS_IN_SUSPEND_RESUME, &plat_priv->driver_state);
-
+	if (!ret)
+		cnss_rc0_restart_sync(pci_priv);
 out:
 	return ret;
 }
@@ -5191,6 +5741,11 @@ static int cnss_pci_suspend_late(struct device *dev)
 		goto out;
 
 	plat_priv = pci_priv->plat_priv;
+	if (pci_priv->vermeer_isolated_sleep)
+		return cnss_rc0_isolated_idle(pci_priv) ? 0 : -EBUSY;
+	if (pci_priv->vermeer_rc0)
+		return cnss_rc0_suspend_late(pci_priv);
+
 	if (plat_priv->pwr_ctrl_mode == CNSS_POWER_CTRL_SCMI) {
 		pci_priv->pci_link_state = PCI_LINK_DOWN;
 		cnss_power_off_device(plat_priv);
@@ -5211,6 +5766,7 @@ static int cnss_pci_resume_early(struct device *dev)
 	if (!pci_priv)
 		goto out;
 
+	cnss_rc0_clear_m3(pci_priv);
 	plat_priv = pci_priv->plat_priv;
 
 	if (!cnss_is_device_powered_on(pci_priv->plat_priv)) {
@@ -5241,6 +5797,24 @@ static int cnss_pci_suspend_noirq(struct device *dev)
 	if (!cnss_is_device_powered_on(pci_priv->plat_priv))
 		goto out;
 
+	if (pci_priv->vermeer_isolated_sleep) {
+		if (!cnss_rc0_isolated_idle(pci_priv))
+			return -EBUSY;
+		/* ACK skips D3 and config restore for saved D0 in s2idle.
+		 * Load the BME-off snapshot in RAM only, never read the EP.
+		 */
+		return pci_load_saved_state(pci_dev, pci_priv->default_state);
+	}
+
+	/* IRQ or recovery activity can invalidate the late M3 snapshot.
+	 * Abort before HIF changes state, while RC0 still belongs to the AP.
+	 */
+	if (pci_priv->vermeer_m3_reported) {
+		if (!cnss_rc0_m3_idle(pci_priv))
+			return -EBUSY;
+		vermeer_pm_mark(VERMEER_PM_M3_IDLE);
+	}
+
 	driver_ops = pci_priv->driver_ops;
 	plat_priv = pci_priv->plat_priv;
 
@@ -5269,6 +5843,18 @@ static int cnss_pci_resume_noirq(struct device *dev)
 
 	if (!cnss_is_device_powered_on(pci_priv->plat_priv))
 		goto out;
+
+	if (pci_priv->vermeer_isolated_sleep) {
+		/* Drop the temporary image before pci_pm_resume(). */
+		pci_load_saved_state(pci_dev, NULL);
+		return vermeer_pcie_reset_isolated(pci_dev) ? 0 : -ENOLINK;
+	}
+
+	/* HIF clears link_suspended here. Do not publish an inaccessible
+	 * endpoint, even when the PCI core continues after a parent error.
+	 */
+	if (cnss_rc0_inaccessible(pci_priv))
+		return -ENOLINK;
 
 	plat_priv = pci_priv->plat_priv;
 	driver_ops = pci_priv->driver_ops;
@@ -5360,6 +5946,10 @@ static int cnss_pci_runtime_resume(struct device *dev)
 		return -EAGAIN;
 	}
 
+	/* WAKE# can queue this callback while RC0 is being reclaimed. */
+	if (cnss_rc0_inaccessible(pci_priv))
+		return -EAGAIN;
+
 	cnss_pr_vdbg("Runtime resume start\n");
 
 	if (test_bit(CNSS_INTERNAL_RESUME, &plat_priv->ctrl_params.quirks)) {
@@ -5383,7 +5973,7 @@ static int cnss_pci_runtime_resume(struct device *dev)
 		 * For those cases do auto resume from CNSS.
 		 */
 		if (!ret && cnss_pci_get_auto_suspended(pci_priv))
-			cnss_auto_resume(dev);
+			ret = cnss_auto_resume(dev);
 	} else {
 		ret = cnss_auto_resume(dev);
 	}
@@ -5613,6 +6203,10 @@ int cnss_auto_suspend(struct device *dev)
 		return -ENODEV;
 
 	mutex_lock(&pci_priv->bus_lock);
+	if (pci_priv->vermeer_rc0 && pci_priv->qmi_send_usage_count) {
+		mutex_unlock(&pci_priv->bus_lock);
+		return -EBUSY;
+	}
 	if (!pci_priv->qmi_send_usage_count) {
 		ret = cnss_pci_suspend_bus(pci_priv);
 		if (ret) {
@@ -5666,6 +6260,73 @@ int cnss_auto_resume(struct device *dev)
 }
 EXPORT_SYMBOL(cnss_auto_resume);
 
+/* RC0 uses controller votes like the HAL path. Keep a separate owner
+ * count so a failed request cannot consume a HAL or MHI core vote.
+ * ACK 6.18 host/internal.h defines the two accessible PM states.
+ */
+#define CNSS_RC0_PM_M0 BIT(2)
+#define CNSS_RC0_PM_M2 BIT(3)
+
+static int cnss_rc0_force_put(struct cnss_pci_data *priv)
+{
+	struct mhi_controller *ctrl = priv->mhi_ctrl;
+	unsigned long flags;
+
+	write_lock_irqsave(&ctrl->pm_lock, flags);
+	if (!priv->vermeer_force_wakes) {
+		write_unlock_irqrestore(&ctrl->pm_lock, flags);
+		return -EINVAL;
+	}
+	/* DEV_ERR_NOTIFY blocks new users, never the matching put. The
+	 * register callback still rejects access to an inaccessible BAR.
+	 */
+	ctrl->wake_put(ctrl, false);
+	if (!--priv->vermeer_force_wakes)
+		complete_all(&priv->vermeer_force_idle);
+	write_unlock_irqrestore(&ctrl->pm_lock, flags);
+	return 0;
+}
+
+static int cnss_rc0_force_get(struct cnss_pci_data *priv, bool sync)
+{
+	struct mhi_controller *ctrl = priv->mhi_ctrl;
+	unsigned long flags;
+	long left;
+
+	write_lock_irqsave(&ctrl->pm_lock, flags);
+	if (!ctrl->wake_get || !ctrl->wake_put ||
+	    !test_bit(CNSS_MHI_POWER_ON, &priv->mhi_state) ||
+	    (ctrl->pm_state != CNSS_RC0_PM_M0 && ctrl->pm_state != CNSS_RC0_PM_M2) ||
+	    cnss_rc0_inaccessible(priv) ||
+	    test_bit(CNSS_MHI_POWERING_OFF, &priv->mhi_state) ||
+	    test_bit(CNSS_MHI_SUSPEND, &priv->mhi_state) ||
+	    test_bit(CNSS_DEV_ERR_NOTIFY, &priv->plat_priv->driver_state)) {
+		write_unlock_irqrestore(&ctrl->pm_lock, flags);
+		return -EHOSTDOWN;
+	}
+	if (!priv->vermeer_force_wakes)
+		reinit_completion(&priv->vermeer_force_idle);
+	priv->vermeer_force_wakes++;
+	ctrl->wake_get(ctrl, sync);
+	write_unlock_irqrestore(&ctrl->pm_lock, flags);
+
+	if (!sync)
+		return 0;
+
+	left = wait_event_timeout(ctrl->state_event,
+				  READ_ONCE(ctrl->pm_state) != CNSS_RC0_PM_M2 ||
+				  test_bit(CNSS_MHI_POWERING_OFF, &priv->mhi_state) ||
+				  test_bit(CNSS_DEV_ERR_NOTIFY, &priv->plat_priv->driver_state),
+				  msecs_to_jiffies(ctrl->timeout_ms));
+	if (left && READ_ONCE(ctrl->pm_state) == CNSS_RC0_PM_M0 &&
+	    !test_bit(CNSS_DEV_ERR_NOTIFY, &priv->plat_priv->driver_state) &&
+	    cnss_pci_is_device_awake(&priv->pci_dev->dev) == 1)
+		return 0;
+
+	cnss_rc0_force_put(priv);
+	return left ? -EHOSTDOWN : -ETIMEDOUT;
+}
+
 int cnss_pci_force_wake_request_sync(struct device *dev, int timeout_us)
 {
 	struct pci_dev *pci_dev = to_pci_dev(dev);
@@ -5700,6 +6361,9 @@ int cnss_pci_force_wake_request_sync(struct device *dev, int timeout_us)
 	if (test_bit(CNSS_DEV_ERR_NOTIFY, &plat_priv->driver_state))
 		return -EAGAIN;
 
+	if (pci_priv->vermeer_rc0)
+		return timeout_us ? -EOPNOTSUPP : cnss_rc0_force_get(pci_priv, true);
+
 	if (timeout_us) {
 		/* Busy wait for timeout_us */
 		return cnss_mhi_device_get_sync_atomic(pci_priv,
@@ -5714,7 +6378,46 @@ EXPORT_SYMBOL(cnss_pci_force_wake_request_sync);
 /* Obsolete API. To be removed later. */
 int cnss_pci_force_wake_request(struct device *dev)
 {
-	cnss_pr_err("cnss_pci_force_wake_request: Obsolete API as no-op");
+	struct pci_dev *pci_dev = to_pci_dev(dev);
+	struct cnss_pci_data *pci_priv = cnss_get_pci_priv(pci_dev);
+	struct cnss_plat_data *plat_priv;
+	struct mhi_controller *mhi_ctrl;
+
+	if (!pci_priv)
+		return -ENODEV;
+
+	switch (pci_priv->device_id) {
+	case QCA6390_DEVICE_ID:
+	case QCA6490_DEVICE_ID:
+	case KIWI_DEVICE_ID:
+	case MANGO_DEVICE_ID:
+	case PEACH_DEVICE_ID:
+	case COLOGNE_DEVICE_ID:
+	case FIG_DEVICE_ID:
+		break;
+	default:
+		return 0;
+	}
+
+	mhi_ctrl = pci_priv->mhi_ctrl;
+	if (!mhi_ctrl)
+		return -EINVAL;
+
+	plat_priv = pci_priv->plat_priv;
+	if (!plat_priv)
+		return -ENODEV;
+
+	if (test_bit(CNSS_DEV_ERR_NOTIFY, &plat_priv->driver_state))
+		return -EAGAIN;
+
+	if (pci_priv->vermeer_rc0)
+		return cnss_rc0_force_get(pci_priv, false);
+
+	/* ACK removed mhi_device_get(). Pair the nonblocking vote with mhi_device_put(). */
+	read_lock_bh(&mhi_ctrl->pm_lock);
+	mhi_ctrl->wake_get(mhi_ctrl, false);
+	mhi_ctrl->mhi_dev->dev_wake++;
+	read_unlock_bh(&mhi_ctrl->pm_lock);
 
 	return 0;
 }
@@ -5746,7 +6449,15 @@ int cnss_pci_is_device_awake(struct device *dev)
 	if (!mhi_ctrl)
 		return -EINVAL;
 
-	return (mhi_ctrl->dev_state == MHI_STATE_M0);
+	/* Called with SRNG locks held. Never probe PCI config here. */
+	if (pci_priv->vermeer_rc0 &&
+	    (cnss_rc0_inaccessible(pci_priv) ||
+	     test_bit(CNSS_MHI_POWERING_OFF, &pci_priv->mhi_state) ||
+	     test_bit(CNSS_MHI_SUSPEND, &pci_priv->mhi_state) ||
+	     READ_ONCE(mhi_ctrl->dev_state) == MHI_STATE_M3))
+		return -EHOSTDOWN;
+
+	return READ_ONCE(mhi_ctrl->dev_state) == MHI_STATE_M0;
 }
 EXPORT_SYMBOL(cnss_pci_is_device_awake);
 
@@ -5781,6 +6492,9 @@ int cnss_pci_force_wake_release(struct device *dev)
 	if (!plat_priv)
 		return -ENODEV;
 
+	if (pci_priv->vermeer_rc0)
+		return cnss_rc0_force_put(pci_priv);
+
 	if (test_bit(CNSS_DEV_ERR_NOTIFY, &plat_priv->driver_state))
 		return -EAGAIN;
 
@@ -5805,6 +6519,24 @@ int cnss_pci_qmi_send_get(struct cnss_pci_data *pci_priv)
 	if (plat_priv->rc_pm_control) {
 		cnss_pr_err("QMI stats not supported in rc_pm_ctrl\n");
 		return -EINVAL;
+	}
+
+	/* Resume through PCI PM before taking bus_lock, never via a BAR in D3. */
+	if (pci_priv->vermeer_rc0) {
+		ret = pm_runtime_resume_and_get(&pci_priv->pci_dev->dev);
+		if (ret < 0)
+			return ret;
+		mutex_lock(&pci_priv->bus_lock);
+		if (READ_ONCE(pci_priv->vermeer_mhi_stopping) ||
+		    test_bit(CNSS_MHI_POWERING_OFF, &pci_priv->mhi_state) ||
+		    test_bit(CNSS_IN_SUSPEND_RESUME, &pci_priv->plat_priv->driver_state))
+			ret = -EBUSY;
+		else
+			pci_priv->qmi_send_usage_count++;
+		mutex_unlock(&pci_priv->bus_lock);
+		if (ret)
+			pm_runtime_put_autosuspend(&pci_priv->pci_dev->dev);
+		return ret;
 	}
 
 	mutex_lock(&pci_priv->bus_lock);
@@ -5837,6 +6569,16 @@ int cnss_pci_qmi_send_put(struct cnss_pci_data *pci_priv)
 	}
 
 	mutex_lock(&pci_priv->bus_lock);
+	if (pci_priv->vermeer_rc0) {
+		if (!pci_priv->qmi_send_usage_count) {
+			mutex_unlock(&pci_priv->bus_lock);
+			return -EINVAL;
+		}
+		pci_priv->qmi_send_usage_count--;
+		mutex_unlock(&pci_priv->bus_lock);
+		pm_runtime_put_autosuspend(&pci_priv->pci_dev->dev);
+		return 0;
+	}
 	if (pci_priv->qmi_send_usage_count)
 		pci_priv->qmi_send_usage_count--;
 	cnss_pr_buf("Decreased QMI send usage count to %d\n",
@@ -6766,6 +7508,8 @@ static inline void cnss_print_thread_trace(struct task_struct *task) { }
 void cnss_pci_fw_boot_timeout_hdlr(struct cnss_pci_data *pci_priv)
 {
 	struct cnss_plat_data *plat_priv;
+	struct task_struct *task;
+	unsigned long flags;
 
 	if (!pci_priv)
 		return;
@@ -6776,7 +7520,15 @@ void cnss_pci_fw_boot_timeout_hdlr(struct cnss_pci_data *pci_priv)
 	if (!plat_priv)
 		return;
 
-	cnss_print_thread_trace(plat_priv->cnss_event_work_task);
+	spin_lock_irqsave(&plat_priv->event_lock, flags);
+	task = plat_priv->cnss_event_work_task;
+	if (task)
+		get_task_struct(task);
+	spin_unlock_irqrestore(&plat_priv->event_lock, flags);
+	if (task) {
+		cnss_print_thread_trace(task);
+		put_task_struct(task);
+	}
 
 	if (test_bit(CNSS_IN_COLD_BOOT_CAL, &plat_priv->driver_state)) {
 		cnss_pr_dbg("Ignore FW ready timeout for calibration mode\n");
@@ -7066,8 +7818,7 @@ static int cnss_pci_enable_msi(struct cnss_pci_data *pci_priv)
 	    !cnss_pci_fallback_one_msi(pci_priv, &num_vectors)) {
 		cnss_pr_err("Failed to get enough MSI vectors (%d), available vectors = %d",
 			    msi_config->total_vectors, num_vectors);
-		if (num_vectors >= 0)
-			ret = -EINVAL;
+		ret = num_vectors < 0 ? num_vectors : -EINVAL;
 		goto reset_msi_config;
 	}
 
@@ -7287,6 +8038,15 @@ static inline int cnss_pci_set_coherent_dma_mask(struct pci_dev *pci_dev,
 }
 #endif /* (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 18, 0)) */
 
+static bool cnss_is_vermeer_rc0(struct cnss_pci_data *priv)
+{
+	struct pci_dev *pdev = priv->pci_dev;
+
+	return IS_ENABLED(CONFIG_PCIE_QCOM_VERMEER_DRV) &&
+	       priv->plat_priv->pwrseq_managed && pdev->vendor == PCI_VENDOR_ID_QCOM &&
+	       pdev->device == KIWI_DEVICE_ID && !pci_domain_nr(pdev->bus);
+}
+
 static int cnss_pci_enable_bus(struct cnss_pci_data *pci_priv)
 {
 	int ret = 0;
@@ -7360,14 +8120,34 @@ static int cnss_pci_enable_bus(struct cnss_pci_data *pci_priv)
 		goto release_region;
 	}
 
-	/* Save default config space without BME enabled */
-	pci_save_state(pci_dev);
-	pci_priv->default_state = pci_store_saved_state(pci_dev);
-
+	/* A PERST recovery must never restore DMA from the probe image. */
+	if (cnss_is_vermeer_rc0(pci_priv)) {
+		pci_clear_master(pci_dev);
+		ret = pci_save_state(pci_dev);
+		if (ret)
+			goto unmap;
+		if ((pci_dev->saved_config_space[PCI_COMMAND / 4] &
+		     (PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER)) != PCI_COMMAND_MEMORY) {
+			ret = -EIO;
+			goto unmap;
+		}
+		pci_priv->default_state = pci_store_saved_state(pci_dev);
+		if (!pci_priv->default_state) {
+			ret = -ENOMEM;
+			goto unmap;
+		}
+	} else {
+		pci_save_state(pci_dev);
+		pci_priv->default_state = pci_store_saved_state(pci_dev);
+	}
 	pci_set_master(pci_dev);
 
 	return 0;
 
+unmap:
+	pci_dev->state_saved = false;
+	pci_iounmap(pci_dev, pci_priv->bar);
+	pci_priv->bar = NULL;
 release_region:
 	pci_release_region(pci_dev, PCI_BAR_NUM);
 disable_device:
@@ -7380,7 +8160,8 @@ static void cnss_pci_disable_bus(struct cnss_pci_data *pci_priv)
 {
 	struct pci_dev *pci_dev = pci_priv->pci_dev;
 
-	pci_clear_master(pci_dev);
+	if (!READ_ONCE(pci_priv->vermeer_mhi_stopping))
+		pci_clear_master(pci_dev);
 	pci_load_and_free_saved_state(pci_dev, &pci_priv->saved_state);
 	pci_load_and_free_saved_state(pci_dev, &pci_priv->default_state);
 
@@ -7543,6 +8324,12 @@ int cnss_pci_recover_link_post_sol(struct cnss_pci_data *pci_priv)
 	int retry = 0;
 	enum mhi_ee_type mhi_ee;
 
+	/* The ECAM backend cannot retrain a lost link by cycling D3/D0.
+	 * In particular, never restore BME on an unverified endpoint.
+	 */
+	if (cnss_rc0_inaccessible(pci_priv))
+		return -ENOLINK;
+
 	mutex_lock(&pci_priv->bus_lock);
 	ret = cnss_resume_pci_link(pci_priv);
 	if (ret) {
@@ -7596,6 +8383,12 @@ int cnss_pci_recover_link_down(struct cnss_pci_data *pci_priv)
 	int ret;
 	int retry = 0;
 	enum mhi_ee_type mhi_ee;
+
+	/* The ECAM backend cannot retrain a lost link by cycling D3/D0.
+	 * In particular, never restore BME on an unverified endpoint.
+	 */
+	if (cnss_rc0_inaccessible(pci_priv))
+		return -ENOLINK;
 
 	switch (pci_priv->device_id) {
 	case QCA6390_DEVICE_ID:
@@ -8036,21 +8829,20 @@ int cnss_pci_collect_dump_info(struct cnss_pci_data *pci_priv, bool in_panic)
 		cnss_fatal_err("Failed to download RDDM image, err = %d\n",
 			       ret);
 		cnss_mhi_debug_reg_dump(pci_priv);
-		cnss_pci_bhi_debug_reg_dump(pci_priv);
 		cnss_pr_dbg("Sending Host Reset Req\n");
 		ret = cnss_mhi_force_reset(pci_priv);
 		cnss_pr_dbg("Host Reset Req ret %d\n", ret);
 		if (!ret) {
 			clear_bit(CNSS_DRIVER_RECOVERY,
 				  &plat_priv->driver_state);
+			if (pci_priv->vermeer_rc0)
+				atomic_set(&pci_priv->vermeer_fw_fault, RC0_FW_WAIT_RDDM);
 			cnss_start_rddm_timer(pci_priv);
 			cnss_rddm_trigger_check(pci_priv);
 			cnss_pci_dump_debug_reg(pci_priv);
 			ret =  -EAGAIN;
-		} else {
-			cnss_mhi_debug_reg_dump(pci_priv);
-			cnss_pci_bhi_debug_reg_dump(pci_priv);
 		}
+
 		goto out;
 	}
 	cnss_rddm_trigger_check(pci_priv);
@@ -8211,7 +9003,7 @@ void cnss_pci_device_crashed(struct cnss_pci_data *pci_priv)
 		return;
 	}
 
-	if (plat_priv->recovery_enabled)
+	if (plat_priv->recovery_enabled && !cnss_rc0_inaccessible(pci_priv))
 		cnss_pci_collect_host_dump_info(pci_priv);
 
 	/* Call recovery handler in the DRIVER_RECOVERY event context
@@ -8332,15 +9124,53 @@ static char *cnss_mhi_notify_status_to_str(enum mhi_callback status)
 	}
 };
 
+/* A timer, RDDM and fatal notification can race for the same boot.
+ * Only the event worker may tear down MHI. Drop the claim on post failure.
+ */
+static void cnss_rc0_queue_fault(struct cnss_pci_data *priv,
+				 enum cnss_recovery_reason reason)
+{
+	int old, ret;
+
+	if (READ_ONCE(priv->vermeer_mhi_stopping) ||
+	    test_bit(CNSS_MHI_POWERING_OFF, &priv->mhi_state))
+		return;
+	old = atomic_xchg(&priv->vermeer_fw_fault, RC0_FW_QUEUED);
+	if (old == RC0_FW_QUEUED)
+		return;
+	ret = cnss_queue_recovery(&priv->pci_dev->dev, reason);
+	if (ret) {
+		atomic_cmpxchg(&priv->vermeer_fw_fault, RC0_FW_QUEUED, old);
+		cnss_pr_err("RC0 firmware recovery event failed: %d\n", ret);
+		if (ret == -ENOMEM && atomic_inc_return(&priv->rddm_timeout_cnt) <
+		    CNSS_RDDM_TIMEOUT_COUNT_MAX)
+			cnss_start_rddm_timer(priv);
+	}
+}
+
 static void cnss_dev_rddm_timeout_hdlr(struct timer_list *t)
 {
 	struct cnss_pci_data *pci_priv =
-		from_timer(pci_priv, t, dev_rddm_timer);
+		timer_container_of(pci_priv, t, dev_rddm_timer);
 	enum mhi_ee_type mhi_ee;
 	int rddm_timeout_cnt;
 
 	if (!pci_priv)
 		return;
+
+	if (pci_priv->vermeer_rc0) {
+		enum cnss_recovery_reason reason = CNSS_REASON_TIMEOUT;
+
+		/* Timer context must not probe config space, EE or BARs. */
+		if (READ_ONCE(pci_priv->pci_link_down_ind) || vermeer_pcie_rc0_blocked())
+			reason = CNSS_REASON_LINK_DOWN;
+		else if (pci_priv->mhi_ctrl && READ_ONCE(pci_priv->mhi_ctrl->ee) == MHI_EE_RDDM)
+			reason = CNSS_REASON_RDDM;
+		else if (atomic_read(&pci_priv->vermeer_fw_fault) == RC0_FW_WAIT_RDDM)
+			reason = CNSS_REASON_FATAL_ERROR;
+		cnss_rc0_queue_fault(pci_priv, reason);
+		return;
+	}
 
 	rddm_timeout_cnt = atomic_inc_return(&pci_priv->rddm_timeout_cnt);
 	cnss_fatal_err("Timeout waiting for RDDM notification, driver state 0x%lx (%d)\n",
@@ -8392,7 +9222,7 @@ static void cnss_dev_rddm_timeout_hdlr(struct timer_list *t)
 static void cnss_boot_debug_timeout_hdlr(struct timer_list *t)
 {
 	struct cnss_pci_data *pci_priv =
-		from_timer(pci_priv, t, boot_debug_timer);
+		timer_container_of(pci_priv, t, boot_debug_timer);
 
 	if (!pci_priv)
 		return;
@@ -8458,7 +9288,23 @@ static void cnss_mhi_notify_status(struct mhi_controller *mhi_ctrl,
 
 	plat_priv = pci_priv->plat_priv;
 
-	if (reason != MHI_CB_IDLE)
+	if (pci_priv->vermeer_rc0) {
+		if (READ_ONCE(pci_priv->vermeer_mhi_stopping) ||
+		    test_bit(CNSS_MHI_POWERING_OFF, &pci_priv->mhi_state) ||
+		    atomic_read(&pci_priv->vermeer_fw_fault) == RC0_FW_QUEUED)
+			return;
+		if (reason == MHI_CB_SYS_ERROR &&
+		    atomic_cmpxchg(&pci_priv->vermeer_fw_fault, RC0_FW_OK,
+				   RC0_FW_WAIT_RDDM) != RC0_FW_OK)
+			return;
+	}
+
+	if (reason == MHI_CB_FATAL_ERROR || reason == MHI_CB_SYS_ERROR ||
+	    reason == MHI_CB_EE_RDDM)
+		cnss_pr_err("MHI %s, driver state 0x%lx, recovery %d\n",
+			    cnss_mhi_notify_status_to_str(reason),
+			    plat_priv->driver_state, plat_priv->recovery_enabled);
+	else if (reason != MHI_CB_IDLE)
 		cnss_pr_dbg("MHI status cb is called with reason %s(%d)\n",
 			    cnss_mhi_notify_status_to_str(reason), reason);
 
@@ -8497,6 +9343,11 @@ static void cnss_mhi_notify_status(struct mhi_controller *mhi_ctrl,
 		return;
 	}
 
+	if (pci_priv->vermeer_rc0) {
+		cnss_del_rddm_timer(pci_priv);
+		cnss_rc0_queue_fault(pci_priv, cnss_reason);
+		return;
+	}
 	cnss_schedule_recovery(&pci_priv->pci_dev->dev, cnss_reason);
 }
 
@@ -8523,6 +9374,11 @@ static int cnss_pci_get_mhi_msi(struct cnss_pci_data *pci_priv)
 	for (i = 0; i < num_vectors; i++) {
 		msi_data = base_vector + i;
 		irq[i] = cnss_get_msi_irq(&pci_priv->pci_dev->dev, msi_data);
+		if (irq[i] < 0) {
+			ret = irq[i];
+			kfree(irq);
+			return ret;
+		}
 	}
 
 	pci_priv->mhi_ctrl->irq = irq;
@@ -8568,17 +9424,66 @@ static int cnss_mhi_bw_scale(struct mhi_controller *mhi_ctrl,
 	return 0;
 }
 
+/* Leaf lock: the check and one MMIO operation are indivisible with
+ * respect to closing the M3 access window. Keep config probes outside.
+ */
+static int cnss_mhi_reg_io(struct cnss_pci_data *priv,
+			   struct mhi_controller *ctrl, void __iomem *addr,
+			   u32 *value, bool write)
+{
+	unsigned long flags = 0;
+	bool rc0;
+	int ret = 0;
+
+	if (!priv)
+		return -EIO;
+	rc0 = READ_ONCE(priv->vermeer_rc0);
+	if (rc0) {
+		/* RDDM can run after panic has stopped the lock owner. */
+		if (unlikely(in_nmi() || panic_in_progress())) {
+			if (!raw_spin_trylock_irqsave(&priv->vermeer_mhi_io_lock, flags))
+				return -EIO;
+		} else {
+			raw_spin_lock_irqsave(&priv->vermeer_mhi_io_lock, flags);
+		}
+		/* MHI publishes M3 before cnss_pci_set_mhi_state() sets its
+		 * suspend bit. Callers may already hold ctrl->pm_lock.
+		 */
+		if (cnss_rc0_inaccessible(priv) ||
+		    (!priv->vermeer_mhi_waking &&
+		     (READ_ONCE(ctrl->dev_state) == MHI_STATE_M3 ||
+		      test_bit(CNSS_MHI_SUSPEND, &priv->mhi_state)))) {
+			ret = -EIO;
+			goto out;
+		}
+	}
+
+	if (write)
+		writel_relaxed(*value, addr);
+	else
+		*value = readl_relaxed(addr);
+out:
+	if (rc0)
+		raw_spin_unlock_irqrestore(&priv->vermeer_mhi_io_lock, flags);
+	return ret;
+}
+
 static int cnss_mhi_read_reg(struct mhi_controller *mhi_ctrl,
 			     void __iomem *addr, u32 *out)
 {
 	struct cnss_pci_data *pci_priv = dev_get_drvdata(mhi_ctrl->cntrl_dev);
+	u32 tmp;
 
-	u32 tmp = readl_relaxed(addr);
-
-	/* Unexpected value, query the link status */
-	if (PCI_INVALID_READ(tmp) &&
-	    cnss_pci_check_link_status(pci_priv))
+	if (cnss_mhi_reg_io(pci_priv, mhi_ctrl, addr, &tmp, false))
 		return -EIO;
+
+	/* An invalid panic read must not recurse into PCI config locks. */
+	if (PCI_INVALID_READ(tmp)) {
+		if (pci_priv->vermeer_rc0 && (in_nmi() || panic_in_progress()))
+			return -EIO;
+		if (cnss_pci_check_link_status(pci_priv))
+			return -EIO;
+	}
 
 	*out = tmp;
 
@@ -8588,7 +9493,9 @@ static int cnss_mhi_read_reg(struct mhi_controller *mhi_ctrl,
 static void cnss_mhi_write_reg(struct mhi_controller *mhi_ctrl,
 			       void __iomem *addr, u32 val)
 {
-	writel_relaxed(val, addr);
+	struct cnss_pci_data *pci_priv = dev_get_drvdata(mhi_ctrl->cntrl_dev);
+
+	cnss_mhi_reg_io(pci_priv, mhi_ctrl, addr, &val, true);
 }
 
 /**
@@ -8603,11 +9510,8 @@ static int cnss_get_soc_info_pre_mhi(struct cnss_pci_data *pci_priv)
 	struct cnss_device_version *device_version =
 		&pci_priv->plat_priv->device_version;
 
-	soc_info = readl_relaxed(pci_priv->bar + SOC_HW_VERSION_OFFS);
-
-	/* Unexpected value, query the link status */
-	if (PCI_INVALID_READ(soc_info) &&
-	    cnss_pci_check_link_status(pci_priv))
+	if (cnss_mhi_read_reg(pci_priv->mhi_ctrl,
+			      pci_priv->bar + SOC_HW_VERSION_OFFS, &soc_info))
 		return -EIO;
 
 	device_version->family_number =
@@ -8841,7 +9745,6 @@ static int cnss_pci_register_mhi(struct cnss_pci_data *pci_priv)
 		cnss_mhi_config = &cnss_mhi_config_no_diag;
 	}
 
-	cnss_mhi_misc_init(pci_priv, mhi_ctrl);
 
 	ret = mhi_register_controller(mhi_ctrl, cnss_mhi_config);
 	if (ret) {
@@ -8917,34 +9820,23 @@ static void cnss_pci_config_regs(struct cnss_pci_data *pci_priv)
 }
 
 #if IS_ENABLED(CONFIG_ARCH_QCOM)
-/**
- * cnss_pci_of_reserved_mem_device_init() - Assign reserved memory region
- *                                          to given PCI device
- * @pci_priv: driver PCI bus context pointer
- *
- * This function shall call corresponding of_reserved_mem_device* API to
- * assign reserved memory region to PCI device based on where the memory is
- * defined and attached to (platform device of_node or PCI device of_node)
- * in device tree.
- *
- * Return: 0 for success, negative value for error
- */
+static void cnss_pci_release_reserved_mem(void *data)
+{
+	of_reserved_mem_device_release(data);
+}
+
 static int cnss_pci_of_reserved_mem_device_init(struct cnss_pci_data *pci_priv)
 {
 	struct device *dev_pci = &pci_priv->pci_dev->dev;
 	int ret;
 
-	/* Use of_reserved_mem_device_init_by_idx() if reserved memory is
-	 * attached to platform device of_node.
-	 */
+	/* The pool belongs to the PCI endpoint, not the CNSS platform node. */
 	ret = of_reserved_mem_device_init(dev_pci);
-	if (ret) {
-		if (ret == -EINVAL)
-			cnss_pr_vdbg("Ignore, no specific reserved-memory assigned\n");
-		else
-			cnss_pr_err("Failed to init reserved mem device, err = %d\n",
-				    ret);
-	}
+	if (!ret)
+		ret = devm_add_action_or_reset(dev_pci,
+					       cnss_pci_release_reserved_mem, dev_pci);
+	if (ret && ret != -EINVAL)
+		cnss_pr_err("Failed to init reserved mem device, err = %d\n", ret);
 
 	if (!dev_pci->cma_area)
 		cnss_pr_info("Invalid CMA area\n");
@@ -9308,6 +10200,30 @@ static void cnss_pci_suspend_pwroff(struct pci_dev *pci_dev)
 	}
 }
 
+static void cnss_rc0_disable_wake(void *data)
+{
+	device_set_wakeup_enable(data, false);
+}
+
+static int cnss_rc0_setup_wake(struct device *dev)
+{
+	int ret;
+
+	if (!device_can_wakeup(dev)) {
+		ret = devm_device_init_wakeup(dev);
+		if (ret)
+			return ret;
+	} else if (!device_may_wakeup(dev)) {
+		ret = device_set_wakeup_enable(dev, true);
+		if (ret)
+			return ret;
+		ret = devm_add_action_or_reset(dev, cnss_rc0_disable_wake, dev);
+		if (ret)
+			return ret;
+	}
+	return vermeer_wifi_setup_wake_irq(dev);
+}
+
 static int cnss_pci_probe(struct pci_dev *pci_dev,
 			  const struct pci_device_id *id)
 {
@@ -9342,7 +10258,13 @@ static int cnss_pci_probe(struct pci_dev *pci_dev,
 	cnss_set_pci_priv(pci_dev, pci_priv);
 	plat_priv->device_id = pci_dev->device;
 	plat_priv->bus_priv = pci_priv;
+	raw_spin_lock_init(&pci_priv->vermeer_mhi_io_lock);
 	mutex_init(&pci_priv->bus_lock);
+	atomic_set(&pci_priv->vermeer_ecam_wakes, 0);
+	init_completion(&pci_priv->vermeer_force_idle);
+	complete_all(&pci_priv->vermeer_force_idle);
+	init_completion(&pci_priv->vermeer_l1_idle);
+	complete_all(&pci_priv->vermeer_l1_idle);
 	if (plat_priv->use_pm_domain)
 		dev->pm_domain = &cnss_pm_domain;
 
@@ -9395,10 +10317,12 @@ static int cnss_pci_probe(struct pci_dev *pci_dev,
 		goto dereg_pci_event;
 
 	ret = cnss_pci_enable_msi(pci_priv);
+	cnss_boot_result(CNSS_BOOT_MSI, ret);
 	if (ret)
 		goto disable_bus;
 
 	ret = cnss_pci_register_mhi(pci_priv);
+	cnss_boot_result(CNSS_BOOT_CONTROLLER, ret);
 	if (ret)
 		goto disable_msi;
 
@@ -9429,7 +10353,24 @@ static int cnss_pci_probe(struct pci_dev *pci_dev,
 				  cnss_pci_time_sync_work_hdlr);
 		cnss_pci_get_link_status(pci_priv);
 		cnss_pci_set_wlaon_pwr_ctrl(pci_priv, false, true, false);
-		cnss_pci_wake_gpio_init(pci_priv);
+		pci_priv->vermeer_rc0 = cnss_is_vermeer_rc0(pci_priv);
+		if (pci_priv->vermeer_rc0) {
+			ret = cnss_rc0_setup_wake(&pci_dev->dev);
+			if (ret) {
+				cnss_pr_err("RC0 WAKE# setup failed: %d\n", ret);
+				goto unreg_mhi;
+			}
+			/*
+			 * Runtime M3 does not arm system WoW or notify RC0.
+			 * Require PCI to resume the function before system
+			 * suspend so suspend_late can validate M3 and save D0.
+			 */
+			dev_pm_set_driver_flags(&pci_dev->dev,
+						pci_dev->dev.power.driver_flags |
+						DPM_FLAG_NO_DIRECT_COMPLETE);
+		} else {
+			cnss_pci_wake_gpio_init(pci_priv);
+		}
 		break;
 	default:
 		cnss_pr_err("Unknown PCI device found: 0x%x\n",
@@ -9444,10 +10385,12 @@ static int cnss_pci_probe(struct pci_dev *pci_dev,
 		goto out;
 	if (cnss_is_dual_wlan_enabled() && !plat_priv->enumerate_done)
 		goto probe_done;
-	if (plat_priv->pwr_ctrl_mode == CNSS_POWER_CTRL_HOST)
+	if (plat_priv->pwr_ctrl_mode == CNSS_POWER_CTRL_HOST &&
+	    !plat_priv->pwrseq_managed)
 		cnss_pci_suspend_pwroff(pci_dev);
 
 probe_done:
+	cnss_boot_result(CNSS_BOOT_PCI, 0);
 	set_bit(CNSS_PCI_PROBE_DONE, &plat_priv->driver_state);
 
 	return 0;
@@ -9469,6 +10412,7 @@ unregister_subsys:
 reset_ctx:
 	plat_priv->bus_priv = NULL;
 out:
+	cnss_boot_result(CNSS_BOOT_PCI, ret);
 	return ret;
 }
 
@@ -9479,7 +10423,28 @@ static void cnss_pci_remove(struct pci_dev *pci_dev)
 		cnss_bus_dev_to_plat_priv(&pci_dev->dev);
 
 	clear_bit(CNSS_PCI_PROBE_DONE, &plat_priv->driver_state);
+	if (pci_priv->vermeer_rc0) {
+		/* No bus_lock here: the timestamp worker may need it to exit. */
+		disable_delayed_work_sync(&pci_priv->time_sync_work);
+		timer_shutdown_sync(&pci_priv->boot_debug_timer);
+		timer_shutdown_sync(&pci_priv->dev_rddm_timer);
+	}
 	cnss_pci_unregister_driver_hdlr(pci_priv);
+	if (READ_ONCE(pci_priv->vermeer_mhi_stopping)) {
+		int ret = vermeer_pcie_hold_reset_on_remove(pci_dev);
+
+		/* .remove cannot veto unbind. Never leave live IRQ callbacks
+		 * pointing into an unloaded module. Retain coherent allocations
+		 * if physical isolation cannot be confirmed.
+		 */
+		cnss_pci_set_mhi_state(pci_priv, CNSS_MHI_FORCE_POWER_OFF);
+		if (ret) {
+			cnss_pr_err("RC0 remove: PERST failed (%d), retaining coherent buffers\n",
+				    ret);
+			goto unregister;
+		}
+		cnss_pci_deinit_mhi(pci_priv);
+	}
 	cnss_pci_free_aux_mem(pci_priv);
 	cnss_pci_free_tme_lite_mem(pci_priv);
 	cnss_pci_free_tme_opt_file_mem(pci_priv);
@@ -9487,6 +10452,7 @@ static void cnss_pci_remove(struct pci_dev *pci_dev)
 	cnss_pci_free_fw_mem(pci_priv);
 	cnss_pci_free_qdss_mem(pci_priv);
 
+unregister:
 	switch (pci_dev->device) {
 	case QCA6290_DEVICE_ID:
 	case QCA6390_DEVICE_ID:
@@ -9497,7 +10463,10 @@ static void cnss_pci_remove(struct pci_dev *pci_dev)
 	case PEACH_DEVICE_ID:
 	case COLOGNE_DEVICE_ID:
 	case FIG_DEVICE_ID:
-		cnss_pci_wake_gpio_deinit(pci_priv);
+		if (pci_priv->vermeer_rc0)
+			cnss_rc0_clear_m3(pci_priv);
+		else
+			cnss_pci_wake_gpio_deinit(pci_priv);
 		cnss_timer_delete(&pci_priv->boot_debug_timer);
 		cnss_del_rddm_timer(pci_priv);
 		break;

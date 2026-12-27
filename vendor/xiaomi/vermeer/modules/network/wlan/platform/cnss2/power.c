@@ -10,7 +10,7 @@
 #include <linux/gpio/consumer.h>
 #include <linux/of_gpio.h>
 #include <linux/pinctrl/consumer.h>
-#if IS_ENABLED(CONFIG_PINCTRL_MSM) && !IS_ENABLED(CONFIG_PINCTRL_MSM_NO_EXT)
+#if IS_ENABLED(CONFIG_PINCTRL_MSM) && !IS_ENABLED(CONFIG_PINCTRL_MSM_NO_EXT) && __has_include(<linux/pinctrl/qcom-pinctrl.h>)
 #include <linux/pinctrl/qcom-pinctrl.h>
 #endif
 #include <linux/regulator/consumer.h>
@@ -46,9 +46,6 @@ static struct cnss_vreg_cfg cnss_vreg_list[] = {
 	{"alt-sleep-clk", 0, 0, 0, 0, 0},
 	{"vdd-wlan-en", 0, 0, 0, 10, 0},
 	{"vdd-wlan-cx", 892000, 1000000, 0, 0, 0},
-	//#ifdefine OPLUS_FEATURE_WIFI_DCS_SWITCH
-	{"oplus-vdd-wlan-ant-share", 2700000, 2700000, 10000, 0, 0},
-	///*endif OPLUS_FEATURE_WIFI_DCS_SWITCH */
 };
 
 static struct cnss_clk_cfg cnss_clk_list[] = {
@@ -817,7 +814,7 @@ static int cnss_clk_off(struct cnss_plat_data *plat_priv,
 	return 0;
 }
 
-#if IS_ENABLED(CONFIG_PINCTRL_MSM) && !IS_ENABLED(CONFIG_PINCTRL_MSM_NO_EXT)
+#if IS_ENABLED(CONFIG_PINCTRL_MSM) && !IS_ENABLED(CONFIG_PINCTRL_MSM_NO_EXT) && __has_include(<linux/pinctrl/qcom-pinctrl.h>)
 static void cnss_set_wakeup_cap_for_gpios(struct device *dev)
 {
 	int ret;
@@ -1281,6 +1278,8 @@ static int cnss_pm_notify(struct notifier_block *b,
 			 unsigned long event, void *p)
 {
 	struct cnss_plat_data *plat_priv;
+	unsigned long flags;
+	bool replay = false, crash = false;
 
 	plat_priv = container_of(b, struct cnss_plat_data, pm_notifier);
 
@@ -1292,11 +1291,30 @@ static int cnss_pm_notify(struct notifier_block *b,
 	switch (event) {
 	case PM_SUSPEND_PREPARE:
 	case PM_HIBERNATION_PREPARE:
-		plat_priv->pm_suspend_in_progress = true;
+		spin_lock_irqsave(&plat_priv->event_lock, flags);
+		if (plat_priv->pwrseq_managed &&
+		    (plat_priv->recovery_running || READ_ONCE(plat_priv->kiwi_restarting))) {
+			spin_unlock_irqrestore(&plat_priv->event_lock, flags);
+			return notifier_from_errno(-EBUSY);
+		}
+		WRITE_ONCE(plat_priv->pm_suspend_in_progress, true);
+		spin_unlock_irqrestore(&plat_priv->event_lock, flags);
 		break;
 	case PM_POST_SUSPEND:
 	case PM_POST_HIBERNATION:
-		plat_priv->pm_suspend_in_progress = false;
+		spin_lock_irqsave(&plat_priv->event_lock, flags);
+		WRITE_ONCE(plat_priv->pm_suspend_in_progress, false);
+		replay = !list_empty(&plat_priv->deferred_recovery);
+		list_splice_init(&plat_priv->deferred_recovery, &plat_priv->event_list);
+		crash = plat_priv->crash_deferred;
+		if (crash)
+			list_add_tail(&plat_priv->kiwi_crash, &plat_priv->event_list);
+		plat_priv->crash_deferred = false;
+		spin_unlock_irqrestore(&plat_priv->event_lock, flags);
+		if (replay || crash) {
+			cnss_pr_info("PM ended, replaying deferred WLAN recovery\n");
+			queue_work(plat_priv->event_wq, &plat_priv->event_work);
+		}
 		break;
 	}
 
@@ -1305,7 +1323,8 @@ static int cnss_pm_notify(struct notifier_block *b,
 
 void cnss_pm_notifier_init(struct cnss_plat_data *plat_priv)
 {
-	if (plat_priv->pwr_ctrl_mode == CNSS_POWER_CTRL_SCMI) {
+	if (plat_priv->pwrseq_managed ||
+	    plat_priv->pwr_ctrl_mode == CNSS_POWER_CTRL_SCMI) {
 		plat_priv->pm_notifier.notifier_call = cnss_pm_notify;
 		plat_priv->pm_notifier.priority = 100;
 		register_pm_notifier(&plat_priv->pm_notifier);
@@ -1314,7 +1333,8 @@ void cnss_pm_notifier_init(struct cnss_plat_data *plat_priv)
 
 void cnss_pm_notifier_deinit(struct cnss_plat_data *plat_priv)
 {
-	if (plat_priv->pwr_ctrl_mode == CNSS_POWER_CTRL_SCMI)
+	if (plat_priv->pwrseq_managed ||
+	    plat_priv->pwr_ctrl_mode == CNSS_POWER_CTRL_SCMI)
 		unregister_pm_notifier(&plat_priv->pm_notifier);
 }
 
@@ -1565,7 +1585,8 @@ int cnss_power_on_device(struct cnss_plat_data *plat_priv, bool reset)
 
 	if (plat_priv->pwr_ctrl_mode == CNSS_POWER_CTRL_SCMI) {
 		ret = cnss_scmi_pm_enable(plat_priv);
-	} else if (plat_priv->pwr_ctrl_mode == CNSS_POWER_CTRL_HOST) {
+	} else if (plat_priv->pwr_ctrl_mode == CNSS_POWER_CTRL_HOST &&
+		   !plat_priv->pwrseq_managed) {
 		ret = cnss_power_on_device_host(plat_priv, reset);
 	}
 
@@ -1700,7 +1721,8 @@ void cnss_power_off_device(struct cnss_plat_data *plat_priv)
 	if (plat_priv->pwr_ctrl_mode == CNSS_POWER_CTRL_SCMI) {
 		cnss_fw_managed_power_gpio(plat_priv, false);
 		cnss_fw_managed_power_regulator(plat_priv, false);
-	} else if (plat_priv->pwr_ctrl_mode == CNSS_POWER_CTRL_HOST) {
+	} else if (plat_priv->pwr_ctrl_mode == CNSS_POWER_CTRL_HOST &&
+		   !plat_priv->pwrseq_managed) {
 		cnss_power_off_device_host(plat_priv);
 	}
 
@@ -1982,7 +2004,7 @@ cnss_qmp_send_msg(struct cnss_plat_data *plat_priv, char *mbox_msg)
 		return -ENODEV;
 
 	cnss_pr_dbg("Sending AOP QMP msg: %s\n", mbox_msg);
-	ret = qmp_send(plat_priv->qmp, mbox_msg, CNSS_MBOX_MSG_MAX_LEN);
+	ret = qmp_send(plat_priv->qmp, "%s", mbox_msg);
 	if (ret)
 		cnss_pr_err("Failed to send AOP QMP msg: %d[%s]\n", ret, mbox_msg);
 

@@ -21,6 +21,7 @@
 #endif
 #include <linux/of_reserved_mem.h>
 #include <linux/pci.h>
+#include <linux/soc/qcom/vermeer_pcie.h>
 #include <linux/sched_clock.h>
 #include <linux/version.h>
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 2, 0))
@@ -208,6 +209,24 @@ struct cnss_pci_data {
 	struct timer_list boot_debug_timer;
 	struct delayed_work time_sync_work;
 	u8 disable_pc;
+	bool vermeer_rc0;
+	bool vermeer_m3_reported;
+	raw_spinlock_t vermeer_mhi_io_lock;
+	bool vermeer_mhi_waking;
+	bool vermeer_mhi_stopping;
+	bool vermeer_dma_pending;
+	bool vermeer_isolated_sleep;
+	bool vermeer_host_stopped;
+	unsigned int vermeer_l1_users;
+	atomic_t vermeer_ecam_wakes;
+	unsigned int vermeer_force_wakes; /* mhi_ctrl->pm_lock */
+	struct completion vermeer_force_idle;
+	atomic_t vermeer_fw_fault;
+	struct completion vermeer_l1_idle;
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+	struct vermeer_pcie_wake vermeer_l1_wake;
+#endif
+	bool vermeer_sync_pending;
 	struct mutex bus_lock; /* mutex for suspend and resume bus */
 	struct cnss_pci_debug_reg *debug_reg;
 	struct cnss_misc_reg *wcss_reg;

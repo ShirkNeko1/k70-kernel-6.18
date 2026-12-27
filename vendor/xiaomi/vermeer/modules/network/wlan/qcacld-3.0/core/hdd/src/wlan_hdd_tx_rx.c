@@ -971,7 +971,8 @@ static void __hdd_tx_timeout(struct net_device *dev)
 
 	hdd_ctx = WLAN_HDD_GET_CTX(adapter);
 
-	if (hdd_ctx->hdd_wlan_suspended) {
+	if (READ_ONCE(hdd_ctx->tx_pm_transition) ||
+	    READ_ONCE(hdd_ctx->hdd_wlan_suspended)) {
 		hdd_debug("Device is suspended, ignore WD timeout");
 		return;
 	}

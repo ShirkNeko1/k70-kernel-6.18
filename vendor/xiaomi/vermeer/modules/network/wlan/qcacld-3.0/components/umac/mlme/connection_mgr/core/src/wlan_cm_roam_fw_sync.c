@@ -55,6 +55,8 @@
 #include "utils_mlo.h"
 #include "lim_utils.h"
 #include "wlan_twt_cfg_ext_api.h"
+#include "cfg_ucfg_api.h"
+#include "wlan_hdd_data_stall_detection.h"
 
 /*
  * cm_is_peer_preset_on_other_sta() - Check if peer exists on other STA
@@ -1674,6 +1676,18 @@ cm_disconnect_roam_invoke_fail(struct wlan_objmgr_vdev *vdev,
 		qdf_zero_macaddr(&rso_cfg->roam_invoke_bssid);
 		return status;
 	}
+
+#ifdef WLAN_NUD_TRACKING
+	/* Xiaomi mode 4 reports consecutive NUD failures without deauth. */
+	if (cfg_get(psoc, CFG_DP_ENABLE_NUD_FAILURE_EVENT_NOTIFY) == 4 &&
+	    rso_cfg->roam_invoke_source == CM_ROAMING_NUD_FAILURE &&
+	    (nud_disconnect || rso_cfg->is_forced_roaming)) {
+		rso_cfg->roam_invoke_source = CM_SOURCE_INVALID;
+		rso_cfg->is_forced_roaming = false;
+		hdd_data_stall_event_notify(1000);
+		return status;
+	}
+#endif
 
 	if (rso_cfg->roam_invoke_source == CM_ROAMING_HOST ||
 	    (rso_cfg->roam_invoke_source == CM_ROAMING_NUD_FAILURE &&

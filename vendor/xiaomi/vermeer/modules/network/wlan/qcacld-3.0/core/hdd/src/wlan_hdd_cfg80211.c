@@ -13029,14 +13029,6 @@ static int hdd_config_latency_level(struct wlan_hdd_link_info *link_info,
 error:
 	ret = qdf_status_to_os_return(status);
 
-//#ifdef OPLUS_FEATURE_WIFI_WSA
-//Add for STBC&MRC
-	if (!ret && (latency_level == QCA_WLAN_VENDOR_ATTR_CONFIG_LATENCY_LEVEL_LOW)) {
-		send_oplus_uevent("forcestbc=status:Success,enable=True");
-	} else {
-		send_oplus_uevent("forcestbc=status:Success,enable=False");
-	}
-//#endif /* OPLUS_FEATURE_WIFI_WSA */
 
 	return ret;
 }
@@ -13490,18 +13482,6 @@ static int hdd_set_nss(struct wlan_hdd_link_info *link_info,
 		ret = wma_cli_set_command(link_info->vdev_id,
 					  wmi_vdev_param_nss, nss, VDEV_CMD);
 
-//#ifdef OPLUS_FEATURE_WIFI_WSA
-//Add for STBC&MRC
-	if (link_info->adapter->device_mode != QDF_SAP_MODE) {
-		if (QDF_IS_STATUS_SUCCESS(ret) && (nss == 1)) {
-			send_oplus_uevent("forcemrc=status:Success,enable=True");
-		} else if (QDF_IS_STATUS_SUCCESS(ret) && (nss == 2)) {
-			send_oplus_uevent("forcemrc=status:Success,enable=False");
-		} else {
-			send_oplus_uevent("forcemrc=status:Fail,reason=SendActionFail");
-		}
-	}
-//#endif /* OPLUS_FEATURE_WIFI_WSA */
 
 	return ret;
 }
@@ -35413,9 +35393,8 @@ void wlan_hdd_qos_null_tx_compl_cb(uint8_t vdev_id, uint32_t status,
 	struct hdd_context *hdd_ctx = (struct hdd_context *)context;
 	struct hdd_adapter *adapter;
 	struct wlan_hdd_link_info *link_info;
-	struct cfg80211_probe_status_info probe_info = {0};
 	bool acked;
-	uint8_t link_idx = 0;
+	int link_idx = -1;
 
 	if (!hdd_ctx) {
 		hdd_err("Invalid HDD context");
@@ -35441,26 +35420,11 @@ void wlan_hdd_qos_null_tx_compl_cb(uint8_t vdev_id, uint32_t status,
 		return;
 	}
 
-	if (ieee_link_id_valid && ieee_link_id < IEEE80211_MLD_MAX_NUM_LINKS) {
-		probe_info.valid_links = BIT(ieee_link_id);
+	if (ieee_link_id_valid && ieee_link_id < IEEE80211_MLD_MAX_NUM_LINKS)
 		link_idx = ieee_link_id;
-	} else {
-		probe_info.valid_links = 0;
-		link_idx = 0;
-	}
-
-	acked = (status == WMI_MGMT_TX_COMP_TYPE_COMPLETE_OK);
-
-	probe_info.cookie = adapter->probe_peer_cookie;
-	probe_info.peer_addr = NULL;
-	probe_info.links[link_idx].acked = acked;
-	probe_info.links[link_idx].ack_signal = ack_rssi;
-	probe_info.links[link_idx].is_valid_ack_signal = acked;
-
-	cfg80211_probe_status(adapter->dev, &probe_info, GFP_KERNEL);
-
-	hdd_debug("Reported ack rssi for vdev_id=%d link_idx=%u", vdev_id,
-		  link_idx);
+	acked = status == WMI_MGMT_TX_COMP_TYPE_COMPLETE_OK;
+	cfg80211_probe_status(adapter->dev, NULL, adapter->probe_peer_cookie,
+			      link_idx, acked, ack_rssi, acked, GFP_KERNEL);
 
 	adapter->probe_peer_cookie = 0;
 }
@@ -42026,18 +41990,124 @@ int wlan_hdd_cfg80211_set_action_oui(struct wiphy *wiphy,
 }
 #endif
 
+/* Guard netdev-only operations and unsupported ROC address overrides. */
+static int k618_add_key(struct wiphy *wiphy, struct wireless_dev *wdev,
+			int link_id, u8 key_index, bool pairwise,
+			const u8 *mac_addr, struct key_params *params)
+{
+	if (!wdev || !wdev->netdev)
+		return -EOPNOTSUPP;
+	return wlan_hdd_cfg80211_add_key(wiphy, wdev, link_id,
+					 key_index, pairwise, mac_addr, params);
+}
+
+static int k618_get_key(struct wiphy *wiphy, struct wireless_dev *wdev,
+			int link_id, u8 key_index, bool pairwise,
+			const u8 *mac_addr, void *cookie,
+			void (*callback)(void *cookie, struct key_params *))
+{
+	if (!wdev || !wdev->netdev)
+		return -EOPNOTSUPP;
+	return wlan_hdd_cfg80211_get_key(wiphy, wdev, link_id,
+					 key_index, pairwise, mac_addr,
+					 cookie, callback);
+}
+
+static int k618_del_key(struct wiphy *wiphy, struct wireless_dev *wdev,
+			int link_id, u8 key_index, bool pairwise,
+			const u8 *mac_addr)
+{
+	if (!wdev || !wdev->netdev)
+		return -EOPNOTSUPP;
+	return wlan_hdd_cfg80211_del_key(wiphy, wdev, link_id,
+					 key_index, pairwise, mac_addr);
+}
+
+static int k618_set_default_mgmt_key(struct wiphy *wiphy,
+				     struct wireless_dev *wdev,
+				     int link_id, u8 key_index)
+{
+	if (!wdev || !wdev->netdev)
+		return -EOPNOTSUPP;
+	return wlan_hdd_set_default_mgmt_key(wiphy, wdev, link_id,
+					     key_index);
+}
+
+static int k618_set_default_beacon_key(struct wiphy *wiphy,
+				       struct wireless_dev *wdev,
+				       int link_id, u8 key_index)
+{
+	if (!wdev || !wdev->netdev)
+		return -EOPNOTSUPP;
+	return wlan_hdd_cfg80211_set_default_beacon_key(wiphy, wdev,
+							link_id, key_index);
+}
+
+static int k618_add_station(struct wiphy *wiphy, struct wireless_dev *wdev,
+			    const u8 *mac, struct station_parameters *params)
+{
+	if (!wdev || !wdev->netdev)
+		return -EOPNOTSUPP;
+	return wlan_hdd_cfg80211_add_station(wiphy, wdev, mac, params);
+}
+
+static int k618_del_station(struct wiphy *wiphy, struct wireless_dev *wdev,
+			    struct station_del_parameters *params)
+{
+	if (!wdev || !wdev->netdev)
+		return -EOPNOTSUPP;
+	return wlan_hdd_cfg80211_del_station(wiphy, wdev, params);
+}
+
+static int k618_change_station(struct wiphy *wiphy, struct wireless_dev *wdev,
+			       const u8 *mac, struct station_parameters *params)
+{
+	if (!wdev || !wdev->netdev)
+		return -EOPNOTSUPP;
+	return wlan_hdd_change_station(wiphy, wdev, mac, params);
+}
+
+static int k618_get_station(struct wiphy *wiphy, struct wireless_dev *wdev,
+			    const u8 *mac, struct station_info *sinfo)
+{
+	if (!wdev || !wdev->netdev)
+		return -EOPNOTSUPP;
+	return wlan_hdd_cfg80211_get_station(wiphy, wdev, mac, sinfo);
+}
+
+static int k618_dump_station(struct wiphy *wiphy, struct wireless_dev *wdev,
+			     int idx, u8 *mac, struct station_info *sinfo)
+{
+	if (!wdev || !wdev->netdev)
+		return -EOPNOTSUPP;
+	return wlan_hdd_cfg80211_dump_station(wiphy, wdev, idx, mac,
+					      sinfo);
+}
+
+static int k618_remain_on_channel(struct wiphy *wiphy,
+				  struct wireless_dev *wdev,
+				  struct ieee80211_channel *chan,
+				  unsigned int duration, u64 *cookie,
+				  const u8 *rx_addr)
+{
+	if (rx_addr)
+		return -EOPNOTSUPP;
+	return wlan_hdd_cfg80211_remain_on_channel(wiphy, wdev, chan, duration,
+						   cookie, NULL);
+}
+
 static struct cfg80211_ops wlan_hdd_cfg80211_ops = {
 	.add_virtual_intf = wlan_hdd_add_virtual_intf,
 	.del_virtual_intf = wlan_hdd_del_virtual_intf,
 	.change_virtual_intf = wlan_hdd_cfg80211_change_iface,
-	.change_station = wlan_hdd_change_station,
+	.change_station = k618_change_station,
 	.start_ap = wlan_hdd_cfg80211_start_ap,
 	.change_beacon = wlan_hdd_cfg80211_change_beacon,
 	.stop_ap = wlan_hdd_cfg80211_stop_ap,
 	.change_bss = wlan_hdd_cfg80211_change_bss,
-	.add_key = wlan_hdd_cfg80211_add_key,
-	.get_key = wlan_hdd_cfg80211_get_key,
-	.del_key = wlan_hdd_cfg80211_del_key,
+	.add_key = k618_add_key,
+	.get_key = k618_get_key,
+	.del_key = k618_del_key,
 	.set_default_key = wlan_hdd_cfg80211_set_default_key,
 	.scan = wlan_hdd_cfg80211_scan,
 	.connect = wlan_hdd_cfg80211_connect,
@@ -42045,24 +42115,24 @@ static struct cfg80211_ops wlan_hdd_cfg80211_ops = {
 	.set_wiphy_params = wlan_hdd_cfg80211_set_wiphy_params,
 	.set_tx_power = wlan_hdd_cfg80211_set_txpower,
 	.get_tx_power = wlan_hdd_cfg80211_get_txpower,
-	.remain_on_channel = wlan_hdd_cfg80211_remain_on_channel,
+	.remain_on_channel = k618_remain_on_channel,
 	.cancel_remain_on_channel = wlan_hdd_cfg80211_cancel_remain_on_channel,
 	.mgmt_tx = wlan_hdd_mgmt_tx,
 	.mgmt_tx_cancel_wait = wlan_hdd_cfg80211_mgmt_tx_cancel_wait,
-	.set_default_mgmt_key = wlan_hdd_set_default_mgmt_key,
+	.set_default_mgmt_key = k618_set_default_mgmt_key,
 #if defined NL80211_EXT_FEATURE_PROBE_AP_SUPPORT
 	.probe_peer = wlan_hdd_cfg80211_probe_peer,
 #endif
 #if defined (CFG80211_BIGTK_CONFIGURATION_SUPPORT) || \
 	    (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 7, 0))
-	.set_default_beacon_key = wlan_hdd_cfg80211_set_default_beacon_key,
+	.set_default_beacon_key = k618_set_default_beacon_key,
 #endif
 	.set_txq_params = wlan_hdd_set_txq_params,
-	.dump_station = wlan_hdd_cfg80211_dump_station,
-	.get_station = wlan_hdd_cfg80211_get_station,
+	.dump_station = k618_dump_station,
+	.get_station = k618_get_station,
 	.set_power_mgmt = wlan_hdd_cfg80211_set_power_mgmt,
-	.del_station = wlan_hdd_cfg80211_del_station,
-	.add_station = wlan_hdd_cfg80211_add_station,
+	.del_station = k618_del_station,
+	.add_station = k618_add_station,
 	.set_pmksa = wlan_hdd_cfg80211_set_pmksa,
 	.del_pmksa = wlan_hdd_cfg80211_del_pmksa,
 	.flush_pmksa = wlan_hdd_cfg80211_flush_pmksa,

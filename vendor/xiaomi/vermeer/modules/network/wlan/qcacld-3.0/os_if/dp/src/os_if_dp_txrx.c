@@ -18,6 +18,7 @@
  *  DOC: osif_dp_txrx.c
  *  This file contains DP component's TX/RX osif API implementation
  */
+#include <net/gro.h>
 #include "os_if_dp.h"
 #include "os_if_dp_lro.h"
 #include <wlan_dp_public_struct.h>

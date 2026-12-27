@@ -242,11 +242,6 @@ void cnss_pci_update_drv_supported(struct cnss_pci_data *pci_priv)
 	pci_priv->drv_supported = false;
 }
 
-int cnss_pci_get_link_status(struct cnss_pci_data *pci_priv)
-{
-	return 0;
-}
-
 static inline void
 cnss_pci_init_warm_reset_params(struct cnss_pci_data *pci_priv)
 {

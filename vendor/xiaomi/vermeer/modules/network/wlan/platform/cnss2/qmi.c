@@ -7,6 +7,7 @@
 #include <linux/module.h>
 #include <linux/soc/qcom/qmi.h>
 #include <linux/vmalloc.h>
+#include <net/sock.h>
 
 #include "bus.h"
 #include "debug.h"
@@ -138,7 +139,63 @@ static char *cnss_qmi_mode_to_str(enum cnss_driver_mode mode)
 	}
 }
 
-static int qmi_send_wait(struct qmi_handle *qmi, void *req, void *rsp,
+/* Keep the socket and transaction ID space in the same generation.
+ * RX callbacks must never wait behind a writer draining their own work.
+ */
+static bool cnss_wlfw_get(struct cnss_plat_data *plat)
+{
+	if (!down_read_trylock(&plat->wlfw_lifetime))
+		return false;
+	if (plat->wlfw_live && !test_bit(CNSS_QMI_DEL_SERVER, &plat->driver_state))
+		return true;
+	up_read(&plat->wlfw_lifetime);
+	return false;
+}
+
+static int cnss_wlfw_txn_init(struct qmi_handle *qmi, struct qmi_txn *txn,
+			      const struct qmi_elem_info *ei, void *dest)
+{
+	struct cnss_plat_data *plat =
+		container_of(qmi, struct cnss_plat_data, qmi_wlfw);
+	int ret;
+
+	if (!cnss_wlfw_get(plat))
+		return -ENOTCONN;
+	ret = qmi_txn_init(qmi, txn, ei, dest);
+	if (ret < 0)
+		up_read(&plat->wlfw_lifetime);
+	return ret;
+}
+
+static void cnss_wlfw_txn_cancel(struct qmi_txn *txn)
+{
+	struct cnss_plat_data *plat =
+		container_of(txn->qmi, struct cnss_plat_data, qmi_wlfw);
+
+	qmi_txn_cancel(txn);
+	up_read(&plat->wlfw_lifetime);
+}
+
+static int cnss_wlfw_txn_wait(struct qmi_txn *txn, unsigned long timeout)
+{
+	struct cnss_plat_data *plat =
+		container_of(txn->qmi, struct cnss_plat_data, qmi_wlfw);
+	int ret;
+
+	/* Disconnect may have raced request transmission. Only the owner
+	 * removes its transaction from the handle, including on this path.
+	 */
+	if (test_bit(CNSS_QMI_DEL_SERVER, &plat->driver_state)) {
+		qmi_txn_cancel(txn);
+		ret = -ENOTCONN;
+	} else {
+		ret = qmi_txn_wait(txn, timeout);
+	}
+	up_read(&plat->wlfw_lifetime);
+	return ret;
+}
+
+static int cnss_wlfw_send_wait(struct cnss_plat_data *plat, void *req, void *rsp,
 			 struct qmi_elem_info *req_ei,
 			 struct qmi_elem_info *rsp_ei,
 			 int req_id, size_t req_len,
@@ -148,8 +205,9 @@ static int qmi_send_wait(struct qmi_handle *qmi, void *req, void *rsp,
 	int ret;
 	char *err_msg;
 	struct qmi_response_type_v01 *resp = rsp;
+	struct qmi_handle *qmi = &plat->qmi_wlfw;
 
-	ret = qmi_txn_init(qmi, &txn, rsp_ei, rsp);
+	ret = cnss_wlfw_txn_init(qmi, &txn, rsp_ei, rsp);
 	if (ret < 0) {
 		err_msg = "Qmi fail: fail to init txn,";
 		goto out;
@@ -158,12 +216,12 @@ static int qmi_send_wait(struct qmi_handle *qmi, void *req, void *rsp,
 	ret = qmi_send_request(qmi, NULL, &txn, req_id,
 			       req_len, req_ei, req);
 	if (ret < 0) {
-		qmi_txn_cancel(&txn);
+		cnss_wlfw_txn_cancel(&txn);
 		err_msg = "Qmi fail: fail to send req,";
 		goto out;
 	}
 
-	ret = qmi_txn_wait(&txn, timeout);
+	ret = cnss_wlfw_txn_wait(&txn, timeout);
 	if (ret < 0) {
 		err_msg = "Qmi fail: wait timeout,";
 		goto out;
@@ -235,7 +293,7 @@ static int cnss_wlfw_ind_register_send_sync(struct cnss_plat_data *plat_priv)
 		req->xo_trim_enable = 1;
 	}
 
-	ret = qmi_txn_init(&plat_priv->qmi_wlfw, &txn,
+	ret = cnss_wlfw_txn_init(&plat_priv->qmi_wlfw, &txn,
 			   wlfw_ind_register_resp_msg_v01_ei, resp);
 	if (ret < 0) {
 		cnss_pr_err("Failed to initialize txn for indication register request, err: %d\n",
@@ -248,13 +306,13 @@ static int cnss_wlfw_ind_register_send_sync(struct cnss_plat_data *plat_priv)
 			       WLFW_IND_REGISTER_REQ_MSG_V01_MAX_MSG_LEN,
 			       wlfw_ind_register_req_msg_v01_ei, req);
 	if (ret < 0) {
-		qmi_txn_cancel(&txn);
+		cnss_wlfw_txn_cancel(&txn);
 		cnss_pr_err("Failed to send indication register request, err: %d\n",
 			    ret);
 		goto out;
 	}
 
-	ret = qmi_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
+	ret = cnss_wlfw_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
 	if (ret < 0) {
 		cnss_pr_err("Failed to wait for response of indication register request, err: %d\n",
 			    ret);
@@ -542,7 +600,7 @@ static int cnss_wlfw_host_cap_send_sync(struct cnss_plat_data *plat_priv)
 		}
 	}
 
-	ret = qmi_txn_init(&plat_priv->qmi_wlfw, &txn,
+	ret = cnss_wlfw_txn_init(&plat_priv->qmi_wlfw, &txn,
 			   wlfw_host_cap_resp_msg_v01_ei, resp);
 	if (ret < 0) {
 		cnss_pr_err("Failed to initialize txn for host capability request, err: %d\n",
@@ -555,13 +613,13 @@ static int cnss_wlfw_host_cap_send_sync(struct cnss_plat_data *plat_priv)
 			       WLFW_HOST_CAP_REQ_MSG_V01_MAX_MSG_LEN,
 			       wlfw_host_cap_req_msg_v01_ei, req);
 	if (ret < 0) {
-		qmi_txn_cancel(&txn);
+		cnss_wlfw_txn_cancel(&txn);
 		cnss_pr_err("Failed to send host capability request, err: %d\n",
 			    ret);
 		goto out;
 	}
 
-	ret = qmi_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
+	ret = cnss_wlfw_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
 	if (ret < 0) {
 		cnss_pr_err("Failed to wait for response of host capability request, err: %d\n",
 			    ret);
@@ -637,7 +695,7 @@ int cnss_wlfw_respond_mem_send_sync(struct cnss_plat_data *plat_priv)
 		req->mem_seg[i].type = fw_mem[i].type;
 	}
 
-	ret = qmi_txn_init(&plat_priv->qmi_wlfw, &txn,
+	ret = cnss_wlfw_txn_init(&plat_priv->qmi_wlfw, &txn,
 			   wlfw_respond_mem_resp_msg_v01_ei, resp);
 	if (ret < 0) {
 		cnss_pr_err("Failed to initialize txn for respond memory request, err: %d\n",
@@ -650,13 +708,13 @@ int cnss_wlfw_respond_mem_send_sync(struct cnss_plat_data *plat_priv)
 			       WLFW_RESPOND_MEM_REQ_MSG_V01_MAX_MSG_LEN,
 			       wlfw_respond_mem_req_msg_v01_ei, req);
 	if (ret < 0) {
-		qmi_txn_cancel(&txn);
+		cnss_wlfw_txn_cancel(&txn);
 		cnss_pr_err("Failed to send respond memory request, err: %d\n",
 			    ret);
 		goto out;
 	}
 
-	ret = qmi_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
+	ret = cnss_wlfw_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
 	if (ret < 0) {
 		cnss_pr_err("Failed to wait for response of respond memory request, err: %d\n",
 			    ret);
@@ -703,7 +761,7 @@ int cnss_wlfw_tgt_cap_send_sync(struct cnss_plat_data *plat_priv)
 		return -ENOMEM;
 	}
 
-	ret = qmi_txn_init(&plat_priv->qmi_wlfw, &txn,
+	ret = cnss_wlfw_txn_init(&plat_priv->qmi_wlfw, &txn,
 			   wlfw_cap_resp_msg_v01_ei, resp);
 	if (ret < 0) {
 		cnss_pr_err("Failed to initialize txn for target capability request, err: %d\n",
@@ -716,13 +774,13 @@ int cnss_wlfw_tgt_cap_send_sync(struct cnss_plat_data *plat_priv)
 			       WLFW_CAP_REQ_MSG_V01_MAX_MSG_LEN,
 			       wlfw_cap_req_msg_v01_ei, req);
 	if (ret < 0) {
-		qmi_txn_cancel(&txn);
+		cnss_wlfw_txn_cancel(&txn);
 		cnss_pr_err("Failed to send respond target capability request, err: %d\n",
 			    ret);
 		goto out;
 	}
 
-	ret = qmi_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
+	ret = cnss_wlfw_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
 	if (ret < 0) {
 		cnss_pr_err("Failed to wait for response of target capability request, err: %d\n",
 			    ret);
@@ -1040,6 +1098,13 @@ static char *cnss_bdf_type_to_str(enum cnss_bdf_type bdf_type)
 	}
 }
 
+static char bdf_name[MAX_FIRMWARE_NAME_LEN - 5] = "bd_n11.elf";
+static char regdb_name[MAX_FIRMWARE_NAME_LEN - 5] = "regdb_xiaomi.bin";
+module_param_string(bdf_name, bdf_name, sizeof(bdf_name), 0444);
+module_param_string(regdb_name, regdb_name, sizeof(regdb_name), 0444);
+MODULE_PARM_DESC(bdf_name, "Kiwi ELF basename");
+MODULE_PARM_DESC(regdb_name, "Kiwi regulatory database basename");
+
 static int cnss_get_bdf_file_name(struct cnss_plat_data *plat_priv,
 				  u32 bdf_type, char *filename,
 				  u32 filename_len)
@@ -1047,11 +1112,26 @@ static int cnss_get_bdf_file_name(struct cnss_plat_data *plat_priv,
 	char filename_tmp[MAX_FIRMWARE_NAME_LEN];
 	int ret = 0;
 
+	if (plat_priv->device_id == KIWI_DEVICE_ID) {
+		char *name = NULL;
+
+		if (bdf_type == CNSS_BDF_ELF)
+			name = bdf_name;
+		else if (bdf_type == CNSS_BDF_REGDB)
+			name = regdb_name;
+		if (name && *name) {
+			if (strchr(name, '/') || !strcmp(name, ".") || !strcmp(name, ".."))
+				return -EINVAL;
+			cnss_bus_add_fw_prefix_name(plat_priv, filename, name);
+			return 0;
+		}
+	}
+
 	switch (bdf_type) {
 	case CNSS_BDF_ELF:
 		if (plat_priv->bdfname_dt[0] != 0) {
 			snprintf(filename_tmp, filename_len,
-				 plat_priv->bdfname_dt);
+				 "%s", plat_priv->bdfname_dt);
 			cnss_pr_dbg("filename_tmp:%s len:%d\n",
 				    filename_tmp, filename_len);
 		/* Board ID will be equal or less than 0xFF in GF mask case */
@@ -1209,7 +1289,7 @@ int cnss_wlfw_bdf_dnld_send_sync(struct cnss_plat_data *plat_priv,
 
 		memcpy(req->data, temp, req->data_len);
 
-		ret = qmi_txn_init(&plat_priv->qmi_wlfw, &txn,
+		ret = cnss_wlfw_txn_init(&plat_priv->qmi_wlfw, &txn,
 				   wlfw_bdf_download_resp_msg_v01_ei, resp);
 		if (ret < 0) {
 			cnss_pr_err("Failed to initialize txn for QMI_WLFW_BDF_DOWNLOAD_REQ_V01 request for %s, error: %d\n",
@@ -1223,13 +1303,13 @@ int cnss_wlfw_bdf_dnld_send_sync(struct cnss_plat_data *plat_priv,
 			 WLFW_BDF_DOWNLOAD_REQ_MSG_V01_MAX_MSG_LEN,
 			 wlfw_bdf_download_req_msg_v01_ei, req);
 		if (ret < 0) {
-			qmi_txn_cancel(&txn);
+			cnss_wlfw_txn_cancel(&txn);
 			cnss_pr_err("Failed to send QMI_WLFW_BDF_DOWNLOAD_REQ_V01 request for %s, error: %d\n",
 				    cnss_bdf_type_to_str(bdf_type), ret);
 			goto err_send;
 		}
 
-		ret = qmi_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
+		ret = cnss_wlfw_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
 		if (ret < 0) {
 			cnss_pr_err("Timeout while waiting for FW response for QMI_WLFW_BDF_DOWNLOAD_REQ_V01 request for %s, err: %d\n",
 				    cnss_bdf_type_to_str(bdf_type), ret);
@@ -1345,7 +1425,7 @@ int cnss_wlfw_soft_sku_dnld_send_sync(struct cnss_plat_data *plat_priv)
 	req->addr = sku_license_mem->pa;
 	req->size = sku_license_mem->size;
 
-	ret = qmi_txn_init(&plat_priv->qmi_wlfw, &txn,
+	ret = cnss_wlfw_txn_init(&plat_priv->qmi_wlfw, &txn,
 			   wlfw_soft_sku_info_resp_msg_v01_ei, resp);
 	if (ret < 0) {
 		cnss_pr_err("Failed to initialize txn for Soft SKU information request, err: %d\n",
@@ -1358,13 +1438,13 @@ int cnss_wlfw_soft_sku_dnld_send_sync(struct cnss_plat_data *plat_priv)
 			       WLFW_SOFT_SKU_INFO_REQ_MSG_V01_MAX_MSG_LEN,
 			       wlfw_soft_sku_info_req_msg_v01_ei, req);
 	if (ret < 0) {
-		qmi_txn_cancel(&txn);
+		cnss_wlfw_txn_cancel(&txn);
 		cnss_pr_err("Failed to send Soft SKU information request, err: %d\n",
 			    ret);
 		goto out;
 	}
 
-	ret = qmi_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
+	ret = cnss_wlfw_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
 	if (ret < 0) {
 		cnss_pr_err("Failed to wait for response of Soft SKU information request, err: %d\n",
 			    ret);
@@ -1427,7 +1507,7 @@ int cnss_wlfw_tme_patch_dnld_send_sync(struct cnss_plat_data *plat_priv,
 	req->addr = plat_priv->tme_lite_mem.pa;
 	req->size = plat_priv->tme_lite_mem.size;
 
-	ret = qmi_txn_init(&plat_priv->qmi_wlfw, &txn,
+	ret = cnss_wlfw_txn_init(&plat_priv->qmi_wlfw, &txn,
 			   wlfw_tme_lite_info_resp_msg_v01_ei, resp);
 	if (ret < 0) {
 		cnss_pr_err("Failed to initialize txn for TME patch information request, err: %d\n",
@@ -1440,13 +1520,13 @@ int cnss_wlfw_tme_patch_dnld_send_sync(struct cnss_plat_data *plat_priv,
 			       WLFW_TME_LITE_INFO_REQ_MSG_V01_MAX_MSG_LEN,
 			       wlfw_tme_lite_info_req_msg_v01_ei, req);
 	if (ret < 0) {
-		qmi_txn_cancel(&txn);
+		cnss_wlfw_txn_cancel(&txn);
 		cnss_pr_err("Failed to send TME patch information request, err: %d\n",
 			    ret);
 		goto out;
 	}
 
-	ret = qmi_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
+	ret = cnss_wlfw_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
 	if (ret < 0) {
 		cnss_pr_err("Failed to wait for response of TME patch information request, err: %d\n",
 			    ret);
@@ -1523,7 +1603,7 @@ int cnss_wlfw_tme_opt_file_dnld_send_sync(struct cnss_plat_data *plat_priv,
 	req->addr = tme_opt_file_mem->pa;
 	req->size = tme_opt_file_mem->size;
 
-	ret = qmi_txn_init(&plat_priv->qmi_wlfw, &txn,
+	ret = cnss_wlfw_txn_init(&plat_priv->qmi_wlfw, &txn,
 			   wlfw_tme_lite_info_resp_msg_v01_ei, resp);
 	if (ret < 0) {
 		cnss_pr_err("Failed to initialize txn for TME opt file information request, err: %d\n",
@@ -1536,13 +1616,13 @@ int cnss_wlfw_tme_opt_file_dnld_send_sync(struct cnss_plat_data *plat_priv,
 			       WLFW_TME_LITE_INFO_REQ_MSG_V01_MAX_MSG_LEN,
 			       wlfw_tme_lite_info_req_msg_v01_ei, req);
 	if (ret < 0) {
-		qmi_txn_cancel(&txn);
+		cnss_wlfw_txn_cancel(&txn);
 		cnss_pr_err("Failed to send TME opt file information request, err: %d\n",
 			    ret);
 		goto out;
 	}
 
-	ret = qmi_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
+	ret = cnss_wlfw_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
 	if (ret < 0) {
 		cnss_pr_err("Failed to wait for response of TME opt file information request, err: %d\n",
 			    ret);
@@ -1607,7 +1687,7 @@ int cnss_wlfw_m3_dnld_send_sync(struct cnss_plat_data *plat_priv)
 	req->addr = plat_priv->m3_mem.pa;
 	req->size = plat_priv->m3_mem.size;
 
-	ret = qmi_txn_init(&plat_priv->qmi_wlfw, &txn,
+	ret = cnss_wlfw_txn_init(&plat_priv->qmi_wlfw, &txn,
 			   wlfw_m3_info_resp_msg_v01_ei, resp);
 	if (ret < 0) {
 		cnss_pr_err("Failed to initialize txn for M3 information request, err: %d\n",
@@ -1620,13 +1700,13 @@ int cnss_wlfw_m3_dnld_send_sync(struct cnss_plat_data *plat_priv)
 			       WLFW_M3_INFO_REQ_MSG_V01_MAX_MSG_LEN,
 			       wlfw_m3_info_req_msg_v01_ei, req);
 	if (ret < 0) {
-		qmi_txn_cancel(&txn);
+		cnss_wlfw_txn_cancel(&txn);
 		cnss_pr_err("Failed to send M3 information request, err: %d\n",
 			    ret);
 		goto out;
 	}
 
-	ret = qmi_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
+	ret = cnss_wlfw_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
 	if (ret < 0) {
 		cnss_pr_err("Failed to wait for response of M3 information request, err: %d\n",
 			    ret);
@@ -1684,7 +1764,7 @@ int cnss_wlfw_aux_dnld_send_sync(struct cnss_plat_data *plat_priv)
 	req->addr = plat_priv->aux_mem.pa;
 	req->size = plat_priv->aux_mem.size;
 
-	ret = qmi_txn_init(&plat_priv->qmi_wlfw, &txn,
+	ret = cnss_wlfw_txn_init(&plat_priv->qmi_wlfw, &txn,
 			   wlfw_aux_uc_info_resp_msg_v01_ei, resp);
 	if (ret < 0) {
 		cnss_pr_err("Failed to initialize txn for QMI_WLFW_AUX_UC_INFO_REQ_V01 request, err: %d\n",
@@ -1697,13 +1777,13 @@ int cnss_wlfw_aux_dnld_send_sync(struct cnss_plat_data *plat_priv)
 			       WLFW_AUX_UC_INFO_REQ_MSG_V01_MAX_MSG_LEN,
 			       wlfw_aux_uc_info_req_msg_v01_ei, req);
 	if (ret < 0) {
-		qmi_txn_cancel(&txn);
+		cnss_wlfw_txn_cancel(&txn);
 		cnss_pr_err("Failed to send QMI_WLFW_AUX_UC_INFO_REQ_V01 request, err: %d\n",
 			    ret);
 		goto out;
 	}
 
-	ret = qmi_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
+	ret = cnss_wlfw_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
 	if (ret < 0) {
 		cnss_pr_err("Failed to wait for response of QMI_WLFW_AUX_UC_INFO_REQ_V01 request, err: %d\n",
 			    ret);
@@ -1743,7 +1823,7 @@ int cnss_wlfw_wlan_mac_req_send_sync(struct cnss_plat_data *plat_priv,
 	if (!plat_priv || !mac || mac_len != QMI_WLFW_MAC_ADDR_SIZE_V01)
 		return -EINVAL;
 
-	ret = qmi_txn_init(&plat_priv->qmi_wlfw, &txn,
+	ret = cnss_wlfw_txn_init(&plat_priv->qmi_wlfw, &txn,
 			   wlfw_mac_addr_resp_msg_v01_ei, &resp);
 	if (ret < 0) {
 		cnss_pr_err("Failed to initialize txn for mac req, err: %d\n",
@@ -1771,13 +1851,13 @@ int cnss_wlfw_wlan_mac_req_send_sync(struct cnss_plat_data *plat_priv,
 			       WLFW_MAC_ADDR_REQ_MSG_V01_MAX_MSG_LEN,
 			       wlfw_mac_addr_req_msg_v01_ei, &req);
 	if (ret < 0) {
-		qmi_txn_cancel(&txn);
+		cnss_wlfw_txn_cancel(&txn);
 		cnss_pr_err("Failed to send mac req, err: %d\n", ret);
 		ret = -EIO;
 		goto out;
 	}
 
-	ret = qmi_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
+	ret = cnss_wlfw_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
 	if (ret < 0) {
 		cnss_pr_err("Failed to wait for resp of mac req, err: %d\n",
 			    ret);
@@ -1835,7 +1915,7 @@ int cnss_wlfw_qdss_data_send_sync(struct cnss_plat_data *plat_priv, char *file_n
 	cnss_pr_dbg("qdss trace data of total size %u and response end at %u\n",
 		    remaining, resp->end);
 	while (remaining && resp->end == 0) {
-		ret = qmi_txn_init(&plat_priv->qmi_wlfw, &txn,
+		ret = cnss_wlfw_txn_init(&plat_priv->qmi_wlfw, &txn,
 				   wlfw_qdss_trace_data_resp_msg_v01_ei, resp);
 
 		if (ret < 0) {
@@ -1853,13 +1933,13 @@ int cnss_wlfw_qdss_data_send_sync(struct cnss_plat_data *plat_priv, char *file_n
 			 wlfw_qdss_trace_data_req_msg_v01_ei, req);
 
 		if (ret < 0) {
-			qmi_txn_cancel(&txn);
+			cnss_wlfw_txn_cancel(&txn);
 			cnss_pr_err("Fail to send QDSS trace data req %d\n",
 				    ret);
 			goto fail;
 		}
 
-		ret = qmi_txn_wait(&txn, plat_priv->ctrl_params.qmi_timeout);
+		ret = cnss_wlfw_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
 
 		if (ret < 0) {
 			cnss_pr_err("QDSS trace resp wait failed with rc %d\n",
@@ -2021,8 +2101,7 @@ int cnss_wlfw_qdss_dnld_send_sync(struct cnss_plat_data *plat_priv)
 
 		memcpy(req->data, temp, req->data_len);
 
-		ret = qmi_txn_init
-			(&plat_priv->qmi_wlfw, &txn,
+		ret = cnss_wlfw_txn_init(&plat_priv->qmi_wlfw, &txn,
 			 wlfw_qdss_trace_config_download_resp_msg_v01_ei,
 			 resp);
 		if (ret < 0) {
@@ -2037,13 +2116,13 @@ int cnss_wlfw_qdss_dnld_send_sync(struct cnss_plat_data *plat_priv)
 		       WLFW_QDSS_TRACE_CONFIG_DOWNLOAD_REQ_MSG_V01_MAX_MSG_LEN,
 		       wlfw_qdss_trace_config_download_req_msg_v01_ei, req);
 		if (ret < 0) {
-			qmi_txn_cancel(&txn);
+			cnss_wlfw_txn_cancel(&txn);
 			cnss_pr_err("Failed to send respond QDSS download request, err: %d\n",
 				    ret);
 			goto err_send;
 		}
 
-		ret = qmi_txn_wait(&txn, plat_priv->ctrl_params.qmi_timeout);
+		ret = cnss_wlfw_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
 		if (ret < 0) {
 			cnss_pr_err("Failed to wait for response of QDSS download request, err: %d\n",
 				    ret);
@@ -2115,7 +2194,7 @@ static int wlfw_send_qdss_trace_mode_req
 	cnss_pr_dbg("%s: mode %u, option %llu, hw_trc_disable_override: %u",
 		    __func__, mode, option, req->hw_trc_disable_override);
 
-	rc = qmi_txn_init(&plat_priv->qmi_wlfw, &txn,
+	rc = cnss_wlfw_txn_init(&plat_priv->qmi_wlfw, &txn,
 			  wlfw_qdss_trace_mode_resp_msg_v01_ei, resp);
 	if (rc < 0) {
 		cnss_pr_err("Fail to init txn for QDSS Mode resp %d\n",
@@ -2128,12 +2207,12 @@ static int wlfw_send_qdss_trace_mode_req
 			      WLFW_QDSS_TRACE_MODE_REQ_MSG_V01_MAX_MSG_LEN,
 			      wlfw_qdss_trace_mode_req_msg_v01_ei, req);
 	if (rc < 0) {
-		qmi_txn_cancel(&txn);
+		cnss_wlfw_txn_cancel(&txn);
 		cnss_pr_err("Fail to send QDSS Mode req %d\n", rc);
 		goto out;
 	}
 
-	rc = qmi_txn_wait(&txn, plat_priv->ctrl_params.qmi_timeout);
+	rc = cnss_wlfw_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
 	if (rc < 0) {
 		cnss_pr_err("QDSS Mode resp wait failed with rc %d\n",
 			    rc);
@@ -2201,7 +2280,7 @@ static int cnss_wlfw_misc_req_send_sync(struct cnss_plat_data *plat_priv,
 		return -ENOMEM;
 	}
 
-	ret = qmi_txn_init(&plat_priv->qmi_wlfw, &txn,
+	ret = cnss_wlfw_txn_init(&plat_priv->qmi_wlfw, &txn,
 			   wlfw_misc_resp_msg_v01_ei, resp);
 
 	if (ret < 0) {
@@ -2216,12 +2295,12 @@ static int cnss_wlfw_misc_req_send_sync(struct cnss_plat_data *plat_priv,
 			       WLFW_MISC_REQ_MSG_V01_MAX_MSG_LEN,
 			       wlfw_misc_req_msg_v01_ei, req);
 	if (ret < 0) {
-		qmi_txn_cancel(&txn);
+		cnss_wlfw_txn_cancel(&txn);
 		cnss_pr_err("Fail to send MISC_REQ[%d]: %d\n", type, ret);
 		goto end;
 	}
 
-	ret = qmi_txn_wait(&txn, plat_priv->ctrl_params.qmi_timeout);
+	ret = cnss_wlfw_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
 	if (ret < 0) {
 		cnss_pr_err("Failed to wait for resp of MISC_REQ[%d]: %d\n",
 			    type, ret);
@@ -2287,7 +2366,7 @@ int cnss_wlfw_wlan_mode_send_sync(struct cnss_plat_data *plat_priv,
 	req->hw_debug_valid = 1;
 	req->hw_debug = 0;
 
-	ret = qmi_txn_init(&plat_priv->qmi_wlfw, &txn,
+	ret = cnss_wlfw_txn_init(&plat_priv->qmi_wlfw, &txn,
 			   wlfw_wlan_mode_resp_msg_v01_ei, resp);
 	if (ret < 0) {
 		cnss_pr_err("Failed to initialize txn for mode request, mode: %s(%d), err: %d\n",
@@ -2300,13 +2379,13 @@ int cnss_wlfw_wlan_mode_send_sync(struct cnss_plat_data *plat_priv,
 			       WLFW_WLAN_MODE_REQ_MSG_V01_MAX_MSG_LEN,
 			       wlfw_wlan_mode_req_msg_v01_ei, req);
 	if (ret < 0) {
-		qmi_txn_cancel(&txn);
+		cnss_wlfw_txn_cancel(&txn);
 		cnss_pr_err("Failed to send mode request, mode: %s(%d), err: %d\n",
 			    cnss_qmi_mode_to_str(mode), mode, ret);
 		goto out;
 	}
 
-	ret = qmi_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
+	ret = cnss_wlfw_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
 	if (ret < 0) {
 		cnss_pr_err("Failed to wait for response of mode request, mode: %s(%d), err: %d\n",
 			    cnss_qmi_mode_to_str(mode), mode, ret);
@@ -2476,7 +2555,7 @@ int cnss_wlfw_wlan_cfg_send_sync(struct cnss_plat_data *plat_priv,
 			    req->chip_name, req->chip_name_valid, plat_priv->host_param->chip_name);
 	}
 
-	ret = qmi_txn_init(&plat_priv->qmi_wlfw, &txn,
+	ret = cnss_wlfw_txn_init(&plat_priv->qmi_wlfw, &txn,
 			   wlfw_wlan_cfg_resp_msg_v01_ei, resp);
 	if (ret < 0) {
 		cnss_pr_err("Failed to initialize txn for WLAN config request, err: %d\n",
@@ -2489,13 +2568,13 @@ int cnss_wlfw_wlan_cfg_send_sync(struct cnss_plat_data *plat_priv,
 			       WLFW_WLAN_CFG_REQ_MSG_V01_MAX_MSG_LEN,
 			       wlfw_wlan_cfg_req_msg_v01_ei, req);
 	if (ret < 0) {
-		qmi_txn_cancel(&txn);
+		cnss_wlfw_txn_cancel(&txn);
 		cnss_pr_err("Failed to send WLAN config request, err: %d\n",
 			    ret);
 		goto out;
 	}
 
-	ret = qmi_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
+	ret = cnss_wlfw_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
 	if (ret < 0) {
 		cnss_pr_err("Failed to wait for response of WLAN config request, err: %d\n",
 			    ret);
@@ -2555,7 +2634,7 @@ int cnss_wlfw_athdiag_read_send_sync(struct cnss_plat_data *plat_priv,
 	req->mem_type = mem_type;
 	req->data_len = data_len;
 
-	ret = qmi_txn_init(&plat_priv->qmi_wlfw, &txn,
+	ret = cnss_wlfw_txn_init(&plat_priv->qmi_wlfw, &txn,
 			   wlfw_athdiag_read_resp_msg_v01_ei, resp);
 	if (ret < 0) {
 		cnss_pr_err("Failed to initialize txn for athdiag read request, err: %d\n",
@@ -2568,13 +2647,13 @@ int cnss_wlfw_athdiag_read_send_sync(struct cnss_plat_data *plat_priv,
 			       WLFW_ATHDIAG_READ_REQ_MSG_V01_MAX_MSG_LEN,
 			       wlfw_athdiag_read_req_msg_v01_ei, req);
 	if (ret < 0) {
-		qmi_txn_cancel(&txn);
+		cnss_wlfw_txn_cancel(&txn);
 		cnss_pr_err("Failed to send athdiag read request, err: %d\n",
 			    ret);
 		goto out;
 	}
 
-	ret = qmi_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
+	ret = cnss_wlfw_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
 	if (ret < 0) {
 		cnss_pr_err("Failed to wait for response of athdiag read request, err: %d\n",
 			    ret);
@@ -2643,7 +2722,7 @@ int cnss_wlfw_athdiag_write_send_sync(struct cnss_plat_data *plat_priv,
 	req->data_len = data_len;
 	memcpy(req->data, data, data_len);
 
-	ret = qmi_txn_init(&plat_priv->qmi_wlfw, &txn,
+	ret = cnss_wlfw_txn_init(&plat_priv->qmi_wlfw, &txn,
 			   wlfw_athdiag_write_resp_msg_v01_ei, resp);
 	if (ret < 0) {
 		cnss_pr_err("Failed to initialize txn for athdiag write request, err: %d\n",
@@ -2656,13 +2735,13 @@ int cnss_wlfw_athdiag_write_send_sync(struct cnss_plat_data *plat_priv,
 			       WLFW_ATHDIAG_WRITE_REQ_MSG_V01_MAX_MSG_LEN,
 			       wlfw_athdiag_write_req_msg_v01_ei, req);
 	if (ret < 0) {
-		qmi_txn_cancel(&txn);
+		cnss_wlfw_txn_cancel(&txn);
 		cnss_pr_err("Failed to send athdiag write request, err: %d\n",
 			    ret);
 		goto out;
 	}
 
-	ret = qmi_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
+	ret = cnss_wlfw_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
 	if (ret < 0) {
 		cnss_pr_err("Failed to wait for response of athdiag write request, err: %d\n",
 			    ret);
@@ -2713,7 +2792,7 @@ int cnss_wlfw_ini_send_sync(struct cnss_plat_data *plat_priv,
 	req->enablefwlog_valid = 1;
 	req->enablefwlog = fw_log_mode;
 
-	ret = qmi_txn_init(&plat_priv->qmi_wlfw, &txn,
+	ret = cnss_wlfw_txn_init(&plat_priv->qmi_wlfw, &txn,
 			   wlfw_ini_resp_msg_v01_ei, resp);
 	if (ret < 0) {
 		cnss_pr_err("Failed to initialize txn for ini request, fw_log_mode: %d, err: %d\n",
@@ -2726,13 +2805,13 @@ int cnss_wlfw_ini_send_sync(struct cnss_plat_data *plat_priv,
 			       WLFW_INI_REQ_MSG_V01_MAX_MSG_LEN,
 			       wlfw_ini_req_msg_v01_ei, req);
 	if (ret < 0) {
-		qmi_txn_cancel(&txn);
+		cnss_wlfw_txn_cancel(&txn);
 		cnss_pr_err("Failed to send ini request, fw_log_mode: %d, err: %d\n",
 			    fw_log_mode, ret);
 		goto out;
 	}
 
-	ret = qmi_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
+	ret = cnss_wlfw_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
 	if (ret < 0) {
 		cnss_pr_err("Failed to wait for response of ini request, fw_log_mode: %d, err: %d\n",
 			    fw_log_mode, ret);
@@ -2777,7 +2856,7 @@ int cnss_wlfw_send_pcie_gen_speed_sync(struct cnss_plat_data *plat_priv)
 	req.pcie_speed = (enum wlfw_pcie_gen_speed_v01)
 			plat_priv->pcie_gen_speed;
 
-	ret = qmi_txn_init(&plat_priv->qmi_wlfw, &txn,
+	ret = cnss_wlfw_txn_init(&plat_priv->qmi_wlfw, &txn,
 			   wlfw_pcie_gen_switch_resp_msg_v01_ei, &resp);
 	if (ret < 0) {
 		cnss_pr_err("Failed to initialize txn for PCIE speed switch err: %d\n",
@@ -2790,12 +2869,12 @@ int cnss_wlfw_send_pcie_gen_speed_sync(struct cnss_plat_data *plat_priv)
 			       WLFW_PCIE_GEN_SWITCH_REQ_MSG_V01_MAX_MSG_LEN,
 			       wlfw_pcie_gen_switch_req_msg_v01_ei, &req);
 	if (ret < 0) {
-		qmi_txn_cancel(&txn);
+		cnss_wlfw_txn_cancel(&txn);
 		cnss_pr_err("Failed to send PCIE speed switch, err: %d\n", ret);
 		goto out;
 	}
 
-	ret = qmi_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
+	ret = cnss_wlfw_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
 	if (ret < 0) {
 		cnss_pr_err("Failed to wait for PCIE Gen switch resp, err: %d\n",
 			    ret);
@@ -2837,7 +2916,7 @@ int cnss_wlfw_antenna_switch_send_sync(struct cnss_plat_data *plat_priv)
 		return -ENOMEM;
 	}
 
-	ret = qmi_txn_init(&plat_priv->qmi_wlfw, &txn,
+	ret = cnss_wlfw_txn_init(&plat_priv->qmi_wlfw, &txn,
 			   wlfw_antenna_switch_resp_msg_v01_ei, resp);
 	if (ret < 0) {
 		cnss_pr_err("Failed to initialize txn for antenna switch request, err: %d\n",
@@ -2850,13 +2929,13 @@ int cnss_wlfw_antenna_switch_send_sync(struct cnss_plat_data *plat_priv)
 			       WLFW_ANTENNA_SWITCH_REQ_MSG_V01_MAX_MSG_LEN,
 			       wlfw_antenna_switch_req_msg_v01_ei, req);
 	if (ret < 0) {
-		qmi_txn_cancel(&txn);
+		cnss_wlfw_txn_cancel(&txn);
 		cnss_pr_err("Failed to send antenna switch request, err: %d\n",
 			    ret);
 		goto out;
 	}
 
-	ret = qmi_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
+	ret = cnss_wlfw_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
 	if (ret < 0) {
 		cnss_pr_err("Failed to wait for response of antenna switch request, err: %d\n",
 			    ret);
@@ -2912,7 +2991,7 @@ int cnss_wlfw_antenna_grant_send_sync(struct cnss_plat_data *plat_priv)
 	req->grant_valid = 1;
 	req->grant = plat_priv->grant;
 
-	ret = qmi_txn_init(&plat_priv->qmi_wlfw, &txn,
+	ret = cnss_wlfw_txn_init(&plat_priv->qmi_wlfw, &txn,
 			   wlfw_antenna_grant_resp_msg_v01_ei, resp);
 	if (ret < 0) {
 		cnss_pr_err("Failed to initialize txn for antenna grant request, err: %d\n",
@@ -2925,13 +3004,13 @@ int cnss_wlfw_antenna_grant_send_sync(struct cnss_plat_data *plat_priv)
 			       WLFW_ANTENNA_GRANT_REQ_MSG_V01_MAX_MSG_LEN,
 			       wlfw_antenna_grant_req_msg_v01_ei, req);
 	if (ret < 0) {
-		qmi_txn_cancel(&txn);
+		cnss_wlfw_txn_cancel(&txn);
 		cnss_pr_err("Failed to send antenna grant request, err: %d\n",
 			    ret);
 		goto out;
 	}
 
-	ret = qmi_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
+	ret = cnss_wlfw_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
 	if (ret < 0) {
 		cnss_pr_err("Failed to wait for response of antenna grant request, err: %d\n",
 			    ret);
@@ -2994,7 +3073,7 @@ int cnss_wlfw_qdss_trace_mem_info_send_sync(struct cnss_plat_data *plat_priv)
 		req->mem_seg[i].type = qdss_mem[i].type;
 	}
 
-	ret = qmi_txn_init(&plat_priv->qmi_wlfw, &txn,
+	ret = cnss_wlfw_txn_init(&plat_priv->qmi_wlfw, &txn,
 			   wlfw_qdss_trace_mem_info_resp_msg_v01_ei, resp);
 	if (ret < 0) {
 		cnss_pr_err("Fail to initialize txn for QDSS trace mem request: err %d\n",
@@ -3007,13 +3086,13 @@ int cnss_wlfw_qdss_trace_mem_info_send_sync(struct cnss_plat_data *plat_priv)
 			       WLFW_QDSS_TRACE_MEM_INFO_REQ_MSG_V01_MAX_MSG_LEN,
 			       wlfw_qdss_trace_mem_info_req_msg_v01_ei, req);
 	if (ret < 0) {
-		qmi_txn_cancel(&txn);
+		cnss_wlfw_txn_cancel(&txn);
 		cnss_pr_err("Fail to send QDSS trace mem info request: err %d\n",
 			    ret);
 		goto out;
 	}
 
-	ret = qmi_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
+	ret = cnss_wlfw_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
 	if (ret < 0) {
 		cnss_pr_err("Fail to wait for response of QDSS trace mem info request, err %d\n",
 			    ret);
@@ -3065,7 +3144,7 @@ int cnss_wlfw_send_host_wfc_call_status(struct cnss_plat_data *plat_priv,
 	cnss_pr_dbg("CNSS->FW: WFC_CALL_REQ: state: 0x%lx\n",
 		    plat_priv->driver_state);
 
-	ret = qmi_txn_init(&plat_priv->qmi_wlfw, &txn,
+	ret = cnss_wlfw_txn_init(&plat_priv->qmi_wlfw, &txn,
 			   wlfw_wfc_call_status_resp_msg_v01_ei, resp);
 	if (ret < 0) {
 		cnss_pr_err("CNSS->FW: WFC_CALL_REQ: QMI Txn Init: Err %d\n",
@@ -3079,13 +3158,13 @@ int cnss_wlfw_send_host_wfc_call_status(struct cnss_plat_data *plat_priv,
 			       WLFW_WFC_CALL_STATUS_REQ_MSG_V01_MAX_MSG_LEN,
 			       wlfw_wfc_call_status_req_msg_v01_ei, req);
 	if (ret < 0) {
-		qmi_txn_cancel(&txn);
+		cnss_wlfw_txn_cancel(&txn);
 		cnss_pr_err("CNSS->FW: WFC_CALL_REQ: QMI Send Err: %d\n",
 			    ret);
 		goto out;
 	}
 
-	ret = qmi_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
+	ret = cnss_wlfw_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
 	if (ret < 0) {
 		cnss_pr_err("FW->CNSS: WFC_CALL_RSP: QMI Wait Err: %d\n",
 			    ret);
@@ -3156,7 +3235,7 @@ static int cnss_wlfw_wfc_call_status_send_sync
 	cnss_pr_dbg("CNSS->FW: WFC_CALL_REQ: state: 0x%lx\n",
 		    plat_priv->driver_state);
 
-	ret = qmi_txn_init(&plat_priv->qmi_wlfw, &txn,
+	ret = cnss_wlfw_txn_init(&plat_priv->qmi_wlfw, &txn,
 			   wlfw_wfc_call_status_resp_msg_v01_ei, resp);
 	if (ret < 0) {
 		cnss_pr_err("CNSS->FW: WFC_CALL_REQ: QMI Txn Init: Err %d\n",
@@ -3169,13 +3248,13 @@ static int cnss_wlfw_wfc_call_status_send_sync
 			       WLFW_WFC_CALL_STATUS_REQ_MSG_V01_MAX_MSG_LEN,
 			       wlfw_wfc_call_status_req_msg_v01_ei, req);
 	if (ret < 0) {
-		qmi_txn_cancel(&txn);
+		cnss_wlfw_txn_cancel(&txn);
 		cnss_pr_err("CNSS->FW: WFC_CALL_REQ: QMI Send Err: %d\n",
 			    ret);
 		goto out;
 	}
 
-	ret = qmi_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
+	ret = cnss_wlfw_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
 	if (ret < 0) {
 		cnss_pr_err("FW->CNSS: WFC_CALL_RSP: QMI Wait Err: %d\n",
 			    ret);
@@ -3219,7 +3298,7 @@ int cnss_wlfw_dynamic_feature_mask_send_sync(struct cnss_plat_data *plat_priv)
 	req->mask_valid = 1;
 	req->mask = plat_priv->dynamic_feature;
 
-	ret = qmi_txn_init(&plat_priv->qmi_wlfw, &txn,
+	ret = cnss_wlfw_txn_init(&plat_priv->qmi_wlfw, &txn,
 			   wlfw_dynamic_feature_mask_resp_msg_v01_ei, resp);
 	if (ret < 0) {
 		cnss_pr_err("Fail to initialize txn for dynamic feature mask request: err %d\n",
@@ -3233,13 +3312,13 @@ int cnss_wlfw_dynamic_feature_mask_send_sync(struct cnss_plat_data *plat_priv)
 		 WLFW_DYNAMIC_FEATURE_MASK_REQ_MSG_V01_MAX_MSG_LEN,
 		 wlfw_dynamic_feature_mask_req_msg_v01_ei, req);
 	if (ret < 0) {
-		qmi_txn_cancel(&txn);
+		cnss_wlfw_txn_cancel(&txn);
 		cnss_pr_err("Fail to send dynamic feature mask request: err %d\n",
 			    ret);
 		goto out;
 	}
 
-	ret = qmi_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
+	ret = cnss_wlfw_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
 	if (ret < 0) {
 		cnss_pr_err("Fail to wait for response of dynamic feature mask request, err %d\n",
 			    ret);
@@ -3287,7 +3366,7 @@ int cnss_wlfw_get_info_send_sync(struct cnss_plat_data *plat_priv, int type,
 	req->data_len = cmd_len;
 	memcpy(req->data, cmd, req->data_len);
 
-	ret = qmi_txn_init(&plat_priv->qmi_wlfw, &txn,
+	ret = cnss_wlfw_txn_init(&plat_priv->qmi_wlfw, &txn,
 			   wlfw_get_info_resp_msg_v01_ei, resp);
 	if (ret < 0) {
 		cnss_pr_err("Failed to initialize txn for get info request, err: %d\n",
@@ -3300,13 +3379,18 @@ int cnss_wlfw_get_info_send_sync(struct cnss_plat_data *plat_priv, int type,
 			       WLFW_GET_INFO_REQ_MSG_V01_MAX_MSG_LEN,
 			       wlfw_get_info_req_msg_v01_ei, req);
 	if (ret < 0) {
-		qmi_txn_cancel(&txn);
+		cnss_wlfw_txn_cancel(&txn);
 		cnss_pr_err("Failed to send get info request, err: %d\n",
 			    ret);
 		goto out;
 	}
 
-	qmi_txn_cancel(&txn);
+	ret = cnss_wlfw_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
+	if (ret < 0) {
+		cnss_pr_err("Failed to wait for response of get info request, err: %d\n",
+			    ret);
+		goto out;
+	}
 
 	vfree(req);
 	kfree(resp);
@@ -3479,7 +3563,7 @@ int cnss_wlfw_cal_report_req_send_sync(struct cnss_plat_data *plat_priv,
 	req.cal_file_download_size_valid = 1;
 	req.cal_file_download_size = cal_file_download_size;
 
-	ret = qmi_txn_init(&plat_priv->qmi_wlfw, &txn,
+	ret = cnss_wlfw_txn_init(&plat_priv->qmi_wlfw, &txn,
 			   wlfw_cal_report_resp_msg_v01_ei, &resp);
 	if (ret < 0) {
 		cnss_pr_err("Failed to initialize txn for Cal Report request, err: %d\n",
@@ -3491,12 +3575,12 @@ int cnss_wlfw_cal_report_req_send_sync(struct cnss_plat_data *plat_priv,
 			       WLFW_CAL_REPORT_REQ_MSG_V01_MAX_MSG_LEN,
 			       wlfw_cal_report_req_msg_v01_ei, &req);
 	if (ret < 0) {
-		qmi_txn_cancel(&txn);
+		cnss_wlfw_txn_cancel(&txn);
 		cnss_pr_err("Failed to send Cal Report request, err: %d\n",
 			    ret);
 		goto out;
 	}
-	ret = qmi_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
+	ret = cnss_wlfw_txn_wait(&txn, QMI_WLFW_TIMEOUT_JF);
 	if (ret < 0) {
 		cnss_pr_err("Failed to wait for response of Cal Report request, err: %d\n",
 			    ret);
@@ -4026,7 +4110,27 @@ static int cnss_wlfw_connect_to_server(struct cnss_plat_data *plat_priv,
 	sq.sq_node = event_data->node;
 	sq.sq_port = event_data->port;
 
-	ret = cnss_kernel_connect(qmi_wlfw->sock, &sq, sizeof(sq), 0);
+	/* SERVER_ARRIVE runs on event_work, not on the RX worker. A lookup
+	 * response can arrive before the initializing writer drops its lock.
+	 */
+	down_read(&plat_priv->wlfw_lifetime);
+	if (!plat_priv->wlfw_live ||
+	    test_bit(CNSS_QMI_DEL_SERVER, &plat_priv->driver_state)) {
+		up_read(&plat_priv->wlfw_lifetime);
+		kfree(data);
+		return -ENOTCONN;
+	}
+	mutex_lock(&qmi_wlfw->sock_lock);
+	ret = qmi_wlfw->sock ? kernel_connect(qmi_wlfw->sock,
+					      (struct sockaddr *)&sq, sizeof(sq), 0) :
+			       -ENOTCONN;
+	/* Bound socket memory waits too: they precede QRTR flow control
+	 * and run with sock_lock and the WLFW lifetime read lock held.
+	 */
+	if (!ret && plat_priv->pwrseq_managed)
+		WRITE_ONCE(qmi_wlfw->sock->sk->sk_sndtimeo, msecs_to_jiffies(1000));
+	mutex_unlock(&qmi_wlfw->sock_lock);
+	up_read(&plat_priv->wlfw_lifetime);
 	if (ret < 0) {
 		cnss_pr_err("Failed to connect to QMI WLFW remote service port\n");
 		goto out;
@@ -4054,6 +4158,7 @@ int cnss_wlfw_server_arrive(struct cnss_plat_data *plat_priv, void *data)
 		return -ENODEV;
 
 	if (test_bit(CNSS_QMI_WLFW_CONNECTED, &plat_priv->driver_state)) {
+		kfree(data);
 		cnss_pr_err("Unexpected WLFW server arrive\n");
 		CNSS_ASSERT(0);
 		return -EINVAL;
@@ -4082,6 +4187,22 @@ out:
 	return ret;
 }
 
+static int cnss_wlfw_init_locked(struct cnss_plat_data *plat_priv);
+
+static void cnss_wlfw_release_locked(struct cnss_plat_data *plat_priv)
+{
+	if (!plat_priv->wlfw_live)
+		return;
+	plat_priv->wlfw_live = false;
+	set_bit(CNSS_QMI_DEL_SERVER, &plat_priv->driver_state);
+	/* A running NET_RESET can swap qmi->sock. Stop RX before the
+	 * generic release code snapshots that pointer. INIT_WORK on the
+	 * next handle initialization resets the disable count.
+	 */
+	disable_work_sync(&plat_priv->qmi_wlfw.work);
+	qmi_handle_release(&plat_priv->qmi_wlfw);
+}
+
 int cnss_wlfw_server_exit(struct cnss_plat_data *plat_priv)
 {
 	int ret;
@@ -4095,16 +4216,18 @@ int cnss_wlfw_server_exit(struct cnss_plat_data *plat_priv)
 	cnss_pr_info("QMI WLFW service disconnected, state: 0x%lx\n",
 		     plat_priv->driver_state);
 
-	cnss_qmi_deinit(plat_priv);
-
-	clear_bit(CNSS_QMI_DEL_SERVER, &plat_priv->driver_state);
-
-	ret = cnss_qmi_init(plat_priv);
-	if (ret < 0) {
-		cnss_pr_err("QMI WLFW service registraton failed, ret\n", ret);
-		CNSS_ASSERT(0);
+	down_write(&plat_priv->wlfw_lifetime);
+	if (plat_priv->wlfw_removing) {
+		up_write(&plat_priv->wlfw_lifetime);
+		return -ESHUTDOWN;
 	}
-	return 0;
+	cnss_wlfw_release_locked(plat_priv);
+	clear_bit(CNSS_QMI_DEL_SERVER, &plat_priv->driver_state);
+	ret = cnss_wlfw_init_locked(plat_priv);
+	up_write(&plat_priv->wlfw_lifetime);
+	if (ret < 0)
+		cnss_pr_err("WLFW lookup restart failed: %d\n", ret);
+	return ret;
 }
 
 static int wlfw_new_server(struct qmi_handle *qmi_wlfw,
@@ -4130,8 +4253,11 @@ static int wlfw_new_server(struct qmi_handle *qmi_wlfw,
 	event_data->node = service->node;
 	event_data->port = service->port;
 
-	cnss_driver_event_post(plat_priv, CNSS_DRIVER_EVENT_SERVER_ARRIVE,
-			       0, event_data);
+	if (cnss_driver_event_post(plat_priv, CNSS_DRIVER_EVENT_SERVER_ARRIVE,
+				   0, event_data)) {
+		kfree(event_data);
+		return -ENOMEM;
+	}
 
 	return 0;
 }
@@ -4155,8 +4281,9 @@ static void wlfw_del_server(struct qmi_handle *qmi_wlfw,
 		set_bit(CNSS_QMI_DEL_SERVER, &plat_priv->driver_state);
 	}
 
-	cnss_driver_event_post(plat_priv, CNSS_DRIVER_EVENT_SERVER_EXIT,
-			       0, NULL);
+	if (cnss_driver_event_post(plat_priv, CNSS_DRIVER_EVENT_SERVER_EXIT,
+				   0, NULL))
+		clear_bit(CNSS_QMI_DEL_SERVER, &plat_priv->driver_state);
 }
 
 static struct qmi_ops qmi_wlfw_ops = {
@@ -4179,7 +4306,7 @@ static int cnss_qmi_add_lookup(struct cnss_plat_data *plat_priv)
 			      WLFW_SERVICE_VERS_V01, id);
 }
 
-int cnss_qmi_init(struct cnss_plat_data *plat_priv)
+static int cnss_wlfw_init_locked(struct cnss_plat_data *plat_priv)
 {
 	int ret = 0;
 	cnss_get_qrtr_info(plat_priv);
@@ -4193,17 +4320,38 @@ int cnss_qmi_init(struct cnss_plat_data *plat_priv)
 		goto out;
 	}
 
+	plat_priv->wlfw_live = true;
 	ret = cnss_qmi_add_lookup(plat_priv);
-	if (ret < 0)
+	if (ret < 0) {
 		cnss_pr_err("Failed to add WLFW QMI lookup, err: %d\n", ret);
+		cnss_wlfw_release_locked(plat_priv);
+	}
 
 out:
 	return ret;
 }
 
+int cnss_qmi_init(struct cnss_plat_data *plat_priv)
+{
+	int ret = 0;
+
+	down_write(&plat_priv->wlfw_lifetime);
+	if (plat_priv->wlfw_removing)
+		ret = -ESHUTDOWN;
+	else if (!plat_priv->wlfw_live) {
+		clear_bit(CNSS_QMI_DEL_SERVER, &plat_priv->driver_state);
+		ret = cnss_wlfw_init_locked(plat_priv);
+	}
+	up_write(&plat_priv->wlfw_lifetime);
+	return ret;
+}
+
 void cnss_qmi_deinit(struct cnss_plat_data *plat_priv)
 {
-	qmi_handle_release(&plat_priv->qmi_wlfw);
+	down_write(&plat_priv->wlfw_lifetime);
+	plat_priv->wlfw_removing = true;
+	cnss_wlfw_release_locked(plat_priv);
+	up_write(&plat_priv->wlfw_lifetime);
 }
 
 #ifdef OPLUS_FEATURE_WIFI_MAC
@@ -4575,7 +4723,7 @@ int cnss_send_subsys_restart_level_msg(struct cnss_plat_data *plat_priv)
 	req.restart_level_type_valid = 1;
 	req.restart_level_type = pcss_enabled;
 
-	ret = qmi_send_wait(&plat_priv->qmi_wlfw, &req, &resp,
+	ret = cnss_wlfw_send_wait(plat_priv, &req, &resp,
 			    wlfw_subsys_restart_level_req_msg_v01_ei,
 			    wlfw_subsys_restart_level_resp_msg_v01_ei,
 			    QMI_WLFW_SUBSYS_RESTART_LEVEL_REQ_V01,

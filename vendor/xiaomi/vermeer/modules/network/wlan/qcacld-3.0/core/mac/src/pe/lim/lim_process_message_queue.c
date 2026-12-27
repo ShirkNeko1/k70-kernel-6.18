@@ -770,7 +770,6 @@ __lim_ext_scan_forward_bcn_probe_rsp(struct mac_context *pmac, uint8_t *rx_pkt_i
 	uint8_t                     *body;
 	struct scheduler_msg         mmh_msg = {0};
 	tpSirMacMgmtHdr              hdr;
-	uint32_t frame_len;
 
 	result = qdf_mem_malloc(sizeof(*result) + ie_len);
 	if (!result)

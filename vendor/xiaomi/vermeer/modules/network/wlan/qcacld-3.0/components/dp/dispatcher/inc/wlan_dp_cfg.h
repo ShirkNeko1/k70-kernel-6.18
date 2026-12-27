@@ -1178,7 +1178,12 @@
 		 0, \
 		 CFG_VALUE_OR_DEFAULT, "Driver NUD tracking behaviour")
 
+#define CFG_DP_ENABLE_NUD_FAILURE_EVENT_NOTIFY \
+	CFG_INI_UINT("gEnableNUDFailureNotify", 0, 4, 0, \
+		     CFG_VALUE_OR_DEFAULT, "Driver NUD failure event notify")
+
 #define CFG_DP_ENABLE_NUD_TRACKING_ALL \
+			CFG(CFG_DP_ENABLE_NUD_FAILURE_EVENT_NOTIFY) \
 			CFG(CFG_DP_ENABLE_NUD_TRACKING)
 #else
 #define CFG_DP_ENABLE_NUD_TRACKING_ALL

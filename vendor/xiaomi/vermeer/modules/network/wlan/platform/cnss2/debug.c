@@ -667,6 +667,18 @@ static ssize_t cnss_runtime_pm_debug_write(struct file *fp,
 		cnss_pci_pm_runtime_put_noidle(pci_priv, RTPM_ID_CNSS);
 	} else if (sysfs_streq(cmd, "mark_last_busy")) {
 		cnss_pci_pm_runtime_mark_last_busy(pci_priv);
+	} else if (pci_priv->vermeer_rc0 &&
+		   (sysfs_streq(cmd, "resume_bus") ||
+		    sysfs_streq(cmd, "suspend_bus"))) {
+		/* Match the runtime and system PM lock order on RC0. */
+		mutex_lock(&pci_priv->bus_lock);
+		if (test_bit(CNSS_IN_SUSPEND_RESUME, &plat_priv->driver_state))
+			ret = -EBUSY;
+		else if (sysfs_streq(cmd, "resume_bus"))
+			ret = cnss_pci_resume_bus(pci_priv);
+		else
+			ret = cnss_pci_suspend_bus(pci_priv);
+		mutex_unlock(&pci_priv->bus_lock);
 	} else if (sysfs_streq(cmd, "resume_bus")) {
 		cnss_pci_resume_bus(pci_priv);
 	} else if (sysfs_streq(cmd, "suspend_bus")) {

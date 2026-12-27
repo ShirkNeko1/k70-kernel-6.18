@@ -706,6 +706,16 @@ dp_peer_state_cmp(struct dp_peer *peer,
  */
 void dp_print_ast_stats(struct dp_soc *soc);
 
+/*
+ * k618: Wi-Fi 1 -- an LFR3 roam makes the new peer in the firmware, and its HTT peer map can come
+ * before the host's roam sync has made that peer; see dp_k618_map_stash() in dp_peer.c
+ */
+void dp_k618_map_replay(struct dp_soc *soc, uint8_t vdev_id, uint8_t *peer_mac);
+void dp_k618_map_forget(struct dp_soc *soc, uint8_t vdev_id);
+void dp_k618_addba_stash(struct dp_soc *soc, uint16_t peer_id, uint8_t tid,
+						 uint16_t win_sz);
+void dp_k618_addba_flush(struct dp_soc *soc, uint16_t peer_id, bool apply);
+
 /**
  * dp_rx_peer_map_handler() - handle peer map event from firmware
  * @soc: generic soc handle
@@ -2705,16 +2715,34 @@ void dp_peer_rx_bufq_resources_deinit(struct dp_txrx_peer *txrx_peer)
 }
 #endif
 
+/*
+ * Without host AST, teardown does not issue LOGICAL_DELETE. Publish it
+ * before removing the hash reference, even if the first map is still
+ * pending. STA self peers and MLD peers have separate release paths.
+ */
+static inline void dp_peer_mark_deleting(struct dp_peer *peer)
+{
+#ifndef FEATURE_AST
+	if (peer->sta_self_peer || IS_MLO_DP_MLD_PEER(peer))
+		return;
+
+	qdf_spin_lock_bh(&peer->peer_state_lock);
+	if (peer->peer_state == DP_PEER_STATE_INIT ||
+	    peer->peer_state == DP_PEER_STATE_ACTIVE)
+		peer->peer_state = DP_PEER_STATE_LOGICAL_DELETE;
+	qdf_spin_unlock_bh(&peer->peer_state_lock);
+#endif
+}
+
 /**
  * dp_peer_assert_inactive_state() - assert valid peer state for INACTIVE
- *                                   transition based on FEATURE_AST
+ *                                   transition after logical deletion
  * @peer: DP peer
  * @state: new state (DP_PEER_STATE_INACTIVE)
  * @peer_state: current peer state
  *
  * Return: None
  */
-#ifdef FEATURE_AST
 static inline void
 dp_peer_assert_inactive_state(struct dp_peer *peer,
 			      enum dp_peer_state state,
@@ -2724,17 +2752,6 @@ dp_peer_assert_inactive_state(struct dp_peer *peer,
 		(peer, state,
 		 (peer_state == DP_PEER_STATE_LOGICAL_DELETE));
 }
-#else
-static inline void
-dp_peer_assert_inactive_state(struct dp_peer *peer,
-			      enum dp_peer_state state,
-			      uint8_t peer_state)
-{
-	DP_PEER_STATE_ASSERT
-		(peer, state,
-		 (peer_state == DP_PEER_STATE_ACTIVE));
-}
-#endif /* FEATURE_AST */
 
 /**
  * dp_peer_update_state() - update dp peer state
@@ -2763,6 +2780,15 @@ dp_peer_update_state(struct dp_soc *soc,
 		break;
 
 	case DP_PEER_STATE_ACTIVE:
+#ifndef FEATURE_AST
+		/* A map already holding a reference can finish after delete.
+		 * Keep the ID for unmap without reviving the peer.
+		 */
+		if (peer_state == DP_PEER_STATE_LOGICAL_DELETE) {
+			qdf_spin_unlock_bh(&peer->peer_state_lock);
+			return;
+		}
+#endif
 		DP_PEER_STATE_ASSERT(peer, state,
 				     (peer_state == DP_PEER_STATE_INIT));
 		break;
