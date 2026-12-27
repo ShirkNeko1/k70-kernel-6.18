@@ -463,19 +463,21 @@ void cnss_get_bwscal_info(struct cnss_plat_data *plat_priv)
 						      "qcom,no-bwscale");
 }
 
+static bool cnss_caldb_reuse_enabled(struct cnss_plat_data *plat_priv)
+{
+	return !test_bit(DISABLE_CALDB_RDDM_REUSE, &plat_priv->ctrl_params.quirks) &&
+	       of_property_read_bool(plat_priv->plat_dev->dev.of_node,
+				     "caldb-rddm-reuse-supported");
+}
+
 void cnss_get_caldb_rddm_reuse_info(struct cnss_plat_data *plat_priv)
 {
-	if (test_bit(DISABLE_CALDB_RDDM_REUSE, &plat_priv->ctrl_params.quirks)) {
-		cnss_clear_feature_list(plat_priv,
-					CNSS_CALDB_RDDM_REUSE_SUPPORT_V01);
-		cnss_pr_dbg("caldb_rddm_reuse feature disabled by quirk\n");
-		return;
-	}
-
-	if (of_property_read_bool(plat_priv->plat_dev->dev.of_node,
-				  "caldb-rddm-reuse-supported"))
+	if (cnss_caldb_reuse_enabled(plat_priv))
 		cnss_set_feature_list(plat_priv,
 				      CNSS_CALDB_RDDM_REUSE_SUPPORT_V01);
+	else
+		cnss_clear_feature_list(plat_priv,
+					CNSS_CALDB_RDDM_REUSE_SUPPORT_V01);
 }
 
 static inline int
@@ -1586,6 +1588,12 @@ static inline bool cnss_is_caldb_present(struct cnss_plat_data *plat_priv)
 int cnss_caldb_rddm_reuse(struct cnss_plat_data *plat_priv, bool save)
 {
 	int ret = 0;
+
+	/* A daemon connection can queue SAVE before WLFW service arrival.
+	 * Never wait for the daemon on boards without RDDM reuse.
+	 */
+	if (!cnss_caldb_reuse_enabled(plat_priv))
+		return 0;
 
 	if (!cnss_is_caldb_present(plat_priv) &&
 	    plat_priv->recovery_enabled) {

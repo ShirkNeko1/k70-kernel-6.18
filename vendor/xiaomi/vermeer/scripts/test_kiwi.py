@@ -17,6 +17,58 @@ def run_c(source, *flags):
 
 
 class Kiwi(unittest.TestCase):
+    def test_caldb_rddm_reuse_requires_dt(self):
+        src = (WLAN / 'platform/cnss2/main.c').read_text()
+        def body(signature):
+            start = src.index(signature)
+            return src[start:src.index('\n}', start)+2]
+
+        run_c(r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <errno.h>
+#include <string.h>
+typedef uint32_t u32;
+typedef uint8_t u8;
+struct platform_device { struct { int of_node; } dev; };
+struct cnss_plat_data {
+    struct platform_device *plat_dev;
+    struct { int quirks; } ctrl_params;
+    int recovery_enabled;
+    u32 cal_file_size;
+};
+static int advertised, accesses;
+#define min(a,b) ((a) < (b) ? (a) : (b))
+#define test_bit(b,p) (*(p))
+#define of_property_read_bool(n,k) (assert(!strcmp(k,"caldb-rddm-reuse-supported")), (n))
+#define cnss_set_feature_list(p,f) (advertised = 1)
+#define cnss_clear_feature_list(p,f) (advertised = 0)
+#define cnss_is_caldb_present(p) false
+#define cnss_bus_collect_rddm_seg_info(p,n,l) (accesses++, (u8 **)0)
+#define cnss_cal_db_mem_update(op,dir,size,p,n,l) (assert(0), -EIO)
+#define cnss_pr_dbg(...)
+#define vfree(p) ((void)0)
+""" + '\n'.join(body(sig) for sig in (
+            'static bool cnss_caldb_reuse_enabled(',
+            'void cnss_get_caldb_rddm_reuse_info(',
+            'int cnss_caldb_rddm_reuse(')) + r"""
+int main(void) {
+    struct platform_device dev = {};
+    struct cnss_plat_data p = {.plat_dev = &dev, .recovery_enabled = 1};
+    for (int i = 0; i < 8; i++) {
+        dev.dev.of_node = i & 1;
+        p.ctrl_params.quirks = i & 2;
+        int enabled = (i & 3) == 1;
+        accesses = 0;
+        cnss_get_caldb_rddm_reuse_info(&p);
+        assert(advertised == enabled);
+        assert(cnss_caldb_rddm_reuse(&p, i & 4) == (enabled ? -EINVAL : 0));
+        assert(accesses == enabled);
+    }
+}
+""")
+
     def test_action_range(self):
         base = WLAN / 'qcacld-3.0/components/action_oui'
         header = (base / 'dispatcher/inc/wlan_action_oui_public_struct.h').read_text()
