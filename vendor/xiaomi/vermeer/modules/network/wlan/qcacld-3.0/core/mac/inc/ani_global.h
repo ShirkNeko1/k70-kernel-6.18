@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -42,6 +42,7 @@
 #include <lim_ft_defs.h>
 #include "wlan_objmgr_psoc_obj.h"
 #include "wlan_mlme_public_struct.h"
+#include "wlan_cmn_ieee80211.h"
 
 /**
  * MAC_CONTEXT() - Convert an opaque mac handle into a mac context
@@ -253,7 +254,7 @@ typedef struct sDialogueToken {
 
 typedef struct sLimTimers {
 	/* TIMERS IN LIM ARE NOT SUPPOSED TO BE ZEROED OUT DURING RESET. */
-	/* DURING lim_initialize DONOT ZERO THEM OUT. */
+	/* DURING lim_initialize DO NOT ZERO THEM OUT. */
 
 /* STA SPECIFIC TIMERS */
 
@@ -285,7 +286,7 @@ typedef struct sLimTimers {
 	TX_TIMER g_lim_periodic_auth_retry_timer;
 
 	/* SAE authentication related timer */
-	TX_TIMER sae_auth_timer;
+	TX_TIMER external_auth_timer;
 
 	/* RRM sta stats response related timer */
 	TX_TIMER rrm_sta_stats_resp_timer;
@@ -361,8 +362,6 @@ struct lim_context {
 
 	/* / SME State visible across all Sirius modules */
 	tLimSmeStates gLimSmeState;
-	/* / This indicates whether we're an AP, STA in BSS/IBSS */
-	tLimSystemRole gLimSystemRole;
 
 	/* Number of STAs that do not support short preamble */
 	tLimNoShortParams gLimNoShortParams;
@@ -583,7 +582,6 @@ struct lim_context {
 		(struct mac_context *mac, struct scheduler_msg *msg);
 	stop_roaming_fn_t stop_roaming_callback;
 	uint8_t retry_packet_cnt;
-	uint8_t beacon_probe_rsp_cnt_per_scan;
 	wlan_scan_requester req_id;
 	QDF_STATUS (*sme_bcn_rcv_callback)(hdd_handle_t hdd_handle,
 				struct wlan_beacon_report *beacon_report);
@@ -677,7 +675,6 @@ struct ani_level_params {
  */
 struct mac_context {
 	enum qdf_driver_type gDriverType;
-	struct wlan_mlme_chain_cfg fw_chain_cfg;
 	struct wlan_mlme_cfg *mlme_cfg;
 	struct lim_context lim;
 	struct sch_context sch;
@@ -762,6 +759,20 @@ struct mac_context {
 #endif
 #ifdef WLAN_FEATURE_CAL_FAILURE_TRIGGER
 	void (*cal_failure_event_cb)(uint8_t cal_type, uint8_t reason);
+#endif
+#ifdef WLAN_FEATURE_11BN
+	struct wlan_uhr_cap_info uhr_cap_2g;
+	struct wlan_uhr_cap_info uhr_cap_5g;
+	struct wlan_uhr_cap_info uhr_cap_2g_orig;
+	struct wlan_uhr_cap_info uhr_cap_5g_orig;
+#endif
+
+#ifdef WLAN_FEATURE_FILS_SK_SAP
+	void (*hlp_frame_ind_cb)(uint8_t vdev_id,
+				 uint8_t *hlp_data,
+				 uint16_t hlp_data_len,
+				 struct qdf_mac_addr *src_mac,
+				 struct qdf_mac_addr *dst_mac);
 #endif
 };
 

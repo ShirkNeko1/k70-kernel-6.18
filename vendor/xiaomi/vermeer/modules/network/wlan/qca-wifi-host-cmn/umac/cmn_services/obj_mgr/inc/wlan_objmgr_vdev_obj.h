@@ -309,7 +309,7 @@ struct wlan_vdev_create_params {
 	uint8_t mataddr[QDF_MAC_ADDR_SIZE];
 	uint8_t mldaddr[QDF_MAC_ADDR_SIZE];
 	bool mlo_sap_sync_disable;
-#ifdef FEATURE_WLAN_SUPPORT_P2P_R2
+#if defined(FEATURE_WLAN_SUPPORT_P2P_R2) || defined(FEATURE_WLAN_SUPPORT_PCC)
 	uint32_t wfd_mode;
 #endif
 };
@@ -347,12 +347,42 @@ struct wlan_channel {
 };
 
 /**
+ * struct vdev_op_info - VDEV operational mode and bandwidth info
+ * @op_bw: Current operating bandwidth (updated by CSA/OMN)
+ * @max_supported_bw: Maximum capability (min of self/peer/regulatory)
+ * @assoc_bw: Bandwidth at association time (static)
+ * @user_defined_bw: User-configured bandwidth limit
+ * @sta_max_ch_width: STA's maximum supported channel width capability.
+ *                    This represents the STA's true maximum bandwidth
+ *                    capability independent of AP's current operational
+ *                    bandwidth. Used for advertising in Association Request
+ *                    to allow AP to make informed bandwidth decisions.
+ * @dot11_mode: Negotiated 802.11 standard (11n/ac/ax/be),
+ *              see enum mlme_dot11_mode
+ * @phymode: Physical layer mode (derived from dot11_mode + op_bw)
+ * @puncture_bitmap: Puncture bitmap
+ */
+struct vdev_op_info {
+	enum phy_ch_width    op_bw;
+	enum phy_ch_width    max_supported_bw;
+	enum phy_ch_width    assoc_bw;
+	enum phy_ch_width    user_defined_bw;
+	enum phy_ch_width    sta_max_ch_width;
+	uint32_t             dot11_mode;
+	enum wlan_phymode    phymode;
+#ifdef WLAN_FEATURE_11BE
+	uint16_t             puncture_bitmap;
+#endif
+};
+
+/**
  * struct wlan_objmgr_vdev_mlme - VDEV MLME specific sub structure
  * @vdev_opmode:        Opmode of VDEV
  * @mlme_state:         VDEV MLME SM state
  * @mlme_substate:      VDEV MLME SM substate
  * @bss_chan:           BSS channel
  * @des_chan:           Desired channel, for STA Desired may not be used
+ * @op_info:            VDEV operational bandwidth and mode information
  * @vdev_caps:          VDEV capabilities
  * @vdev_feat_caps:     VDEV feature caps
  * @vdev_feat_ext_caps: VDEV Extended feature caps
@@ -372,6 +402,7 @@ struct wlan_channel {
  * WLAN_VDEV_FEXT2_MLO feature flag in vdev MLME
  * @mlo_sap_sync_disable: flag to disable mlo sap vdev sync
  * @rsno_gen_supported: RSNO generation supported for connection
+ * @okc_pmkid_in_assoc: OKC PMKID-in-AssocReq enabled for this connection
  * @wfd_mode: WFD mode
  */
 struct wlan_objmgr_vdev_mlme {
@@ -380,6 +411,7 @@ struct wlan_objmgr_vdev_mlme {
 	enum wlan_vdev_state mlme_substate;
 	struct wlan_channel *bss_chan;
 	struct wlan_channel *des_chan;
+	struct vdev_op_info op_info;
 	uint32_t vdev_caps;
 	uint32_t vdev_feat_caps;
 	uint32_t vdev_feat_ext_caps;
@@ -407,7 +439,8 @@ struct wlan_objmgr_vdev_mlme {
 #endif
 #endif
 	uint8_t rsno_gen_supported;
-#ifdef FEATURE_WLAN_SUPPORT_P2P_R2
+	bool okc_pmkid_in_assoc;
+#if defined(FEATURE_WLAN_SUPPORT_P2P_R2) || defined(FEATURE_WLAN_SUPPORT_PCC)
 	uint32_t wfd_mode;
 #endif
 };
@@ -859,6 +892,249 @@ static inline enum QDF_OPMODE wlan_vdev_mlme_get_opmode(
 	return vdev->vdev_mlme.vdev_opmode;
 }
 
+/**
+ * wlan_vdev_mlme_set_op_bw() - set vdev operational bandwidth
+ * @vdev: VDEV object
+ * @bw: operational bandwidth
+ *
+ * API to set operational bandwidth of vdev object
+ *
+ * Return: void
+ */
+static inline void wlan_vdev_mlme_set_op_bw(struct wlan_objmgr_vdev *vdev,
+					    enum phy_ch_width bw)
+{
+	vdev->vdev_mlme.op_info.op_bw = bw;
+}
+
+/**
+ * wlan_vdev_mlme_get_op_bw() - get vdev operational bandwidth
+ * @vdev: VDEV object
+ *
+ * API to get operational bandwidth of vdev object
+ *
+ * Return: operational bandwidth
+ */
+static inline enum phy_ch_width wlan_vdev_mlme_get_op_bw(
+					struct wlan_objmgr_vdev *vdev)
+{
+	return vdev->vdev_mlme.op_info.op_bw;
+}
+
+/**
+ * wlan_vdev_mlme_set_max_supported_bw() - set vdev max supported bandwidth
+ * @vdev: VDEV object
+ * @bw: max supported bandwidth
+ *
+ * API to set max supported bandwidth of vdev object
+ *
+ * Return: void
+ */
+static inline void wlan_vdev_mlme_set_max_supported_bw(
+					struct wlan_objmgr_vdev *vdev,
+					enum phy_ch_width bw)
+{
+	vdev->vdev_mlme.op_info.max_supported_bw = bw;
+}
+
+/**
+ * wlan_vdev_mlme_get_max_supported_bw() - get vdev max supported bandwidth
+ * @vdev: VDEV object
+ *
+ * API to get max supported bandwidth of vdev object
+ *
+ * Return: max supported bandwidth
+ */
+static inline enum phy_ch_width wlan_vdev_mlme_get_max_supported_bw(
+					struct wlan_objmgr_vdev *vdev)
+{
+	return vdev->vdev_mlme.op_info.max_supported_bw;
+}
+
+/**
+ * wlan_vdev_mlme_set_assoc_bw() - set vdev association bandwidth
+ * @vdev: VDEV object
+ * @bw: association bandwidth
+ *
+ * API to set association bandwidth of vdev object
+ *
+ * Return: void
+ */
+static inline void wlan_vdev_mlme_set_assoc_bw(struct wlan_objmgr_vdev *vdev,
+					       enum phy_ch_width bw)
+{
+	vdev->vdev_mlme.op_info.assoc_bw = bw;
+}
+
+/**
+ * wlan_vdev_mlme_get_assoc_bw() - get vdev association bandwidth
+ * @vdev: VDEV object
+ *
+ * API to get association bandwidth of vdev object
+ *
+ * Return: association bandwidth
+ */
+static inline enum phy_ch_width wlan_vdev_mlme_get_assoc_bw(
+					struct wlan_objmgr_vdev *vdev)
+{
+	return vdev->vdev_mlme.op_info.assoc_bw;
+}
+
+/**
+ * wlan_vdev_mlme_set_user_defined_bw() - set vdev user defined bandwidth
+ * @vdev: VDEV object
+ * @bw: user defined bandwidth
+ *
+ * API to set user defined bandwidth of vdev object
+ *
+ * Return: void
+ */
+static inline void wlan_vdev_mlme_set_user_defined_bw(
+					struct wlan_objmgr_vdev *vdev,
+					enum phy_ch_width bw)
+{
+	vdev->vdev_mlme.op_info.user_defined_bw = bw;
+}
+
+/**
+ * wlan_vdev_mlme_get_user_defined_bw() - get vdev user defined bandwidth
+ * @vdev: VDEV object
+ *
+ * API to get user defined bandwidth of vdev object
+ *
+ * Return: user defined bandwidth
+ */
+static inline enum phy_ch_width wlan_vdev_mlme_get_user_defined_bw(
+					struct wlan_objmgr_vdev *vdev)
+{
+	return vdev->vdev_mlme.op_info.user_defined_bw;
+}
+
+/**
+ * wlan_vdev_mlme_set_sta_max_ch_width() - set vdev STA max channel width
+ * @vdev: VDEV object
+ * @bw: STA maximum channel width
+ *
+ * API to set STA maximum channel width of vdev object. This represents
+ * the STA's true maximum bandwidth capability independent of AP's current
+ * operational bandwidth.
+ *
+ * Return: void
+ */
+static inline void wlan_vdev_mlme_set_sta_max_ch_width(
+					struct wlan_objmgr_vdev *vdev,
+					enum phy_ch_width bw)
+{
+	vdev->vdev_mlme.op_info.sta_max_ch_width = bw;
+}
+
+/**
+ * wlan_vdev_mlme_get_sta_max_ch_width() - get vdev STA max channel width
+ * @vdev: VDEV object
+ *
+ * API to get STA maximum channel width of vdev object. This represents
+ * the STA's true maximum bandwidth capability independent of AP's current
+ * operational bandwidth.
+ *
+ * Return: STA maximum channel width
+ */
+static inline enum phy_ch_width wlan_vdev_mlme_get_sta_max_ch_width(
+					struct wlan_objmgr_vdev *vdev)
+{
+	return vdev->vdev_mlme.op_info.sta_max_ch_width;
+}
+
+/**
+ * wlan_vdev_mlme_set_dot11_mode() - set vdev dot11 mode
+ * @vdev: VDEV object
+ * @mode: dot11 mode
+ *
+ * API to set dot11 mode of vdev object
+ *
+ * Return: void
+ */
+static inline void wlan_vdev_mlme_set_dot11_mode(
+					struct wlan_objmgr_vdev *vdev,
+					uint32_t mode)
+{
+	vdev->vdev_mlme.op_info.dot11_mode = mode;
+}
+
+/**
+ * wlan_vdev_mlme_get_dot11_mode() - get vdev dot11 mode
+ * @vdev: VDEV object
+ *
+ * API to get dot11 mode of vdev object
+ *
+ * Return: dot11 mode
+ */
+static inline uint32_t wlan_vdev_mlme_get_dot11_mode(
+					struct wlan_objmgr_vdev *vdev)
+{
+	return vdev->vdev_mlme.op_info.dot11_mode;
+}
+
+/**
+ * wlan_vdev_mlme_set_phymode() - set vdev phymode
+ * @vdev: VDEV object
+ * @phymode: phymode
+ *
+ * API to set phymode of vdev object
+ *
+ * Return: void
+ */
+static inline void wlan_vdev_mlme_set_phymode(struct wlan_objmgr_vdev *vdev,
+					      enum wlan_phymode phymode)
+{
+	vdev->vdev_mlme.op_info.phymode = phymode;
+}
+
+/**
+ * wlan_vdev_mlme_get_phymode() - get vdev phymode
+ * @vdev: VDEV object
+ *
+ * API to get phymode of vdev object
+ *
+ * Return: phymode
+ */
+static inline enum wlan_phymode wlan_vdev_mlme_get_phymode(
+					struct wlan_objmgr_vdev *vdev)
+{
+	return vdev->vdev_mlme.op_info.phymode;
+}
+
+#ifdef WLAN_FEATURE_11BE
+/**
+ * wlan_vdev_mlme_set_puncture_bitmap() - set vdev puncture bitmap
+ * @vdev: VDEV object
+ * @puncture_bitmap: puncture bitmap
+ *
+ * API to set puncture bitmap of vdev object
+ *
+ * Return: void
+ */
+static inline void wlan_vdev_mlme_set_puncture_bitmap(
+					struct wlan_objmgr_vdev *vdev,
+					uint16_t puncture_bitmap)
+{
+	vdev->vdev_mlme.op_info.puncture_bitmap = puncture_bitmap;
+}
+
+/**
+ * wlan_vdev_mlme_get_puncture_bitmap() - get vdev puncture bitmap
+ * @vdev: VDEV object
+ *
+ * API to get puncture bitmap of vdev object
+ *
+ * Return: puncture bitmap
+ */
+static inline uint16_t wlan_vdev_mlme_get_puncture_bitmap(
+					struct wlan_objmgr_vdev *vdev)
+{
+	return vdev->vdev_mlme.op_info.puncture_bitmap;
+}
+#endif
+
 #if defined(WLAN_FEATURE_11BE_MLO) && defined(WLAN_FEATURE_MULTI_LINK_SAP)
 /**
  * wlan_vdev_mlme_set_mlo_sap_sync_disable() - set mlo sap sync disable flag
@@ -931,6 +1207,35 @@ static inline uint8_t
 wlan_vdev_get_rsno_gen_supported(struct wlan_objmgr_vdev *vdev)
 {
 	return vdev->vdev_mlme.rsno_gen_supported;
+}
+
+/**
+ * wlan_vdev_set_okc_pmkid_in_assoc() - set OKC PMKID-in-AssocReq for connection
+ * @vdev: VDEV object
+ * @val: true if OKC PMKID-in-AssocReq is enabled for this connection
+ *
+ * API to set per-connect OKC PMKID-in-AssocReq flag on the vdev
+ *
+ * Return: void
+ */
+static inline void
+wlan_vdev_set_okc_pmkid_in_assoc(struct wlan_objmgr_vdev *vdev, bool val)
+{
+	vdev->vdev_mlme.okc_pmkid_in_assoc = val;
+}
+
+/**
+ * wlan_vdev_get_okc_pmkid_in_assoc() - get OKC PMKID-in-AssocReq flag
+ * @vdev: VDEV object
+ *
+ * API to get per-connect OKC PMKID-in-AssocReq flag from the vdev
+ *
+ * Return: true if OKC PMKID-in-AssocReq is enabled for this connection
+ */
+static inline bool
+wlan_vdev_get_okc_pmkid_in_assoc(struct wlan_objmgr_vdev *vdev)
+{
+	return vdev->vdev_mlme.okc_pmkid_in_assoc;
 }
 
 /**
@@ -1885,7 +2190,7 @@ static inline bool wlan_vdev_mlme_is_mlo_ap_sync_disabled(
 /**
  * wlan_vdev_mlme_set_epcs_flag() - Set epcs flag for vdev
  * @vdev: VDEV object
- * @flag: True or Flase
+ * @flag: True or False
  *
  * Return: void
  */
@@ -1902,7 +2207,7 @@ bool wlan_vdev_mlme_get_epcs_flag(struct wlan_objmgr_vdev *vdev);
 /**
  * wlan_vdev_mlme_set_user_dis_eht_flag() - Set user disable eht flag for vdev
  * @vdev: VDEV object
- * @flag: True or Flase
+ * @flag: True or False
  *
  * Return: void
  */
@@ -2339,7 +2644,28 @@ wlan_vdev_mlme_is_mlo_link_rejection_in_progress(struct wlan_objmgr_vdev *vdev)
 {
 	return false;
 }
+#endif
 
+#ifdef WLAN_FEATURE_MLO_SAP_LINK_REMOVAL
+/**
+ * wlan_vdev_mlme_is_mlo_link_removal_in_progress() - whether it is mlo sap in
+ * link removal progress
+ * @vdev: VDEV object
+ *
+ * Return: True if it is mlo sap link removal, otherwise false.
+ */
+static inline
+bool wlan_vdev_mlme_is_mlo_link_removal_in_progress(struct wlan_objmgr_vdev *vdev)
+{
+	return wlan_vdev_mlme_op_flags_get(vdev,
+				WLAN_VDEV_OP_MLO_LINK_REMOVAL_IN_PROGRESS);
+}
+#else
+static inline
+bool wlan_vdev_mlme_is_mlo_link_removal_in_progress(struct wlan_objmgr_vdev *vdev)
+{
+	return false;
+}
 #endif
 
 /**
@@ -2852,7 +3178,7 @@ wlan_vdev_read_skip_pumac_cnt(struct wlan_objmgr_vdev *vdev)
  */
 uint8_t wlan_vdev_get_peer_sta_count(struct wlan_objmgr_vdev *vdev);
 
-#ifdef FEATURE_WLAN_SUPPORT_P2P_R2
+#if defined(FEATURE_WLAN_SUPPORT_P2P_R2) || defined(FEATURE_WLAN_SUPPORT_PCC)
 /**
  * wlan_vdev_mlme_get_wfd_mode() - get WFD mode from VDEV MLME object
  * @vdev: VDEV object
@@ -2874,16 +3200,6 @@ wlan_vdev_mlme_get_wfd_mode(struct wlan_objmgr_vdev *vdev)
  */
 void wlan_vdev_set_wfd_mode(struct wlan_objmgr_vdev *vdev, uint8_t wfd_mode);
 
-/**
- * wlan_vdev_p2p_is_wfd_r2_mode() - This API checks whether P2P has WFD R2
- * mode or not.
- * @psoc: Pointer to PSOC object
- * @vdev_id: VDEV ID
- *
- * Return: true if P2P is in WFD R2 mode, otherwise false
- */
-bool wlan_vdev_p2p_is_wfd_r2_mode(struct wlan_objmgr_psoc *psoc,
-				  uint8_t vdev_id);
 #else
 static inline uint8_t
 wlan_vdev_mlme_get_wfd_mode(struct wlan_objmgr_vdev *vdev)
@@ -2896,10 +3212,47 @@ wlan_vdev_set_wfd_mode(struct wlan_objmgr_vdev *vdev, uint8_t wfd_mode)
 {
 }
 
+#endif /* FEATURE_WLAN_SUPPORT_P2P_R2 || FEATURE_WLAN_SUPPORT_PCC */
+
+#ifdef FEATURE_WLAN_SUPPORT_P2P_R2
+/**
+ * wlan_vdev_p2p_is_wfd_r2_mode() - This API checks whether P2P has WFD R2
+ * mode or not.
+ * @psoc: Pointer to PSOC object
+ * @vdev_id: VDEV ID
+ *
+ * Return: true if P2P is in WFD R2 mode, otherwise false
+ */
+bool wlan_vdev_p2p_is_wfd_r2_mode(struct wlan_objmgr_psoc *psoc,
+				  uint8_t vdev_id);
+
+#else
 static inline bool
 wlan_vdev_p2p_is_wfd_r2_mode(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id)
 {
 	return false;
 }
+
 #endif /* FEATURE_WLAN_SUPPORT_P2P_R2 */
+
+#ifdef FEATURE_WLAN_SUPPORT_PCC
+/**
+ * wlan_vdev_p2p_is_pcc_mode() - This API checks whether P2P has PCC
+ * mode or not.
+ * @psoc: Pointer to PSOC object
+ * @vdev_id: VDEV ID
+ *
+ * Return: true if P2P is in PCC mode, otherwise false
+ */
+bool wlan_vdev_p2p_is_pcc_mode(struct wlan_objmgr_psoc *psoc,
+			       uint8_t vdev_id);
+
+#else
+static inline bool
+wlan_vdev_p2p_is_pcc_mode(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id)
+{
+	return false;
+}
+
+#endif /* FEATURE_WLAN_SUPPORT_PCC */
 #endif /* _WLAN_OBJMGR_VDEV_OBJ_H_*/

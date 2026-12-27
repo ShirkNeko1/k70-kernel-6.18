@@ -35,11 +35,11 @@
      defined(HIF_IPCI))
 #include "ce_tasklet.h"
 #include "ce_api.h"
+#include "ce_internal.h"
 #endif
 #include "qdf_trace.h"
 #include "qdf_status.h"
 #include "hif_debug.h"
-#include "mp_dev.h"
 #if defined(QCA_WIFI_QCA8074) || defined(QCA_WIFI_QCA6018) || \
 	defined(QCA_WIFI_QCA5018) || defined(QCA_WIFI_QCA9574) || \
 	defined(QCA_WIFI_QCA5332) || defined(QCA_WIFI_QCA5424)
@@ -55,14 +55,10 @@
 #include <linux/cpumask.h>
 
 #include <pld_common.h>
-#include "ce_internal.h"
 #include <qdf_tracepoint.h>
 #include "qdf_ssr_driver_dump.h"
 
-void hif_dump(struct hif_opaque_softc *hif_ctx, uint8_t cmd_id, bool start)
-{
-	hif_trigger_dump(hif_ctx, cmd_id, start);
-}
+bool g_target_access_allowed = true;
 
 /**
  * hif_get_target_id(): hif_get_target_id
@@ -392,6 +388,11 @@ static const struct qwlan_hw qwlan_hw_list[] = {
 		.name = "FIG_V1",
 	},
 	{
+		.id = FIG_V2,
+		.subid = 0,
+		.name = "FIG_V2",
+	},
+	{
 		.id = PEACH_V1,
 		.subid = 0,
 		.name = "PEACH_V1",
@@ -427,6 +428,21 @@ static const struct qwlan_hw qwlan_hw_list[] = {
 		.name = "WCN7750_V1",
 	},
 	{
+		.id = WCN7750_V2,
+		.subid = 0,
+		.name = "WCN7750_V2",
+	},
+	{
+		.id = WCN7750_V3,
+		.subid = 0,
+		.name = "WCN7750_V3",
+	},
+	{
+		.id = WCN8750_V1,
+		.subid = 0,
+		.name = "WCN8750_V1",
+	},
+	{
 		.id = QCC2072_V1,
 		.subid = 0,
 		.name = "QCC2072_V1",
@@ -435,6 +451,11 @@ static const struct qwlan_hw qwlan_hw_list[] = {
 		.id = WCN6450_V1,
 		.subid = 0,
 		.name = "WCN6450_V1",
+	},
+	{
+		.id = WCN6450_V2,
+		.subid = 0,
+		.name = "WCN6450_V2",
 	},
 	{
 		.id = QCA6490_v2_1,
@@ -448,6 +469,11 @@ static const struct qwlan_hw qwlan_hw_list[] = {
 	},
 	{
 		.id = QCA6490_V2_2,
+		.subid = 0,
+		.name = "QCA6490",
+	},
+	{
+		.id = QCA6490_V3,
 		.subid = 0,
 		.name = "QCA6490",
 	},
@@ -500,7 +526,23 @@ static const struct qwlan_hw qwlan_hw_list[] = {
 		.id = WCN3990_CLARENCE,
 		.subid = 0,
 		.name = "WCN3990",
+	},
+	{
+		.id = WCN3990_ALDABRA,
+		.subid = 0,
+		.name = "WCN3990",
+	},
+	{
+		.id = WCN3990_PORUS,
+		.subid = 0,
+		.name = "WCN3990",
+	},
+	{
+		.id = WCN7760_COLOGNE,
+		.subid = 0,
+		.name = "WCN7760",
 	}
+
 };
 
 /**
@@ -1297,6 +1339,30 @@ void hif_init_direct_link_rcv_pipe_num(struct hif_softc *scn)
 }
 #endif
 
+#if (defined(HIF_PCI) || defined(HIF_SNOC) || defined(HIF_AHB) || \
+	defined(HIF_IPCI))
+static inline
+void hif_ce_desc_history_log_reg(struct hif_softc *scn)
+{
+	return hif_ce_desc_history_log_register(scn);
+}
+
+static inline
+void hif_ce_desc_history_log_unreg(void)
+{
+	return hif_ce_desc_history_log_unregister();
+}
+#else
+static inline
+void hif_ce_desc_history_log_reg(struct hif_softc *scn)
+{
+}
+
+static inline
+void hif_ce_desc_history_log_unreg(void)
+{
+}
+#endif
 struct hif_opaque_softc *hif_open(qdf_device_t qdf_ctx,
 				  uint32_t mode,
 				  enum qdf_bus_type bus_type,
@@ -1348,9 +1414,10 @@ struct hif_opaque_softc *hif_open(qdf_device_t qdf_ctx,
 	hif_latency_detect_init(scn);
 	hif_affinity_mgr_init(scn, psoc);
 	hif_init_direct_link_rcv_pipe_num(scn);
-	hif_ce_desc_history_log_register(scn);
+	hif_ce_desc_history_log_reg(scn);
 	hif_desc_history_log_register();
 	qdf_ssr_driver_dump_register_region("hif", scn, sizeof(*scn));
+	hif_set_target_access_allowed(true);
 
 out:
 	return GET_HIF_OPAQUE_HDL(scn);
@@ -1391,7 +1458,7 @@ void hif_close(struct hif_opaque_softc *hif_ctx)
 
 	qdf_ssr_driver_dump_unregister_region("hif");
 	hif_desc_history_log_unregister();
-	hif_ce_desc_history_log_unregister();
+	hif_ce_desc_history_log_unreg();
 	hif_latency_detect_deinit(scn);
 
 	if (scn->athdiag_procfs_inited) {
@@ -1499,6 +1566,8 @@ QDF_STATUS hif_print_ce(struct hif_softc *scn, uint8_t print_type)
 		     qdf_atomic_test_bit(TASKLET_STATE_RUN,
 					 &tasklet_entry->intr_tq.state))) {
 			CE_state = scn->ce_id_to_state[ce_id];
+			if (CE_state->service_dl)
+				continue;
 			if (CE_state->status_ring) {
 				hal_get_sw_hptp(scn->hal_soc,
 						CE_state->status_ring->srng_ctx,
@@ -1540,10 +1609,6 @@ QDF_STATUS hif_try_complete_tasks(struct hif_softc *scn)
 	uint32_t task_drain_wait_cnt = 0;
 	int tasklet = 0, grp_tasklet = 0, work = 0, oom_work = 0;
 
-#if defined(CONFIG_PCIE_QCOM_VERMEER_DRV) && defined(QCA_WIFI_KIWI) && \
-	defined(FEATURE_HAL_DELAYED_REG_WRITE)
-	hal_vermeer_kick_writes(scn->hal_soc);
-#endif
 	while ((tasklet = hif_get_num_active_tasklets(scn)) ||
 	       (grp_tasklet = hif_get_num_active_grp_tasklets(scn)) ||
 	       (work = hif_get_num_pending_work(scn)) ||
@@ -1551,11 +1616,6 @@ QDF_STATUS hif_try_complete_tasks(struct hif_softc *scn)
 		if (++task_drain_wait_cnt > HIF_TASK_DRAIN_WAIT_CNT) {
 			hif_err("pending tasklets %d grp tasklets %d work %d oom work %d",
 				tasklet, grp_tasklet, work, oom_work);
-#if defined(CONFIG_PCIE_QCOM_VERMEER_DRV) && defined(QCA_WIFI_KIWI) && \
-	defined(FEATURE_HAL_DELAYED_REG_WRITE)
-			if (!tasklet && !grp_tasklet && work)
-				return QDF_STATUS_E_FAULT;
-#endif
 			/*
 			 * There is chance of OOM thread getting scheduled
 			 * continuously or execution get delayed during low
@@ -1594,20 +1654,11 @@ QDF_STATUS hif_try_complete_dp_tasks(struct hif_opaque_softc *hif_ctx)
 	uint32_t task_drain_wait_cnt = 0;
 	int grp_tasklet = 0, work = 0;
 
-#if defined(CONFIG_PCIE_QCOM_VERMEER_DRV) && defined(QCA_WIFI_KIWI) && \
-	defined(FEATURE_HAL_DELAYED_REG_WRITE)
-	hal_vermeer_kick_writes(scn->hal_soc);
-#endif
 	while ((grp_tasklet = hif_get_num_active_grp_tasklets(scn)) ||
 	       (work = hif_get_num_pending_work(scn))) {
 		if (++task_drain_wait_cnt > HIF_TASK_DRAIN_WAIT_CNT) {
 			hif_err("pending grp tasklets %d work %d",
 				grp_tasklet, work);
-#if defined(CONFIG_PCIE_QCOM_VERMEER_DRV) && defined(QCA_WIFI_KIWI) && \
-	defined(FEATURE_HAL_DELAYED_REG_WRITE)
-			if (!grp_tasklet && work)
-				return QDF_STATUS_E_FAULT;
-#endif
 			QDF_DEBUG_PANIC("Complete tasks takes more than %u ms: grp tasklets %d work %d",
 					HIF_TASK_DRAIN_WAIT_CNT * 10,
 					grp_tasklet, work);
@@ -2121,7 +2172,7 @@ static QDF_STATUS hif_hal_detach(struct hif_softc *scn)
 	defined(QCA_WIFI_KIWI) || defined(QCA_WIFI_QCN9224) || \
 	defined(QCA_WIFI_QCA9574)) || defined(QCA_WIFI_QCA5332) || \
 	defined(QCA_WIFI_WCN7750) || defined(QCA_WIFI_QCA5424) || \
-	defined(QCA_WIFI_QCC2072)
+	defined(QCA_WIFI_QCC2072) || defined(QCA_WIFI_WCN8750)
 static QDF_STATUS hif_hal_attach(struct hif_softc *scn)
 {
 	if (ce_srng_based(scn)) {
@@ -2559,6 +2610,12 @@ int hif_get_device_type(uint32_t device_id,
 		*hif_type = HIF_TYPE_WCN7750;
 		*target_type = TARGET_TYPE_WCN7750;
 		hif_info(" *********** WCN7750 *************");
+		break;
+
+	case WCN8750_DEVICE_ID:
+		*hif_type = HIF_TYPE_WCN8750;
+		*target_type = TARGET_TYPE_WCN8750;
+		hif_info(" *********** WCN8750 *************");
 		break;
 
 	case QCC2072_DEVICE_ID:
@@ -3031,29 +3088,6 @@ void hif_prealloc_put_multi_pages(struct hif_softc *scn, uint32_t desc_type,
 }
 #endif
 
-/**
- * hif_batch_send() - API to access hif specific function
- * ce_batch_send.
- * @osc: HIF Context
- * @msdu: list of msdus to be sent
- * @transfer_id: transfer id
- * @len: downloaded length
- * @sendhead:
- *
- * Return: list of msds not sent
- */
-qdf_nbuf_t hif_batch_send(struct hif_opaque_softc *osc, qdf_nbuf_t msdu,
-		uint32_t transfer_id, u_int32_t len, uint32_t sendhead)
-{
-	void *ce_tx_hdl = hif_get_ce_handle(osc, CE_HTT_TX_CE);
-
-	if (!ce_tx_hdl)
-		return NULL;
-
-	return ce_batch_send((struct CE_handle *)ce_tx_hdl, msdu, transfer_id,
-			len, sendhead);
-}
-qdf_export_symbol(hif_batch_send);
 
 /**
  * hif_update_tx_ring() - API to access hif specific function
@@ -3072,28 +3106,6 @@ void hif_update_tx_ring(struct hif_opaque_softc *osc, u_int32_t num_htt_cmpls)
 qdf_export_symbol(hif_update_tx_ring);
 
 
-/**
- * hif_send_single() - API to access hif specific function
- * ce_send_single.
- * @osc: HIF Context
- * @msdu : msdu to be sent
- * @transfer_id: transfer id
- * @len : downloaded length
- *
- * Return: msdu sent status
- */
-QDF_STATUS hif_send_single(struct hif_opaque_softc *osc, qdf_nbuf_t msdu,
-			   uint32_t transfer_id, u_int32_t len)
-{
-	void *ce_tx_hdl = hif_get_ce_handle(osc, CE_HTT_TX_CE);
-
-	if (!ce_tx_hdl)
-		return QDF_STATUS_E_NULL_VALUE;
-
-	return ce_send_single((struct CE_handle *)ce_tx_hdl, msdu, transfer_id,
-			len);
-}
-qdf_export_symbol(hif_send_single);
 #endif
 
 /**
@@ -3510,7 +3522,10 @@ hif_affinity_mgr_set_qrg_irq_affinity(struct hif_softc *scn, uint32_t irq,
 				      qdf_cpu_mask *cpu_mask)
 {
 	struct hif_cpu_affinity *cfg;
-
+	if (hif_affinity_override_enabled(scn)) {
+		hif_info_rl("Skip affinity mgr: affn override enabled");
+		return QDF_STATUS_SUCCESS;
+	}
 	if (!scn->affinity_mgr_supported)
 		return hif_irq_set_affinity_hint(irq, cpu_mask);
 
@@ -3604,3 +3619,25 @@ void hif_set_load_balance_enabled_flag(struct hif_opaque_softc *hif_ctx)
 	scn->is_load_balance_enabled = true;
 }
 #endif
+
+#ifdef WLAN_DP_AFFINITY_OVERRIDE_FEATURE
+void hif_set_affn_override_enabled(struct hif_opaque_softc *hif_ctx, bool value)
+{
+	struct hif_softc *scn = HIF_GET_SOFTC(hif_ctx);
+
+	scn->is_affinity_override_enabled = value;
+}
+#endif
+
+/**
+ * hif_set_target_access_allowed() - Set target access value
+ * @access_allowed: True if access to target is allowed false otherwise
+ *
+ * Return: None
+ */
+void hif_set_target_access_allowed(bool access_allowed)
+{
+	g_target_access_allowed = access_allowed;
+
+	hif_info("Target access allowed: %u", access_allowed);
+}

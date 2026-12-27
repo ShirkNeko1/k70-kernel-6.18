@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2011-2020 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -512,6 +512,12 @@ static void htt_t2h_lp_msg_handler(void *context, qdf_nbuf_t htt_t2h_msg,
 	{
 		uint8_t cookie;
 		uint8_t *stats_info_list;
+
+		if (qdf_nbuf_len(htt_t2h_msg) < (4 * sizeof(*msg_word))) {
+			qdf_print("invalid nbuff len");
+			WARN_ON(1);
+			break;
+		}
 
 		cookie = *(msg_word + 1);
 
@@ -1098,11 +1104,12 @@ void htt_t2h_msg_handler(void *context, HTC_PACKET *pkt)
  * @context: HTT context
  * @cmpl_msdus: netbuf completions
  * @num_cmpls: number of completions to be handled
+ * @ce_id: copy engine id
  *
  * Return: None
  */
 void htt_t2h_msg_handler_fast(void *context, qdf_nbuf_t *cmpl_msdus,
-			      uint32_t num_cmpls)
+			      uint32_t num_cmpls, unsigned int ce_id)
 {
 	struct htt_pdev_t *pdev = (struct htt_pdev_t *)context;
 	qdf_nbuf_t htt_t2h_msg;

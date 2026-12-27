@@ -72,6 +72,10 @@
  * @WLAN_EAP_SUCCESS: EAP success
  * @WLAN_EAP_FAILURE: EAP failure
  * @WLAN_CUSTOM_LOG: Additional WLAN logs
+ * @WLAN_ST_PREP_REQ: ST prep request frame
+ * @WLAN_ST_PREP_RESP: ST prep response frame
+ * @WLAN_ST_EXEC_REQ: ST exec request frame
+ * @WLAN_ST_EXEC_RESP: ST exec response frame
  * @WLAN_TAG_MAX: MAX tag
  */
 enum wlan_main_tag {
@@ -115,6 +119,10 @@ enum wlan_main_tag {
 	WLAN_EAP_SUCCESS,
 	WLAN_EAP_FAILURE,
 	WLAN_CUSTOM_LOG,
+	WLAN_ST_PREP_REQ,
+	WLAN_ST_PREP_RESP,
+	WLAN_ST_EXEC_REQ,
+	WLAN_ST_EXEC_RESP,
 	/* Keep at last */
 	WLAN_TAG_MAX,
 };
@@ -543,6 +551,13 @@ enum wlan_diag_disconnect_reason {
  * to STA not able to move to the channel mentioned by the AP in CSA.
  * @WLAN_DIAG_DISCONNECT_REASON_USER_TRIGGERED: User triggered
  * disconnection
+ * @WLAN_DIAG_DISCONNECT_REASON_KEY_FAIL_TO_INSTALL: key fail to install reason
+ * code
+ * @WLAN_DIAG_DISCONNECT_REASON_FW_TRIGGERED_LINK_SWITCH: Link Switch from
+ * active to standby link
+ * @WLAN_DIAG_DISCONNECT_REASON_HOST_TRIGGERED_LINK_DELETE: Dynamic link
+ * removal
+ * @WLAN_DIAG_DISCONNECT_REASON_OCI_MISMATCH: Reason OCI Mismatch happens
  */
 enum wlan_diag_disconnect_reason_internal  {
 	WLAN_DIAG_DISCONNECT_REASON_UNSPECIFIED = 0,
@@ -562,6 +577,10 @@ enum wlan_diag_disconnect_reason_internal  {
 	WLAN_DIAG_DISCONNECT_REASON_BEACON_MISS_FAILURE = 14,
 	WLAN_DIAG_DISCONNECT_REASON_CHANNEL_SWITCH_FAILURE = 15,
 	WLAN_DIAG_DISCONNECT_REASON_USER_TRIGGERED = 16,
+	WLAN_DIAG_DISCONNECT_REASON_KEY_FAIL_TO_INSTALL = 17,
+	WLAN_DIAG_DISCONNECT_REASON_FW_TRIGGERED_LINK_SWITCH = 18,
+	WLAN_DIAG_DISCONNECT_REASON_HOST_TRIGGERED_LINK_DELETE = 19,
+	WLAN_DIAG_DISCONNECT_REASON_OCI_MISMATCH = 20
 };
 
 /**
@@ -1139,6 +1158,17 @@ struct wlan_diag_packet_info {
 	uint32_t reserved:24;
 } qdf_packed;
 
+/**
+ * struct wlan_diag_packet - Packets info
+ * @pkt_info: Data packets related info
+ * @instance_id: instance id of wlan_diag_packet_info
+ *
+ */
+struct wlan_diag_packet {
+	struct wlan_diag_packet_info pkt_info;
+	uint8_t instance_id;
+};
+
 #define DIAG_CONN_VERSION 1
 
 /**
@@ -1684,7 +1714,7 @@ void wlan_connectivity_mlo_setup_event(struct wlan_objmgr_vdev *vdev,
  * @t2lm_status: T2LM response status code. Refer enum wlan_t2lm_resp_frm_type
  * @tx_status: TX status
  * @band: diag band on which frame was transmitted/received
- * @is_rx: Flag to inidcate packet being received
+ * @is_rx: Flag to indicate packet being received
  * @subtype: Determine whether the evnt sent is for t2lm request
  * or t2lm response
  *

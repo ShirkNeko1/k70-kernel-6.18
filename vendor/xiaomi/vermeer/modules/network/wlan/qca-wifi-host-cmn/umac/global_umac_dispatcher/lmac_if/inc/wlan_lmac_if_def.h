@@ -42,6 +42,8 @@
 #include "wlan_crypto_global_def.h"
 #include "wifi_pos_public_struct.h"
 
+struct wmi_rtt_peer_meas_req_cmd_params;
+
 #ifdef WLAN_CFR_ENABLE
 #include "wlan_cfr_utils_api.h"
 #endif
@@ -84,6 +86,8 @@ struct module_ring_params;
 /*Forward declaration for dbr_module_config */
 struct dbr_module_config;
 #endif
+/* Forward declaration for qsh_stats_event */
+struct qsh_stats_event;
 
 #ifdef FEATURE_WLAN_TDLS
 #include "wlan_tdls_public_structs.h"
@@ -143,6 +147,13 @@ typedef struct wake_lock_stats stats_wake_lock;
 typedef struct big_data_stats_event stats_big_data_stats_event;
 
 /**
+ * typedef stats_cp_stats_power_datapath_info - Definition of power datapath
+ * cp stats
+ * Define cp_stats_power_datapath_info from external cp stats component to
+ * stats_cp_stats_power_datapath_info
+ */
+typedef struct cp_stats_power_datapath_info stats_cp_stats_power_datapath_info;
+/**
  * struct wlan_lmac_if_cp_stats_tx_ops - defines southbound tx callbacks for
  * control plane statistics component
  * @cp_stats_attach: function pointer to register events from FW
@@ -162,6 +173,13 @@ typedef struct big_data_stats_event stats_big_data_stats_event;
  * @send_req_big_data_stats: Function pointer to send big data stats
  * @send_req_telemetry_cp_stats: API to send stats request to wmi
  * @send_cstats_enable: Sends Pdev set param command to enable chipset stats
+ * @send_req_power_datapath_stats: Sends power datapath stats request
+ * @send_req_qsh_stats: Sends qsh scan stats request to FW
+ * @send_req_coex_stats: Send coex stats request to FW
+ * @is_ctas_plim_indication_supported: Check FW support for C-TAS PLIM
+ * @send_tas_mode: send tas mode to firmware
+ * @send_get_avg_tx_power: send get_avg_tx_power request to firmware
+ * @send_get_tx_power_calling: send get_tx_power_calling request to firmware
  */
 struct wlan_lmac_if_cp_stats_tx_ops {
 	QDF_STATUS (*cp_stats_attach)(struct wlan_objmgr_psoc *psoc);
@@ -198,6 +216,27 @@ struct wlan_lmac_if_cp_stats_tx_ops {
 	QDF_STATUS (*send_cstats_enable)(struct wlan_objmgr_psoc *psoc,
 					 uint32_t param_val, uint8_t mac_id);
 #endif
+#ifdef WLAN_FEATURE_POWER_STATISTICS
+	QDF_STATUS (*send_req_power_datapath_stats)(
+					struct wlan_objmgr_psoc *psoc,
+					struct request_info *req);
+#endif
+#ifdef WLAN_FEATURE_QSH_SCAN
+	QDF_STATUS (*send_req_qsh_stats)(
+					struct wlan_objmgr_psoc *psoc,
+					struct request_info *req);
+#endif
+	QDF_STATUS (*send_req_coex_stats)(struct wlan_objmgr_psoc *psoc);
+#ifdef WLAN_FEATURE_CTAS
+	bool (*is_ctas_plim_indication_supported)(
+					struct wlan_objmgr_psoc *psoc);
+	QDF_STATUS (*send_tas_mode)(struct wlan_objmgr_psoc *psoc,
+				    enum host_tas_direction direction);
+	QDF_STATUS (*send_get_avg_tx_power)(struct wlan_objmgr_psoc *psoc,
+					    uint32_t dsi_id);
+	QDF_STATUS (*send_get_tx_power_calling)(struct wlan_objmgr_psoc *psoc,
+						uint32_t dsi_id);
+#endif /* WLAN_FEATURE_CTAS */
 };
 
 /**
@@ -207,7 +246,9 @@ struct wlan_lmac_if_cp_stats_tx_ops {
  * @process_stats_event: function pointer to process stats event
  * @process_infra_stats_event:
  * @process_big_data_stats_event:
+ * @process_power_datapath_stats_event:
  * @twt_get_session_param_resp:
+ * @process_scan_stats_event: function pointer to process qsh stats event
  */
 struct wlan_lmac_if_cp_stats_rx_ops {
 	QDF_STATUS (*cp_stats_rx_event_handler)(struct wlan_objmgr_vdev *vdev);
@@ -223,9 +264,18 @@ struct wlan_lmac_if_cp_stats_rx_ops {
 					struct wlan_objmgr_psoc *psoc,
 					stats_big_data_stats_event *ev);
 #endif
+#ifdef WLAN_FEATURE_POWER_STATISTICS
+	QDF_STATUS (*process_power_datapath_stats_event)(
+			struct wlan_objmgr_psoc *psoc,
+			stats_cp_stats_power_datapath_info *event);
+#endif
 #if defined(WLAN_SUPPORT_TWT) && defined(WLAN_TWT_CONV_SUPPORTED)
 	QDF_STATUS (*twt_get_session_param_resp)(struct wlan_objmgr_psoc *psoc,
 					struct twt_session_stats_info *params);
+#endif
+#ifdef WLAN_FEATURE_QSH_SCAN
+	QDF_STATUS (*process_scan_stats_event)(struct wlan_objmgr_psoc *psoc,
+					       struct qsh_stats_event *event);
 #endif
 };
 #endif
@@ -239,6 +289,8 @@ struct wlan_lmac_if_cp_stats_rx_ops {
  * @dcs_cmd_send_for_vdev: Function to send dcs command for vdev to FW
  * @dcs_vdev_support: Function to check whether firmware supports vdev level
  * dcs or not
+ * @dcs_two_vdev_support: Function to check whether firmware supports two
+ * vdev dcs or not
  */
 struct wlan_target_if_dcs_tx_ops {
 	QDF_STATUS (*dcs_attach)(struct wlan_objmgr_psoc *psoc);
@@ -251,6 +303,7 @@ struct wlan_target_if_dcs_tx_ops {
 					    uint8_t vdev_id,
 					    uint32_t dcs_enable);
 	bool (*dcs_vdev_support)(struct wlan_objmgr_psoc *psoc);
+	bool (*dcs_two_vdev_support)(struct wlan_objmgr_psoc *psoc);
 };
 
 /**
@@ -527,6 +580,8 @@ enum wlan_mlme_cfg_id;
  * @vdev_peer_set_param_send: API to send peer param to FW
  * @sap_suspend_param_send: API to send SAP vdev suspend param
  * @is_sap_suspend_support_enabled: API to check SAP vdev suspend support
+ * @vdev_tm_param_send: API to send traffic monitoring params
+ * @mlme_vdev_rt_lock_release: API to release rl lock
  */
 struct wlan_lmac_if_mlme_tx_ops {
 	uint32_t (*get_wifi_iface_id) (struct wlan_objmgr_pdev *pdev);
@@ -640,6 +695,11 @@ QDF_STATUS (*vdev_send_set_mac_addr)(struct qdf_mac_addr mac_addr,
 				struct vdev_suspend_params *param);
 	bool (*is_sap_suspend_support_enabled)
 				(struct wlan_objmgr_vdev *vdev);
+	QDF_STATUS (*vdev_tm_param_send)
+				(struct wlan_objmgr_vdev *vdev,
+				 struct traffic_monitoring_params *param);
+	QDF_STATUS (*mlme_vdev_rt_lock_release)(
+				struct wlan_objmgr_vdev *vdev);
 
 };
 
@@ -876,6 +936,9 @@ struct wlan_lmac_if_wifi_radar_tx_ops {
  * @cfr_config_rcc: Function to set the Repetitive channel capture params
  * @cfr_start_lut_timer: Function to start timer to flush aged-out LUT entries
  * @cfr_stop_lut_timer: Function to stop timer to flush aged-out LUT entries
+ * @cfr_start_report_interval_timer: Function to start timer to send last entry
+ * @cfr_stop_report_interval_timer: Function to stop timer to stop send
+ * last entry
  * @cfr_default_ta_ra_cfg: Function to configure default values for TA_RA mode
  * @cfr_dump_lut_enh: Function to dump LUT entries
  * @cfr_rx_tlv_process: Function to process PPDU status TLVs
@@ -900,6 +963,8 @@ struct wlan_lmac_if_cfr_tx_ops {
 				     struct cfr_rcc_param *params);
 	void (*cfr_start_lut_timer)(struct wlan_objmgr_pdev *pdev);
 	void (*cfr_stop_lut_timer)(struct wlan_objmgr_pdev *pdev);
+	void (*cfr_start_report_interval_timer)(struct wlan_objmgr_pdev *pdev);
+	void (*cfr_stop_report_interval_timer)(struct wlan_objmgr_pdev *pdev);
 	void (*cfr_default_ta_ra_cfg)(struct cfr_rcc_param *params,
 				      bool allvalid, uint16_t reset_cfg);
 	void (*cfr_dump_lut_enh)(struct wlan_objmgr_pdev *pdev);
@@ -1047,6 +1112,8 @@ struct wlan_lmac_if_iot_sim_tx_ops {
  *                                    request buffer.
  * @send_rtt_pasn_auth_status: Send PASN peers authentication status
  * @send_rtt_pasn_deauth: Send PASN peer deauth command
+ * @send_rtt_peer_meas_req: Send peer measurement request command to FW
+ * @send_rtt_peer_meas_cancel: Send peer measurement cancel command to FW
  */
 struct wlan_lmac_if_wifi_pos_tx_ops {
 	QDF_STATUS (*wifi_pos_register_events)(struct wlan_objmgr_psoc *psoc);
@@ -1069,6 +1136,12 @@ struct wlan_lmac_if_wifi_pos_tx_ops {
 			 struct wlan_pasn_auth_status *data);
 	QDF_STATUS (*send_rtt_pasn_deauth)(struct wlan_objmgr_psoc *psoc,
 					   struct qdf_mac_addr *peer_mac);
+	QDF_STATUS (*send_rtt_peer_meas_req)(
+			struct wlan_objmgr_psoc *psoc,
+			struct wmi_rtt_peer_meas_req_cmd_params *params);
+	QDF_STATUS (*send_rtt_peer_meas_cancel)(
+			struct wlan_objmgr_psoc *psoc,
+			uint32_t req_id);
 };
 #endif
 
@@ -1135,6 +1208,10 @@ struct sta_uapsd_trig_params;
  * @set_offchan_mode: function to set tdls offchannel mode
  * @tdls_reg_ev_handler: function to register for tdls events
  * @tdls_unreg_ev_handler: function to unregister for tdls events
+ * @request_stats_info: function to send WMI_REQUEST_STATS_INFO_CMDID to FW;
+ *                      @vdev_id identifies the STA vdev; @enable=1 starts FW
+ *                      TDLS stats collection (SCC only). FW handles disable
+ *                      automatically on disconnect/MCC.
  *
  * tdls module uses these functions to avail ol/da lmac services
  */
@@ -1149,6 +1226,8 @@ struct wlan_lmac_if_tdls_tx_ops {
 					 void *arg);
 	QDF_STATUS (*tdls_unreg_ev_handler) (struct wlan_objmgr_psoc *psoc,
 					    void *arg);
+	QDF_STATUS (*request_stats_info)(struct wlan_objmgr_psoc *psoc,
+					 uint8_t vdev_id, uint32_t enable);
 };
 
 /* fwd declarations for tdls rx ops */
@@ -1534,6 +1613,7 @@ struct wlan_lmac_if_green_ap_tx_ops {
 #ifdef FEATURE_COEX
 struct coex_config_params;
 struct coex_multi_config;
+struct wlan_mlme_nss_chains;
 
 /**
  * struct wlan_lmac_if_coex_tx_ops - south bound tx function pointers for coex
@@ -1541,6 +1621,8 @@ struct coex_multi_config;
  * @coex_multi_config_send: function pointer to send multiple coex config to fw
  * @coex_get_multi_config_support: function pointer to get multiple coex config
  * support or not
+ * @vdev_nss_chains_params_send: function pointer to send N79 vdev nss/chains
+ * config to fw
  */
 struct wlan_lmac_if_coex_tx_ops {
 	QDF_STATUS (*coex_config_send)(struct wlan_objmgr_pdev *pdev,
@@ -1548,6 +1630,10 @@ struct wlan_lmac_if_coex_tx_ops {
 	QDF_STATUS (*coex_multi_config_send)(struct wlan_objmgr_pdev *pdev,
 					     struct coex_multi_config *param);
 	bool (*coex_get_multi_config_support)(struct wlan_objmgr_psoc *psoc);
+	QDF_STATUS (*vdev_nss_chains_params_send)(
+				struct wlan_objmgr_psoc *psoc,
+				uint8_t vdev_id,
+				struct wlan_mlme_nss_chains *params);
 };
 #endif
 
@@ -1577,7 +1663,7 @@ struct wlan_lmac_if_dbam_rx_ops {
 
 /**
  * struct wlan_lmac_if_sched_mode_rx_ops - defines southbound rx callback for
- * sched mode of deteministic scheduler
+ * sched mode of deterministic scheduler
  * @sched_mode_probe_resp_handler: function pointer to rx sched mode response
  * event from FW.
  */
@@ -1612,6 +1698,8 @@ struct wlan_lmac_if_ipa_tx_ops {
 	QDF_STATUS (*ipa_intrabss_control_req)(
 				struct wlan_objmgr_psoc *psoc,
 				struct ipa_intrabss_control_params *req);
+	QDF_STATUS (*ipa_l3_hdr_padding_cfg_req)(struct wlan_objmgr_psoc *psoc,
+						 bool enable);
 };
 #endif
 /**
@@ -1714,6 +1802,8 @@ struct wlan_lmac_if_son_rx_ops {
  * @send_link_reconfig_req_params_cmd: send link reconfig command to FW
  * @send_mlo_ttlm_complete_cmd: Send TTLM complete cmd to FW
  * @send_wsi_link_info_cmd: send WSI link stats to FW
+ * @unified_connect_disconnect_enabled: check whether unified_connect_disconnect
+ *                                      FW service cap is enabled or not
  */
 struct wlan_lmac_if_mlo_tx_ops {
 	QDF_STATUS (*register_events)(struct wlan_objmgr_psoc *psoc);
@@ -1764,6 +1854,8 @@ struct wlan_lmac_if_mlo_tx_ops {
 				struct wlan_objmgr_pdev *pdev,
 				struct mlo_wsi_link_stats *param);
 
+	bool (*unified_connect_disconnect_enabled)(
+				struct wlan_objmgr_psoc *psoc);
 };
 
 typedef void (*trace_link_set_active_cb_type)(
@@ -1843,6 +1935,8 @@ struct wlan_lmac_if_mlo_rx_ops {
  * @nudge_req: function pointer to send TWT nudge dialog command to FW
  * @set_ac_param: function pointer to send TWT access category param to FW
  * @unavailability_mode: Function pointer to send TWT unavailability mode to FW
+ * @p2p_chan_usage_unavail: Function pointer to send P2P channel usage
+ * unavailability request to FW
  * @register_events: function pointer to register events from FW
  * @deregister_events: function pointer to deregister events from FW
  */
@@ -1866,6 +1960,9 @@ struct wlan_lmac_if_twt_tx_ops {
 	QDF_STATUS (*unavailability_mode)(struct wlan_objmgr_psoc *psoc,
 					  struct wlan_objmgr_vdev *vdev,
 					  bool unavailability_mode);
+	QDF_STATUS (*p2p_chan_usage_unavail)(
+			struct wlan_objmgr_psoc *psoc,
+			struct twt_p2p_chan_usage_unavail_params *params);
 	QDF_STATUS (*register_events)(struct wlan_objmgr_psoc *psoc);
 	QDF_STATUS (*deregister_events)(struct wlan_objmgr_psoc *psoc);
 };
@@ -2192,7 +2289,6 @@ struct wlan_lmac_if_mgmt_txrx_rx_ops {
  * @reg_get_current_regdomain:
  * @reg_enable_dfs_channels:
  * @reg_modify_pdev_chan_range:
- * @reg_update_pdev_wireless_modes:
  * @reg_is_range_only6g:
  * @reg_is_range_overlap_6g:
  * @reg_disable_chan_coex:
@@ -2259,11 +2355,6 @@ struct wlan_lmac_if_reg_rx_ops {
 #endif
 	QDF_STATUS (*reg_enable_dfs_channels)(struct wlan_objmgr_pdev *pdev,
 					      bool dfs_enable);
-	QDF_STATUS (*reg_modify_pdev_chan_range)(struct
-						 wlan_objmgr_pdev *pdev);
-	QDF_STATUS
-	(*reg_update_pdev_wireless_modes)(struct wlan_objmgr_pdev *pdev,
-					  uint64_t wireless_modes);
 	bool
 	(*reg_is_range_only6g)(qdf_freq_t low_freq, qdf_freq_t high_freq);
 	bool
@@ -2546,6 +2637,8 @@ struct wlan_lmac_if_wifi_radar_rx_ops {
  * struct wlan_lmac_if_cfr_rx_ops - CFR south bound rx function pointers
  * @cfr_support_set: Set the CFR support based on FW advert
  * @cfr_info_send: Send cfr info to upper layers
+ * @cfr_info_send_v3: cfr info for version 3
+ * @cfr_send_stop: cfr stop cb
  * @cfr_capture_count_support_set: Set the capture_count support based on FW
  * advert
  * @cfr_mo_marking_support_set: Set MO marking supported based on FW advert
@@ -2556,6 +2649,12 @@ struct wlan_lmac_if_cfr_rx_ops {
 	uint32_t (*cfr_info_send)(struct wlan_objmgr_pdev *pdev, void *head,
 				  size_t hlen, void *data, size_t dlen,
 				  void *tail, size_t tlen);
+	uint32_t (*cfr_info_send_v3)(struct wlan_objmgr_pdev *pdev,
+				     struct csi_cfr_header header,
+				     void *data, size_t dlen,
+				     struct cfr_info_v3 cfr_info);
+	uint32_t (*cfr_send_stop)(struct wlan_objmgr_pdev *pdev,
+				  uint32_t reason);
 	QDF_STATUS (*cfr_capture_count_support_set)(
 			struct wlan_objmgr_psoc *psoc, uint32_t value);
 	QDF_STATUS (*cfr_mo_marking_support_set)(struct wlan_objmgr_psoc *psoc,
@@ -2633,6 +2732,8 @@ struct wlan_lmac_if_iot_sim_rx_ops {
  * confirm event for PASN Peer.
  * @wifi_pos_ranging_peer_delete_cb: Ranging peer delete handle function
  * pointer.
+ * @wifi_pos_rtt_peer_meas_report_cb: Callback to handle RTT peer measurement
+ * report event.
  * @wifi_pos_vdev_delete_all_ranging_peers_rsp_cb: Callback to handle vdev
  * delete all ranging peers response
  * @wifi_pos_vdev_delete_all_ranging_peers_cb: Delete all ranging peers for
@@ -2655,6 +2756,9 @@ struct wlan_lmac_if_wifi_pos_rx_ops {
 			(struct wlan_objmgr_psoc *psoc,
 			 struct wlan_pasn_request *info,
 			 uint8_t vdev_id, uint8_t num_peers);
+	QDF_STATUS (*wifi_pos_rtt_peer_meas_report_cb)
+			(struct wlan_objmgr_psoc *psoc,
+			 struct wifi_pos_peer_meas_report *report);
 	QDF_STATUS (*wifi_pos_vdev_delete_all_ranging_peers_rsp_cb)
 			(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id);
 	QDF_STATUS (*wifi_pos_vdev_delete_all_ranging_peers_cb)
@@ -2925,6 +3029,8 @@ struct wlan_lmac_if_dfs_rx_ops {
 #endif
 };
 
+struct wlan_bss_op_res;
+
 /**
  * struct wlan_lmac_if_mlme_rx_ops: Function pointer to call MLME functions
  * @vdev_mgr_start_response: function to handle start response
@@ -2946,6 +3052,10 @@ struct wlan_lmac_if_dfs_rx_ops {
  * @vdev_mgr_quiet_offload: handle quiet status for given link mac addr or
  * mld addr and link id.
  * @vdev_mgr_csa_received: function to handle csa ie received event
+ * @vdev_mgr_unified_disconnect_rsp: function to handle unified disconnect rsp
+ * @vdev_mgr_unified_connect_response: Function to handle unified connect resp
+ * @vdev_mgr_oper_res_change_event: Function to deliver extracted VDEV operating
+ * parameters from FW event.
  */
 struct wlan_lmac_if_mlme_rx_ops {
 	QDF_STATUS (*vdev_mgr_start_response)(
@@ -2991,6 +3101,16 @@ struct wlan_lmac_if_mlme_rx_ops {
 	QDF_STATUS (*vdev_mgr_csa_received)(struct wlan_objmgr_psoc *psoc,
 					    uint8_t vdev_id,
 					    struct csa_offload_params *csa_event);
+
+	QDF_STATUS (*vdev_mgr_unified_disconnect_rsp)(struct wlan_objmgr_psoc *psoc,
+						      struct vdev_unified_disconnect_response *rsp);
+
+	QDF_STATUS (*vdev_mgr_unified_connect_response)(
+				struct wlan_objmgr_psoc *psoc,
+				struct vdev_unified_connect_response *rsp);
+	QDF_STATUS (*vdev_mgr_oper_res_change_event)
+				(struct wlan_objmgr_vdev *vdev,
+				 struct wlan_bss_op_res *params);
 };
 
 #ifdef WLAN_SUPPORT_GREEN_AP

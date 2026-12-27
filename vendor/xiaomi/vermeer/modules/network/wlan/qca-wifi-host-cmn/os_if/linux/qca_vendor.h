@@ -44,7 +44,8 @@
  * This document describes all of the attributes used in the vendor command
  * QCA_NL80211_VENDOR_SUBCMD_SET_WIFI_CONFIGURATION to configure the number of
  * spatial streams (NSS) and the number of chains used for transmitting (TX) and
- * receiving (RX) the data.
+ * receiving (RX) the data and define corresponding attributes to enable/disable
+ * TX power limit.
  *
  * Global NSS configuration - Applies to all bands (2.4 GHz and 5/6 GHz)
  * The following attributes are used to dynamically configure the number of
@@ -84,6 +85,10 @@
  * @QCA_WLAN_VENDOR_ATTR_CONFIG_TX_NSS_5GHZ: Configure TX_NSS in 5 or 6 GHz band
  * @QCA_WLAN_VENDOR_ATTR_CONFIG_RX_NSS_5GHZ: Configure RX_NSS in 5 or 6 GHz band
  *
+ * To effectively clear or reset the NSS configuration, user-space can set the
+ * attribute to 0xFF or 255, allowing the driver to apply the default NSS
+ * configuration.
+ *
  * Global chain configuration - Applies to all bands (2.4 GHz and 5/6 GHz)
  * The following attributes are used to dynamically configure the number of
  * chains to be used for transmitting or receiving the data in the 2.4 GHz and
@@ -119,6 +124,35 @@
  * @QCA_WLAN_VENDOR_ATTR_CONFIG_NUM_RX_CHAINS_5GHZ: The number of chains to be
  * used for receiving the data in the 5/6 GHz band.
  *
+ * To effectively clear or reset the chain configuration, user-space can set
+ * the attribute to 0xFF or 255, allowing the driver to apply the default chain
+ * configuration.
+ *
+ * Global chain-mask configuration - Applies to 2.4 GHz or 5/6 GHz band
+ * The following band specific attributes are used to dynamically configure the
+ * global chain masks (e.g., 0x1 for Chain 0, 0x2 for Chain 1, 0x4 for Chain 2)
+ * to be used for transmitting the data in the 2.4 GHz or 5/6 GHz band.
+ *
+ * These attributes can be used independently.
+ * This configuration is allowed when the driver is active.
+ * The driver/firmware will intersect (AND operation) the newly configured
+ * global TX chain mask with other chain configurations (e.g., the global
+ * chain-mask configuration, global chain configuration, and per band chain
+ * configuration) to determine the final active chain mask.
+ *
+ * If the intersection of these configurations results in no available chains,
+ * the driver/firmware will reject the configuration attempt.
+ *
+ * To effectively clear or reset the chain mask configuration, user-space
+ * can set the attribute to a bitmask representing all available chains
+ * (i.e., 0xFF or 255), allowing the driver to apply the default chain mask
+ * configuration.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_CONFIG_TX_CHAIN_MASK_2GHZ: Bitmask of chains to be used
+ * for transmitting the data in the 2.4 GHz band.
+ * @QCA_WLAN_VENDOR_ATTR_CONFIG_TX_CHAIN_MASK_5GHZ: Bitmask of chains to be used
+ * for transmitting the data in the 5/6 GHz band.
+ *
  * The following scenarios capture how the driver process the configuration when
  * different TX/RX NSS and chain config attributes are used in the command.
  *
@@ -150,6 +184,10 @@
  * Case 8: Case 5 + Case 7 - Per band TX,RX NSS and chains are configured.
  *
  * Case 9: Case 2 + Case 8 - Per band TX,RX NSS and chains are configured.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_CONFIG_TX_POWER_LIMIT_ENABLE: Enables firmware to
+ * apply TX power limits from Board Data File (BDF) across all bands and
+ * interfaces when set.
  */
 
 /**
@@ -674,15 +712,6 @@
  *	enable/disable mDNS offload to the firmware. The attributes used with
  *	this command are defined in enum qca_wlan_vendor_attr_mdns_offload.
  *
- * @QCA_NL80211_VENDOR_SUBCMD_DIAG_DATA: Driver uses this command to send
- *	important debug events that are required for various issues. The
- *	attributes used with this command are defined in
- *	enum qca_wlan_vendor_attr_diag.
- *	This command is defined for temporary usage until this interface is
- *	moved to the existing diag infra with cnss diag events. This command
- *	will be deprecated soon and it is not recommended to do any further
- *	enhancements to this command.
- *
  * @QCA_NL80211_VENDOR_SUBCMD_SET_MONITOR_MODE: This vendor subcommand is used
  *     to set packet monitor mode that aims to send the specified set of TX and
  *     RX frames on the current client interface to an active monitor interface.
@@ -1125,12 +1154,90 @@
  *	The attributes used with this command/event are defined in
  *	enum qca_wlan_vendor_attr_iq_data_inference.
  *
+ * @QCA_NL80211_VENDOR_SUBCMD_LINK_STATE_CHANGE: Vendor subcommand used to
+ *	notify the userspace about the current active and inactive links
+ *	among the affiliated MLO links, whenever there is a change in the
+ *	state of any of the links along with the reason.
+ *	The attributes used in this event are defined in the
+ *	enum qca_wlan_vendor_attr_link_state_change.
+ *
+ * @QCA_NL80211_VENDOR_SUBCMD_P2P_SET_NOA: Vendor subcommand used to
+ *	enable/disable Notice of Absence (NoA) as a GO in a P2P connection.
+ *	The attributes used with this command are defined in
+ *	enum qca_wlan_vendor_attr_p2p_set_noa.
+ *
  * @QCA_NL80211_VENDOR_SUBCMD_FEATURE_CONFIG: Vendor subcommand used to control
  *     a specific feature enablement based on the OUI data and capabilities of
  *     the AP. The attributes used with this command are defined in
  *     enum qca_wlan_vendor_attr_feature_config.
+ *
+ * @QCA_NL80211_VENDOR_SUBCMD_GET_COEX_STATS: Vendor subcommand used to retrieve
+ *     Wi-Fi and other technologies (e.g., Bluetooth, UWB (Ultra-Wideband), MWS
+ *     (Modem Wireless System) coexistence statistics from the driver.
+ *
+ *     The attributes used with this command are defined in
+ *     enum qca_wlan_vendor_attr_coex_stats.
+ *
+ * @QCA_NL80211_VENDOR_SUBCMD_DCS_CONFIG: Vendor subcommand used to get or set
+ *     DCS (Dynamic Channel Selection) configuration parameters. This enables or
+ *     disables different types of interference mitigation. DCS monitors
+ *     wireless channels for periodic interference events, typically one event
+ *     per second, and automatically switches to a cleaner channel when
+ *     necessary. The attributes used with this command are defined in
+ *     enum qca_wlan_vendor_attr_dcs.
+ *
+ * @QCA_NL80211_VENDOR_SUBCMD_WLAN_HOST_TXRX_STATS: This vendor subcommand is
+ *     used to retrieve WLAN host driver side TX/RX statistics.
+ *     The attributes used with this command are defined in
+ *     enum qca_wlan_host_txrx_stats_attr.
+ * QCA_NL80211_VENDOR_SUBCMD_QSH_GET_STATS: Retrieves the Wi-Fi scan count from
+ *     the sensor (currently only scan count may be extended to include
+ *     additional statistics in the future), enabling analysis of power usage
+ *     related to QSH-driven scans.
+ *
+ * @QCA_NL80211_VENDOR_SUBCMD_EXTERNAL_AUTH: This vendor subcommand is used to
+ *	offload only the authentication process to wpa_supplicant in scenarios
+ *	where the SME is implemented in the driver.
+ *
+ *	Authentication frames are exchanged between the driver and
+ *	wpa_supplicant using %NL80211_CMD_FRAME, and the transmission status
+ *	of each frame is reported through %NL80211_CMD_FRAME_TX_STATUS. If the
+ *	authentication process results in establishing a PTKSA (e.g., EPPKE
+ *	authentication), wpa_supplicant stores the PTKSA in its internal cache.
+ *	After the final Authentication frame is successfully transmitted
+ *	(confirmed via %NL80211_CMD_FRAME_TX_STATUS), wpa_supplicant installs
+ *	the required temporal keys into the driver using %NL80211_CMD_NEW_KEY.
+ *	After completing the authentication process, wpa_supplicant will
+ *	indicate the success/failure status with the same command to the driver.
+ *
+ *	Upon successful authentication, the driver proceeds with association
+ *	phase and reports the connection result via %NL80211_CMD_CONNECT. If
+ *	association completes successfully, wpa_supplicant retrieves the KCK
+ *	and KEK from the PTKSA cache for use in PTK/GTK rekeying operations. If
+ *	the association fails, wpa_supplicant clears the PTKSA cache for this
+ *	session to avoid using stale key material.
+ *
+ *	wpa_supplicant advertises the authentication algorithms it supports for
+ *	this subcommand using %QCA_WLAN_VENDOR_ATTR_CONNECT_EXT_FEATURES via
+ *	%QCA_NL80211_VENDOR_SUBCMD_CONNECT_EXT.
+ *
+ *	The attributes used with this command are defined in
+ *	enum qca_wlan_vendor_attr_external_auth.
+ *
+ * @QCA_NL80211_VENDOR_SUBCMD_N79_COEX: Vendor subcommand to control
+ *	WLAN host behavior based on N79 band activity.
+ *	The WLAN host manages NSS/chain reduction, AP coordination, and
+ *	hysteresis timers internally. Mode-agnostic: works regardless of
+ *	connection state or device mode.
+ *
+ * @QCA_NL80211_VENDOR_SUBCMD_TAS: This vendor subcommand is used to manage
+ *	TAS (Time Average SAR) for Wi-Fi. The operation is selected via the
+ *	mandatory %QCA_WLAN_VENDOR_ATTR_TAS_OPERATION attribute; see
+ *	enum qca_wlan_tas_operation for the supported operations.
+ *
+ *	The attributes used with this command are defined in
+ *	enum qca_wlan_vendor_attr_tas.
  */
-
 enum qca_nl80211_vendor_subcmds {
 	QCA_NL80211_VENDOR_SUBCMD_UNSPEC = 0,
 	QCA_NL80211_VENDOR_SUBCMD_TEST = 1,
@@ -1409,14 +1516,55 @@ enum qca_nl80211_vendor_subcmds {
 	QCA_NL80211_VENDOR_SUBCMD_USD = 249,
 	QCA_NL80211_VENDOR_SUBCMD_CONNECT_EXT = 250,
 	QCA_NL80211_VENDOR_SUBCMD_SET_P2P_MODE = 251,
+	#ifdef OPLUS_BUG_STABILITY
+	// We need a common value to let this function work on different QCOM platform,
+	// which may have different SUBCMD defination, so assign a more larger number for
+	// OPLUS command
+	OPLUS_NL80211_VENDOR_SUBCMD_MODIFY_ACL = 1001,
+	OPLUS_NL80211_VENDOR_SUBCMD_SET_MAX_ASSOC = 1002,
+	OPLUS_NL80211_VENDOR_SUBCMD_SET_WIFI_CONFIGURATION = 1003,
+	#endif /* OPLUS_BUG_STABILITY */
 	QCA_NL80211_VENDOR_SUBCMD_CHAN_USAGE_REQ = 252,
 	QCA_NL80211_VENDOR_SUBCMD_GET_FW_SCAN_REPORT = 253,
 	QCA_NL80211_VENDOR_SUBCMD_IDLE_SHUTDOWN = 254,
 	/* 255..257 - reserved for QCA */
 	QCA_NL80211_VENDOR_SUBCMD_CLASSIFIED_FLOW_STATUS = 258,
 	QCA_NL80211_VENDOR_SUBCMD_IQ_DATA_INFERENCE = 260,
+	QCA_NL80211_VENDOR_SUBCMD_P2P_SET_NOA = 261,
+	QCA_NL80211_VENDOR_SUBCMD_LINK_STATE_CHANGE = 264,
 	QCA_NL80211_VENDOR_SUBCMD_FEATURE_CONFIG = 266,
+	QCA_NL80211_VENDOR_SUBCMD_GET_COEX_STATS = 267,
+	QCA_NL80211_VENDOR_SUBCMD_DCS_CONFIG = 269,
+	QCA_NL80211_VENDOR_SUBCMD_WLAN_HOST_TXRX_STATS = 271,
+	QCA_NL80211_VENDOR_SUBCMD_QSH_GET_STATS = 270,
+	QCA_NL80211_VENDOR_SUBCMD_EXTERNAL_AUTH = 273,
+	QCA_NL80211_VENDOR_SUBCMD_N79_COEX = 275,
+	QCA_NL80211_VENDOR_SUBCMD_TAS = 279,
 };
+
+#ifdef OPLUS_BUG_STABILITY
+// add for: OPLUS specific attr
+enum oplus_vendor_attr {
+	OPLUS_WLAN_VENDOR_ATTR_UNSPECIFIC = 0, /* cannot be use due to nla_parse() */
+	OPLUS_WLAN_VENDOR_ATTR_MAC_ADDR,
+	OPLUS_WLAN_VENDOR_ATTR_WETHER_BLOCK_CLIENT,
+	OPLUS_WLAN_VENDOR_ATTR_SAP_MAX_CLIENT_NUM,
+
+	//OPLUS_WIFI_VENDOR_EDIT_START
+	//Add for ULL TX 20M
+	OPLUS_WLAN_VENDOR_ATTR_CONFIG_MAX_TX_BANDWIDTH,
+
+	//#ifdef OPLUS_FEATURE_WIFI_BEAM_SWITCH
+	OPLUS_WLAN_VENDOR_ATTR_MONITOR_CHAIN_RSSI,
+	//#endif /* OPLUS_FEATURE_WIFI_BEAM_SWITCH */
+
+	//OPLUS_WIFI_VENDOR_EDIT_END
+	/* add attr above */
+	OPLUS_WLAN_VENDOR_ATTR_LAST,
+	OPLUS_WLAN_VENDOR_ATTR_MAX =
+	OPLUS_WLAN_VENDOR_ATTR_LAST - 1,
+};
+#endif /* OPLUS_BUG_STABILITY */
 
 enum qca_wlan_vendor_tos {
 	QCA_WLAN_VENDOR_TOS_BK = 0,
@@ -2291,6 +2439,24 @@ enum qca_wlan_vendor_attr {
 	 * This is an optional attribute.
 	 */
 	QCA_WLAN_VENDOR_ATTR_MLO_CAPABILITY_MAX_STR_LINK_COUNT = 45,
+
+	/* An array of unsigned 32-bit values used by
+	 * QCA_NL80211_VENDOR_SUBCMD_GET_CHAIN_RSSI command to report the switch
+	 * count for each antenna.
+	 */
+	QCA_WLAN_VENDOR_ATTR_ANT_SWITCH_COUNT = 46,
+
+	/* An array of unsigned 32-bit values used by
+	 * QCA_NL80211_VENDOR_SUBCMD_GET_CHAIN_RSSI command to report the active
+	 * duration (in seconds) of each antenna.
+	 */
+	QCA_WLAN_VENDOR_ATTR_ANT_DURATION = 47,
+
+	 /* An array of unsigned 32-bit values used by
+	  * QCA_NL80211_VENDOR_SUBCMD_GET_CHAIN_RSSI command to report the
+	  * current RSSI of each antenna.
+	  */
+	QCA_WLAN_VENDOR_ATTR_ANT_RSSI = 48,
 
 	/* keep last */
 	QCA_WLAN_VENDOR_ATTR_AFTER_LAST,
@@ -3340,6 +3506,69 @@ enum qca_wlan_vendor_attr_ll_stats_results {
 	 */
 	QCA_WLAN_VENDOR_ATTR_LL_STATS_MLO_LINK = 93,
 
+	/* Unsigned 32 bit value. It represents the number of MSDUs sent by the
+	 * driver that were retransmitted and eventually transmitted
+	 * successfully.
+	 */
+	QCA_WLAN_VENDOR_ATTR_LL_STATS_TX_RETRY_MSDU_CNT = 94,
+
+	/* Unsigned 32 bit value. It represents the number of MSDUs that were
+	 * successfully transmitted by the driver, including those that were
+	 * retransmitted and eventually succeeded.
+	 */
+	QCA_WLAN_VENDOR_ATTR_LL_STATS_TX_SUCC_MSDU_CNT = 95,
+
+	/* Unsigned 32 bit value. It represents the number of MSDUs that were
+	 * handed off by the driver for transmission but were ultimately dropped
+	 * by the firmware.
+	 */
+	QCA_WLAN_VENDOR_ATTR_LL_STATS_TX_FW_DROP_MSDU_CNT = 96,
+
+	/* Unsigned 32 bit value. It represents the number of MSDUs that were
+	 * intended for transmission but were dropped by the driver before being
+	 * handed off to the firmware.
+	 */
+	QCA_WLAN_VENDOR_ATTR_LL_STATS_TX_DRIVER_DROP_MSDU_CNT = 97,
+
+	/* Unsigned 32 bit value. It represents the number of MSDUs that were
+	 * received from hardware fast receiving rings
+	 */
+	QCA_WLAN_VENDOR_ATTR_LL_STATS_RX_DRIVER_MSDU_CNT = 98,
+
+	/* Unsigned 32 bit value. It represents the number of MPDUs that were
+	 * received from hardware fast receiving rings
+	 */
+	QCA_WLAN_VENDOR_ATTR_LL_STATS_RX_DRIVER_MPDU_CNT = 99,
+
+	/* Nested attribute for SNR distribution statistics. This attribute
+	 * contains a dynamic SNR distribution histogram and measurement
+	 * duration for the interface's operating channel.
+	 *
+	 * SNR is measured by the target hardware and reported as a distribution
+	 * across configurable bins. The bin range and step size are determined
+	 * by firmware and reported via the nested attributes defined in
+	 * enum qca_wlan_vendor_attr_ll_stats_snr. Applications must read the
+	 * config attributes (SNR_LOWER_BOUND, SNR_UPPER_BOUND, SNR_STEP,
+	 * BIN_COUNT) to correctly interpret the BIN_DATA array.
+	 *
+	 * For non-MLO connection:
+	 * - This attribute appears at the interface level and represents the
+	 *   SNR distribution for the single operating channel.
+	 *
+	 * For MLO connection:
+	 * - This attribute ONLY appears inside
+	 *   %QCA_WLAN_VENDOR_ATTR_LL_STATS_MLO_LINK
+	 * - Each link reports its own SNR distribution for its specific
+	 *   operating channel.
+	 * - There is NO aggregated SNR distribution at the interface level,
+	 *   as SNR distributions from different channels cannot be
+	 *   meaningfully combined.
+	 *
+	 * This is a nested attribute containing SNR distribution attributes
+	 * defined in enum qca_wlan_vendor_attr_ll_stats_snr.
+	 */
+	QCA_WLAN_VENDOR_ATTR_LL_STATS_IFACE_SNR = 100,
+
 	/* keep last */
 	QCA_WLAN_VENDOR_ATTR_LL_STATS_AFTER_LAST,
 	QCA_WLAN_VENDOR_ATTR_LL_STATS_MAX =
@@ -3358,6 +3587,63 @@ enum qca_wlan_vendor_attr_ll_stats_type {
 	QCA_NL80211_VENDOR_SUBCMD_LL_STATS_TYPE_AFTER_LAST - 1,
 };
 
+/**
+ * enum qca_wlan_vendor_attr_ll_stats_snr - SNR distribution attributes
+ *
+ * These attributes report the distribution of received SNR samples collected
+ * by target hardware. The bin configuration (range and step) is dynamic and
+ * determined by the firmware. Applications must use the config attributes
+ * (SNR_LOWER_BOUND, SNR_UPPER_BOUND, SNR_STEP, BIN_COUNT) to correctly
+ * interpret the BIN_DATA array.
+ *
+ * Bin layout (num_bins = ((upper_bound - lower_bound) / step) + 2):
+ *   Bin[0]:           SNR < lower_bound dB
+ *   Bin[1]:           SNR in [lower_bound, lower_bound + step) dB
+ *   Bin[i]:           SNR in [lower_bound + (i-1)*step, lower_bound + i*step) dB
+ *   Bin[num_bins-1]:  SNR >= upper_bound dB
+ *
+ * Example (lower=0, upper=100, step=10, num_bins=12):
+ *   Bin[0]=SNR<0, Bin[1]=SNR[0,10), ..., Bin[10]=SNR[90,100), Bin[11]=SNR>=100
+ *
+ * @QCA_WLAN_VENDOR_ATTR_LL_STATS_SNR_MEAS_DUR_US: u32
+ *     Total measurement duration in microseconds during which SNR samples
+ *     were collected on the operating channel.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_LL_STATS_SNR_LOWER_BOUND: u32
+ *     Lower bound of the SNR measurement range in dB.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_LL_STATS_SNR_UPPER_BOUND: u32
+ *     Upper bound of the SNR measurement range in dB.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_LL_STATS_SNR_STEP: u32
+ *     Step size in dB for each SNR bin.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_LL_STATS_SNR_BIN_COUNT: u32
+ *     Total number of bins = ((upper_bound - lower_bound) / step) + 2.
+ *     The +2 accounts for out-of-bound bins (below lower_bound and above
+ *     upper_bound). This is also the number of u32 elements in BIN_DATA.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_LL_STATS_SNR_BIN_DATA: NLA_BINARY
+ *     Array of u32 values, BIN_COUNT elements total. Each element is the
+ *     count of SNR samples that fell in the corresponding bin during the
+ *     measurement period. See bin layout description above.
+ *     The u32 values are in host byte order; no byte-order conversion is
+ *     required by the application.
+ */
+enum qca_wlan_vendor_attr_ll_stats_snr {
+	QCA_WLAN_VENDOR_ATTR_LL_STATS_SNR_INVALID = 0,
+	QCA_WLAN_VENDOR_ATTR_LL_STATS_SNR_MEAS_DUR_US = 1,
+	QCA_WLAN_VENDOR_ATTR_LL_STATS_SNR_LOWER_BOUND = 2,
+	QCA_WLAN_VENDOR_ATTR_LL_STATS_SNR_UPPER_BOUND = 3,
+	QCA_WLAN_VENDOR_ATTR_LL_STATS_SNR_STEP = 4,
+	QCA_WLAN_VENDOR_ATTR_LL_STATS_SNR_BIN_COUNT = 5,
+	QCA_WLAN_VENDOR_ATTR_LL_STATS_SNR_BIN_DATA = 6, /* NLA_BINARY: u32[] */
+
+	/* keep last */
+	QCA_WLAN_VENDOR_ATTR_LL_STATS_SNR_AFTER_LAST,
+	QCA_WLAN_VENDOR_ATTR_LL_STATS_SNR_MAX =
+		QCA_WLAN_VENDOR_ATTR_LL_STATS_SNR_AFTER_LAST - 1,
+};
 #endif /* WLAN_FEATURE_LINK_LAYER_STATS */
 
 /**
@@ -3586,6 +3872,7 @@ enum qca_wlan_vendor_attr_sdwf_svc {
 	QCA_WLAN_VENDOR_ATTR_SDWF_SVC_BUFFER_LATENCY_TOLERANCE,
 	QCA_WLAN_VENDOR_ATTR_SDWF_SVC_TX_TRIGGER_DSCP,
 	QCA_WLAN_VENDOR_ATTR_SDWF_SVC_TX_REPLACE_DSCP,
+	QCA_WLAN_VENDOR_ATTR_SDWF_SVC_ENABLE_TWT_TRAFFIC_END,
 
 	QCA_WLAN_VENDOR_ATTR_SDWF_SVC_AFTER_LAST,
 	QCA_WLAN_VENDOR_ATTR_SDWF_SVC_MAX =
@@ -3743,6 +4030,11 @@ enum qca_wlan_vendor_attr_roam_auth {
 	 * nested attribute are defined in enum qca_wlan_vendor_attr_mlo_links.
 	 */
 	QCA_WLAN_VENDOR_ATTR_ROAM_AUTH_MLO_LINKS = 15,
+	/* Flag attribute, The driver sets this flag to indicate that both the
+	 * (Re)Association Request frame and the corresponding (Re)Association
+	 * Response frame were transmitted encrypted over the air.
+	 */
+	QCA_WLAN_VENDOR_ATTR_ROAM_AUTH_ASSOC_ENCRYPTED = 16,
 	QCA_WLAN_VENDOR_ATTR_ROAM_AUTH_AFTER_LAST,
 	QCA_WLAN_VENDOR_ATTR_ROAM_AUTH_MAX =
 		QCA_WLAN_VENDOR_ATTR_ROAM_AUTH_AFTER_LAST - 1
@@ -3766,28 +4058,6 @@ enum qca_wlan_vendor_attr_mlo_links {
 	QCA_WLAN_VENDOR_ATTR_MLO_LINK_AFTER_LAST,
 	QCA_WLAN_VENDOR_ATTR_MLO_LINK_MAX =
 	QCA_WLAN_VENDOR_ATTR_MLO_LINK_AFTER_LAST - 1,
-};
-
-/**
- * enum qca_wlan_vendor_attr_wifi_config - wifi config
- *
- * @QCA_WLAN_VENDOR_ATTR_WIFI_CONFIG_INVALID: Invalid initial value
- * @QCA_WLAN_VENDOR_ATTR_WIFI_CONFIG_DYNAMIC_DTIM: dynamic DTIM
- * @QCA_WLAN_VENDOR_ATTR_WIFI_CONFIG_STATS_AVG_FACTOR: avg factor
- * @QCA_WLAN_VENDOR_ATTR_WIFI_CONFIG_GUARD_TIME: guard time
- * @QCA_WLAN_VENDOR_ATTR_WIFI_CONFIG_AFTER_LAST: after last
- * @QCA_WLAN_VENDOR_ATTR_WIFI_CONFIG_MAX: max value
- */
-enum qca_wlan_vendor_attr_wifi_config {
-	QCA_WLAN_VENDOR_ATTR_WIFI_CONFIG_INVALID = 0,
-	QCA_WLAN_VENDOR_ATTR_WIFI_CONFIG_DYNAMIC_DTIM = 1,
-	QCA_WLAN_VENDOR_ATTR_WIFI_CONFIG_STATS_AVG_FACTOR = 2,
-	QCA_WLAN_VENDOR_ATTR_WIFI_CONFIG_GUARD_TIME = 3,
-
-	/* keep last */
-	QCA_WLAN_VENDOR_ATTR_WIFI_CONFIG_AFTER_LAST,
-	QCA_WLAN_VENDOR_ATTR_WIFI_CONFIG_MAX =
-		QCA_WLAN_VENDOR_ATTR_WIFI_CONFIG_AFTER_LAST - 1,
 };
 
 /**
@@ -3941,11 +4211,21 @@ enum qca_scan_freq_list_type {
  * @QCA_ROAM_SCAN_SCHEME_FULL_SCAN: Indicates the driver/firmware to
  *	trigger the scan on all the valid frequencies to find the better
  *	candidates to roam.
+ *
+ * @QCA_ROAM_SCAN_SCHEME_NEIGHBOR_REPORT_SCAN: Indicates the driver/firmware
+ *      to trigger the scan only on the channels obtained from the neighbor
+ *      report (e.g., 11k neighbor request/response, RNR, 11v BTM request).
+ *
+ * @QCA_ROAM_SCAN_SCHEME_DEFAULT: Indicates the driver/firmware to clear any
+ *      scan scheme configured earlier and revert to the default scan scheme
+ *      behavior.
  */
 enum qca_roam_scan_scheme {
 	QCA_ROAM_SCAN_SCHEME_NO_SCAN = 0,
 	QCA_ROAM_SCAN_SCHEME_PARTIAL_SCAN = 1,
 	QCA_ROAM_SCAN_SCHEME_FULL_SCAN = 2,
+	QCA_ROAM_SCAN_SCHEME_NEIGHBOR_REPORT_SCAN = 3,
+	QCA_ROAM_SCAN_SCHEME_DEFAULT = 4,
 };
 
 /**
@@ -4327,11 +4607,22 @@ enum qca_vendor_attr_roam_candidate_selection_criteria {
  * @QCA_ATTR_ROAM_CONTROL_SCAN_SCHEME: Unsigned 32-bit value.
  *	Represents value of scan frequency scheme from
  *      enum qca_roam_scan_scheme.
+ *	It's an optional attribute. If this attribute is not configured, the
+ *	driver shall proceed with default behavior.
+ *	The validity of this configuration is controlled by
+ *	QCA_ATTR_ROAM_CONTROL_SCAN_SCHEME_VALID_UNTIL_DISCONNECTION. When that
+ *	flag is present, the configuration is valid only until the next
+ *	disconnection. When that flag is absent, the configuration persists
+ *	across disconnections.
  *
  * @QCA_ATTR_ROAM_CONTROL_CONNECTED_RSSI_THRESHOLD: Signed 32-bit value in dBm,
  *	signifying the RSSI threshold of the current connected AP, indicating
  *	the driver to trigger roam only when the current connected AP's RSSI
- *	is lesser than this threshold.
+ *	is lesser than this threshold. The RSSI threshold through this attribute
+ *	is only used by the STA when the connected AP asks it to roam through
+ *	a BTM request. Based on this threshold, the STA can either honor or
+ *	reject the AP's request to roam, and notify the status to the AP in a
+ *	BTM response.
  *
  * @QCA_ATTR_ROAM_CONTROL_CANDIDATE_RSSI_THRESHOLD: Signed 32-bit value in dBm,
  *	signifying the RSSI threshold of the candidate AP, indicating
@@ -4436,6 +4727,38 @@ enum qca_vendor_attr_roam_candidate_selection_criteria {
  *	The default behavior if this flag is not specified is to include all
  *	the supported 6 GHz PSC frequencies in the roam full scan.
  *
+ * @QCA_ATTR_ROAM_CONTROL_CONNECTED_LOW_RSSI_THRESHOLD: Signed 32-bit value
+ *	in dBm.
+ *	This attribute configures the low RSSI threshold of the connected AP,
+ *	based on which the STA can start looking for the neighbor APs and
+ *	trigger the roam eventually. STA keeps monitoring for the connected
+ *	AP's RSSI and will start scanning for neighboring APs once the RSSI
+ *	falls below this threshold. This attribute differs from
+ *	QCA_ATTR_ROAM_CONTROL_CONNECTED_RSSI_THRESHOLD where the configured
+ *	threshold is used only when the connected AP asks the STA to roam
+ *	through a BTM request.
+ *	This attribute should not be used together with
+ *	QCA_ATTR_ROAM_CONTROL_PER_BAND_LOW_RSSI_THRESHOLDS in the same command.
+ *	When both have been configured across separate commands, the most recent
+ *	configuration takes effect and overwrites the previous one.
+ *
+ * @QCA_ATTR_ROAM_CONTROL_CANDIDATE_ROAM_RSSI_DIFF: Unsigned 8-bit value.
+ *	This attribute signifies the RSSI difference threshold between the
+ *	connected AP and the new candidate AP. This parameter influences the
+ *	STA to roam to the new candidate only when its RSSI is better than
+ *	the current connected one by this threshold.
+ *	This parameter configures the roam behavior among the 2.4/5/6 GHz bands.
+ *
+ * @QCA_ATTR_ROAM_CONTROL_6GHZ_CANDIDATE_ROAM_RSSI_DIFF: Unsigned 8-bit value.
+ *	This attribute signifies the RSSI difference threshold between the
+ *	connected AP in the 2.4/5 GHz bands and the new candidate AP in the
+ *	6 GHz band. This parameter influences the STA to roam to the new 6 GHz
+ *	candidate only when its RSSI is better than the current connected one
+ *	by this threshold. This threshold overrides
+ *	QCA_ATTR_ROAM_CONTROL_CANDIDATE_ROAM_RSSI_DIFF for the roam from 2.4/5
+ *	GHz to 6 GHz alone with the intention to have a different value to roam
+ *	to the preferred 6 GHz band.
+ *
  * @QCA_ATTR_ROAM_CONTROL_CONNECTED_HIGH_RSSI_OFFSET: Unsigned 8-bit value.
  *	This attribute signifies the RSSI offset that is added to low RSSI
  *	threshold (QCA_ATTR_ROAM_CONTROL_CONNECTED_LOW_RSSI_THRESHOLD) to imply
@@ -4489,7 +4812,7 @@ enum qca_vendor_attr_roam_candidate_selection_criteria {
  * @QCA_ATTR_ROAM_CONTROL_PERIODIC_ROAM_SCAN_INTERVAL: Unsigned 32-bit
  *	value in seconds.
  *	This attribute defines the interval after which the next roam scan will
- *	start if the current scan finds no candidates. The scan repeates at this
+ *	start if the current scan finds no candidates. The scan repeats at this
  *	interval until a candidate is found.
  *	This configuration is valid until next the next disconnection. If this
  *	attribute is not present, the existing configuration shall be used.
@@ -4523,6 +4846,34 @@ enum qca_vendor_attr_roam_candidate_selection_criteria {
  *	specified duration from the last successful connection time when a
  *	Deauthentication or Disassociation frame is received from the connected
  *	BSS.
+ *
+ * @QCA_ATTR_ROAM_CONTROL_PER_BAND_LOW_RSSI_THRESHOLDS: Nested attribute to
+ *	configure low RSSI thresholds per band. The nl80211_band enum value of
+ *	the respective band is used as the attribute type, and the data in each
+ *	such attribute is a signed 32-bit RSSI value in dBm, signifying the low
+ *	RSSI threshold applicable when the STA is connected on the corresponding
+ *	band. The STA keeps monitoring the connected AP's RSSI and will start
+ *	scanning for neighboring APs once the RSSI falls below the threshold
+ *	configured for the current band, triggering the roam eventually.
+ *	When QCA_ATTR_ROAM_CONTROL_CONNECTED_HIGH_RSSI_OFFSET and
+ *	QCA_ATTR_ROAM_CONTROL_CONNECTED_LOW_RSSI_THRESHOLD_DECREMENT are
+ *	configured together with this attribute, the per-band threshold
+ *	configured here serves as the low RSSI threshold for the respective
+ *	band, and those attributes apply to the per-band threshold accordingly.
+ *	The configured per-band thresholds are obtained with the same attribute
+ *	for get. Clears the per-band thresholds in the driver when specified
+ *	with the clear command.
+ *	This attribute should not be used together with
+ *	QCA_ATTR_ROAM_CONTROL_CONNECTED_LOW_RSSI_THRESHOLD in the same command.
+ *	When both have been configured across separate commands, the most recent
+ *	configuration takes effect and overwrites the previous one.
+ *
+ * @QCA_ATTR_ROAM_CONTROL_SCAN_SCHEME_VALID_UNTIL_DISCONNECTION: Flag
+ *	attribute to configure the lifetime of the scan scheme set through
+ *	QCA_ATTR_ROAM_CONTROL_SCAN_SCHEME. When this flag is present, the scan
+ *	scheme configuration is valid only until the next disconnection. When
+ *	this flag is absent, the scan scheme configuration persists across
+ *	disconnections.
  */
 enum qca_vendor_attr_roam_control {
 	QCA_ATTR_ROAM_CONTROL_ENABLE = 1,
@@ -4546,6 +4897,9 @@ enum qca_vendor_attr_roam_control {
 	QCA_ATTR_ROAM_CONTROL_HO_DELAY_FOR_RX = 25,
 	QCA_ATTR_ROAM_CONTROL_FULL_SCAN_NO_REUSE_PARTIAL_SCAN_FREQ = 26,
 	QCA_ATTR_ROAM_CONTROL_FULL_SCAN_6GHZ_ONLY_ON_PRIOR_DISCOVERY = 27,
+	QCA_ATTR_ROAM_CONTROL_CONNECTED_LOW_RSSI_THRESHOLD = 28,
+	QCA_ATTR_ROAM_CONTROL_CANDIDATE_ROAM_RSSI_DIFF = 29,
+	QCA_ATTR_ROAM_CONTROL_6GHZ_CANDIDATE_ROAM_RSSI_DIFF = 30,
 	QCA_ATTR_ROAM_CONTROL_CONNECTED_HIGH_RSSI_OFFSET = 31,
 	QCA_ATTR_ROAM_CONTROL_CANDIDATE_SCORE_WEIGHTAGE_2P4GHZ = 32,
 	QCA_ATTR_ROAM_CONTROL_CANDIDATE_SCORE_WEIGHTAGE_5GHZ = 33,
@@ -4555,6 +4909,13 @@ enum qca_vendor_attr_roam_control {
 	QCA_ATTR_ROAM_CONTROL_PERIODIC_ROAM_SCAN_INTERVAL = 37,
 	QCA_ATTR_ROAM_CONTROL_CANDIDATE_SCORE_MIN_DELTA_THRESHOLD = 38,
 	QCA_ATTR_ROAM_CONTROL_CONNECTED_BSS_RECONNECT_DISALLOW_PERIOD = 39,
+	QCA_ATTR_ROAM_CONTROL_PER_BAND_LOW_RSSI_THRESHOLDS = 40,
+	QCA_ATTR_ROAM_CONTROL_SCAN_SCHEME_VALID_UNTIL_DISCONNECTION = 41,
+#ifdef OPLUS_BUG_STABILITY
+	// OPLUS command to config roaming params
+	OPLUS_ATTR_ROAM_CONTROL_BAD_RSSI_2G_OFFSET = 50,
+	OPLUS_ATTR_ROAM_CONTROL_PER_ENABLE = 51,
+#endif /* OPLUS_BUG_STABILITY */
 
 	/* keep last */
 	QCA_ATTR_ROAM_CONTROL_AFTER_LAST,
@@ -4624,7 +4985,7 @@ enum qca_vendor_attr_roam_control {
  *	value. 1-Enable, 0-Disable. Represents "Lazy" mode, where
  *	firmware is hunting for a better BSSID or white listed SSID even though
  *	the RSSI of the link is good. The parameters enabling the roaming are
- *	configured through the PARAM_A_BAND_XX attrbutes.
+ *	configured through the PARAM_A_BAND_XX attributes.
  *
  * @QCA_WLAN_VENDOR_ATTR_ROAMING_PARAM_SET_BSSID_PREFS: Nested attribute,
  *	represents the BSSIDs preferred over others while evaluating them
@@ -5326,6 +5687,79 @@ enum qca_wlan_vendor_attr_nd_offload {
  *	P2P Connection Compatibility mode in which GO allows connection
  *	with both P2P R1 and R2 clients.
  *
+ * @QCA_WLAN_VENDOR_FEATURE_SUPPORT_TX_POWER_LIMIT: Flag indicates that the
+ *	driver supports enabling TX power limit from the userspace.
+ *
+ * @QCA_WLAN_VENDOR_FEATURE_SUPPORT_USER_SCENARIO_TO_DSI_MAPPING: Flag
+ * indicates that the driver supports enabling the user scenario to DSI index
+ * mapping.
+ *
+ * @QCA_WLAN_VENDOR_FEATURE_SUPPORT_STA_INDOOR_CH_SCC: Flag indicates driver
+ *	support for SCC (Single Channel Concurrency) with a STA connected
+ *	indoor channel for P2P GO, SAP, and NAN.
+ *
+ * @QCA_WLAN_VENDOR_FEATURE_SUPPORT_STA_DFS_CH_SCC_P2P: Flag indicates driver
+ *	support for SCC (Single Channel Concurrency) with a STA connected
+ *	DFS channel for P2P.
+ *
+ *
+ * @QCA_WLAN_VENDOR_FEATURE_SUPPORT_P2P_ASSISTED_DFS: Flag indicates that the
+ *	driver supports AP assisted DFS channel operation for P2P.
+ *	When this feature is advertised, the driver stops transmitting Data
+ *	frames on DFS channel and initiates Channel Switch Announcement on any
+ *	P2P GO interface to connected P2P Clients present in the P2P Group
+ *	immediately after receiving a Channel Switch Announcement from the
+ *	connected DFS AP on its STA interface.
+ *
+ * @QCA_WLAN_VENDOR_FEATURE_SUPPORT_P2P_GO_CANCEL_ONE_SHOT_NOA: Flag indicates
+ * that the device supports cancellation of firmware-initiated one-shot NoA
+ * schedules on a P2P GO interface. This capability allows the P2P GO to cancel
+ * NoA early when a local STA interface (sharing the same radio) completes a
+ * connection or roaming operation.
+ *
+ * @QCA_WLAN_VENDOR_FEATURE_SUPPORT_P2P_GC_KEEP_AWAKE_DURING_ONE_SHOT_NOA:
+ * Flag indicates that the device in P2P Client mode supports staying awake
+ * during one-shot NoA periods instead of entering sleep. This allows the
+ * group client to immediately receive frames when the P2P GO cancels an NoA
+ * early (using QCA_WLAN_VENDOR_ATTR_P2P_SET_GO_CANCEL_ONE_SHOT_NOA), without
+ * waiting for the originally configured NoA duration to expire.
+ *
+ * @QCA_WLAN_VENDOR_FEATURE_SUPPORT_PMKSA_CACHING_PRIVACY: Flag indicates that
+ *	the driver supports PMKSA caching privacy as defined in
+ *	IEEE P802.11bi/D4.0, 12.16.7. Userspace should enable PMKSA caching
+ *	privacy only when both %NL80211_EXT_FEATURE_ASSOC_FRAME_ENCRYPTION and
+ *	this feature flag are advertised by the driver.
+ *
+ *	When both the AP and the non-AP STA support PMKSA caching privacy and
+ *	association frame encryption, the driver shall include the PMKIDSNonce
+ *	in the (Re)Association Request frame. Upon successful non-FT
+ *	(re)association, indicated by %NL80211_CMD_CONNECT, %NL80211_CMD_ROAM,
+ *	or %QCA_NL80211_VENDOR_SUBCMD_KEY_MGMT_ROAM_AUTH, wpa_supplicant shall
+ *	derive a new PMKID for the PMKSA entry used during the current
+ *	connection. The derivation uses the PMKIDANonce from the (Re)Association
+ *	Response frame and the PMKIDSNonce from the (Re)Association Request
+ *	frame. PMKR0Name randomization during FT reassociation will be handled
+ *	by the driver.
+ *
+ * @QCA_WLAN_VENDOR_FEATURE_OKC_PMKID_IN_ASSOC: Indicates that the driver
+ *	supports generating an Opportunistic Key Caching (OKC) PMKSA entry for
+ *	the target AP and including the corresponding OKC-derived PMKID in
+ *	(Re)Association Request frames.
+ *
+ *	When enabled, the driver derives an OKC PMKSA entry for the target AP
+ *	by cloning the PMKSA of the previously connected AP (reusing the same
+ *	PMK with the new AP BSSID) if no PMKSA entry already exists for the
+ *	target AP. The derived PMKID is then added to the (Re)Association
+ *	Request.
+ *
+ *	The supplicant can infer this behavior by validating that the PMKID in
+ *	the (Re)Association Request corresponds to an OKC-derived PMKID in the
+ *	absence of an existing PMKSA cache entry for the target AP.
+ *
+ *	This feature is used together with
+ *	%QCA_CONNECT_EXT_FEATURE_OKC_PMKID_IN_ASSOC to indicate mutual support
+ *	between driver and supplicant.
+ *
  * @NUM_QCA_WLAN_VENDOR_FEATURES: Number of assigned feature bits
  */
 enum qca_wlan_vendor_features {
@@ -5358,6 +5792,19 @@ enum qca_wlan_vendor_features {
 	QCA_WLAN_VENDOR_FEATURE_NAN_USD_OFFLOAD = 26,
 	QCA_WLAN_VENDOR_FEATURE_P2P_V2 = 28,
 	QCA_WLAN_VENDOR_FEATURE_PCC_MODE = 29,
+	QCA_WLAN_VENDOR_FEATURE_SUPPORT_TX_POWER_LIMIT = 30,
+	QCA_WLAN_VENDOR_FEATURE_SUPPORT_USER_SCENARIO_TO_DSI_MAPPING = 31,
+	QCA_WLAN_VENDOR_FEATURE_SUPPORT_STA_INDOOR_CH_SCC = 32,
+	QCA_WLAN_VENDOR_FEATURE_SUPPORT_STA_DFS_CH_SCC_P2P = 33,
+	QCA_WLAN_VENDOR_FEATURE_SUPPORT_P2P_ASSISTED_DFS = 34,
+	QCA_WLAN_VENDOR_FEATURE_SUPPORT_P2P_GO_CANCEL_ONE_SHOT_NOA = 35,
+	QCA_WLAN_VENDOR_FEATURE_SUPPORT_P2P_GC_KEEP_AWAKE_DURING_ONE_SHOT_NOA = 36,
+	QCA_WLAN_VENDOR_FEATURE_SUPPORT_PMKSA_CACHING_PRIVACY = 37,
+
+	QCA_WLAN_VENDOR_FEATURE_OKC_PMKID_IN_ASSOC = 38,
+#ifdef OPLUS_FEATURE_WIFI_VENDOR_FT
+	OPLUS_WLAN_VENDOR_FEATURE_VENDOR_FT = 40,
+#endif /* OPLUS_FEATURE_WIFI_VENDOR_FT */
 	NUM_QCA_WLAN_VENDOR_FEATURES /* keep last */
 };
 
@@ -6086,9 +6533,9 @@ enum qca_wlan_vendor_attr_config {
 	 * Modes are defined by enum qca_wlan_vendor_opm_mode.
 	 *
 	 * This attribute shall be configured along with
-	 * %QCA_WLAN_VENDOR_ATTR_CONFIG_OPM_ITO and
-	 * %QCA_WLAN_VENDOR_ATTR_CONFIG_OPM_SPEC_WAKE_INTERVAL attributes
-	 * when its value is set to %QCA_WLAN_VENDOR_OPM_MODE_USER_DEFINED.
+	 * %QCA_WLAN_VENDOR_ATTR_CONFIG_OPM_LEVEL and
+	 * %QCA_WLAN_VENDOR_ATTR_CONFIG_OPM_LATENCY_TOLERANCE attributes
+	 * when its value is set to %QCA_WLAN_VENDOR_OPM_MODE_LATENCY_BASED.
 	 */
 	QCA_WLAN_VENDOR_ATTR_CONFIG_OPTIMIZED_POWER_MANAGEMENT = 71,
 
@@ -6671,12 +7118,137 @@ enum qca_wlan_vendor_attr_config {
 	 */
 	QCA_WLAN_VENDOR_ATTR_CONFIG_EHT_EMLSR_LINKS = 132,
 
-	// MIUI ADD: WIFI_PowerSave
-	/* 8-bit unsigned value to set nss and ant mode.
-	 * 1-1x1, 2-2x2
+	/* 8-bit unsigned value
+	 *
+	 * This setting determines the intensity of the power-saving mode.
+	 * The level ranges from 1 to 5, where:
+	 *         1 represents the most aggressive (maximum power saving), and
+	 *         5 represents the least aggressive (minimal power saving).
+	 *
+	 * This attribute shall be configured along with
+	 * %QCA_WLAN_VENDOR_ATTR_CONFIG_OPM_LATENCY_TOLERANCE and
+	 * %QCA_WLAN_VENDOR_ATTR_CONFIG_OPTIMIZED_POWER_MANAGEMENT
+	 * to %QCA_WLAN_VENDOR_OPM_MODE_LATENCY_BASED mode.
 	 */
-	QCA_WLAN_VENDOR_ATTR_CONFIG_SET_NSS_ANT = 200,
-	// END WIFI_PowerSave
+	QCA_WLAN_VENDOR_ATTR_CONFIG_OPM_LEVEL = 133,
+
+	/* 16-bit unsigned value to configure latency tolerance value in
+	 * milliseconds.
+	 *
+	 * This attribute configures latency tolerance value for
+	 * STA and P2P Client mode. This is used by the firmware to achieve
+	 * optimal power consumption within latency constraints.
+	 *
+	 * This attribute shall be configured along with
+	 * %QCA_WLAN_VENDOR_ATTR_CONFIG_OPM_LEVEL and
+	 * %QCA_WLAN_VENDOR_ATTR_CONFIG_OPTIMIZED_POWER_MANAGEMENT
+	 * to %QCA_WLAN_VENDOR_OPM_MODE_LATENCY_BASED mode.
+	 */
+	QCA_WLAN_VENDOR_ATTR_CONFIG_OPM_LATENCY_TOLERANCE = 134,
+
+	/* 8-bit unsigned value to control transmit tx power limit. When
+	 * this flag attribute is present, firmware shall apply the vendor
+	 * configured TX power limit that is stored in the Board Data File
+	 * (BDF) for all bands and all the interfaces.
+	 * 1 - Enable, 0 - Disable.
+	 */
+	QCA_WLAN_VENDOR_ATTR_CONFIG_TX_POWER_LIMIT_ENABLE = 135,
+
+	/* 8-bit unsigned value. The TX chain mask to be configured dynamically
+	 * for transmitting the data in the 2.4 GHz band.
+	 */
+	QCA_WLAN_VENDOR_ATTR_CONFIG_TX_CHAIN_MASK_2GHZ = 137,
+
+	/* 8-bit unsigned value. The TX chain mask to be configured dynamically
+	 * for transmitting the data in the 5/6 GHz band.
+	 */
+	QCA_WLAN_VENDOR_ATTR_CONFIG_TX_CHAIN_MASK_5GHZ = 138,
+
+	/* 8-bit unsigned value to enable or disable the feature to allow
+	 * SCC with STA connected indoor channel for P2P GO, SAP, and NAN
+	 * to the driver in STA mode. This configuration is applicable only
+	 * when a STA interface is in connected state.
+	 * When the STA disconnects, any P2P_GO/SAP/NAN interface present in
+	 * SCC with STA connected indoor channel will re-evaluate its operating
+	 * channel and either remain on the current channel or switch to other
+	 * valid channel, depending on regulatory and underlying driver policy.
+	 * 1 - Enable, 0 - Disable.
+	 *
+	 * See
+	 * @QCA_WLAN_VENDOR_ATTR_CONFIG_ALLOW_PEER_PROTOCOL_INDOOR_CH_STA_SCC
+	 * for a more granular configuration of this per peer protocol.
+	 */
+	QCA_WLAN_VENDOR_ATTR_CONFIG_ALLOW_STA_INDOOR_CH_SCC = 139,
+
+	/* 8-bit unsigned value to enable or disable the feature to allow
+	 * SCC with STA connected DFS channel for P2P GO/Client to the driver in
+	 * STA mode. This configuration is applicable only when a STA interface
+	 * is in connected state and can be updated/modified only in STA
+	 * disconnected state.
+	 *
+	 * When enabled, behavior on a P2P Client is following: On STA
+	 * disconnect/roam/CSA to different channel, the P2P Client
+	 * interface operating in SCC with STA on DFS channel will disconnect
+	 * internally. No Deauthentication frame is sent over the air to the
+	 * P2P GO on the DFS channel.
+	 *
+	 * When enabled, behavior on a P2P GO is following: On STA disconnect/
+	 * roam/CSA to different channel, the P2P GO interface will initiate a
+	 * Channel Switch Announcement (CSA) to switch to a valid channel
+	 * depending on regulatory and underlying driver policy. Beacon frames
+	 * with CSA element will be sent in compliance with regulatories after
+	 * STA moved away from the DFS channel due to disconnect/roam/CSA.
+	 *
+	 * 1 - Enable, 0 - Disable.
+	 */
+	QCA_WLAN_VENDOR_ATTR_CONFIG_ALLOW_STA_DFS_CH_SCC_P2P = 140,
+
+	/*
+	 * 8-bit unsigned value to enable or disable QSH-initiated Wi-Fi scans,
+	 * providing a mechanism to optimize power consumption. By default, this
+	 * feature is enabled.
+	 *
+	 * Valid values:
+	 * 0 - Disable
+	 * 1 - Enable
+	 *
+	 * Values other than 0 or 1 are invalid and shall be rejected.
+	 */
+	QCA_WLAN_VENDOR_ATTR_CONFIG_QSH_SCAN_CTRL = 141,
+
+	/* 8-bit bitmap to enable the feature to allow SCC with STA connected
+	 * indoor channel per peer protocol to the driver in STA mode. This
+	 * configuration is applicable only when a STA interface is in
+	 * connected state.
+	 * When the STA disconnects, any peer protocol interface present in
+	 * SCC with STA connected indoor channel will re-evaluate its operating
+	 * channel and either remain on the current channel or switch to other
+	 * valid channel, depending on regulatory and underlying driver policy.
+	 *
+	 * Either @QCA_WLAN_VENDOR_ATTR_CONFIG_ALLOW_STA_INDOOR_CH_SCC attribute
+	 * or @QCA_WLAN_VENDOR_ATTR_CONFIG_ALLOW_PEER_PROTOCOL_INDOOR_CH_STA_SCC
+	 * attribute can be used by userspace at a time to allow indoor channel
+	 * SCC with STA.
+	 *
+	 * bit 0: Setting bit0 indicates to allow SCC with STA connected indoor
+	 *        channel for P2P
+	 * bit 1: Setting bit1 indicates to allow SCC with STA connected indoor
+	 *        channel for NAN
+	 */
+	QCA_WLAN_VENDOR_ATTR_CONFIG_ALLOW_PEER_PROTOCOL_INDOOR_CH_STA_SCC = 142,
+
+	/* 8-bit unsigned value to enable or disable the AUX listen feature.
+	 * The AUX radio is a dedicated low-power Receive (Rx) chain available
+	 * on WCN chipsets. During the Idle Timeout (ITO) period the driver
+	 * can offload listen duty to the AUX MAC instead of the main MAC,
+	 * reducing overall listen power consumption. The feature is governed
+	 * by an internal learning algorithm that monitors RTS/CTS usage and
+	 * RSSI thresholds; this attribute allows userspace to override the
+	 * default state. Applicable in both STA and SAP modes.
+	 * 1 - Enable AUX listen, 0 - Disable AUX listen.
+	 */
+	QCA_WLAN_VENDOR_ATTR_CONFIG_AUX_LISTEN = 146,
+
 	/* keep last */
 	QCA_WLAN_VENDOR_ATTR_CONFIG_AFTER_LAST,
 	QCA_WLAN_VENDOR_ATTR_CONFIG_MAX =
@@ -8704,6 +9276,12 @@ enum qca_wlan_vendor_tdls_trigger_mode {
  *	limits configured by %QCA_NL80211_VENDOR_SUBCMD_SET_SAR.
  * @QCA_WLAN_VENDOR_ATTR_SAR_LIMITS_SELECT_V2_0: Select the SAR power
  *	limits version 2.0 configured by %QCA_NL80211_VENDOR_SUBCMD_SET_SAR.
+ * @QCA_WLAN_VENDOR_ATTR_SAR_LIMITS_SELECT_V3_0: Select the SAR power
+ *  limits version 3.0 configured by %QCA_NL80211_VENDOR_SUBCMD_SET_SAR.
+ * @QCA_WLAN_VENDOR_ATTR_SAR_LIMITS_SELECT_V4_0: Select the SAR power
+ *  limits version 4.0 configured by %QCA_NL80211_VENDOR_SUBCMD_SET_SAR.
+ * @QCA_WLAN_VENDOR_ATTR_SAR_LIMITS_SELECT_V5_0: Select the SAR power
+ *  limits version 5.0 configured by %QCA_NL80211_VENDOR_SUBCMD_SET_SAR.
  *
  * This enumerates the valid set of values that may be supplied for
  * attribute %QCA_WLAN_VENDOR_ATTR_SAR_LIMITS_SELECT in an instance of
@@ -8720,6 +9298,9 @@ enum qca_vendor_attr_sar_limits_selections {
 	QCA_WLAN_VENDOR_ATTR_SAR_LIMITS_SELECT_NONE = 5,
 	QCA_WLAN_VENDOR_ATTR_SAR_LIMITS_SELECT_USER = 6,
 	QCA_WLAN_VENDOR_ATTR_SAR_LIMITS_SELECT_V2_0 = 7,
+	QCA_WLAN_VENDOR_ATTR_SAR_LIMITS_SELECT_V3_0 = 8,
+	QCA_WLAN_VENDOR_ATTR_SAR_LIMITS_SELECT_V4_0 = 9,
+	QCA_WLAN_VENDOR_ATTR_SAR_LIMITS_SELECT_V5_0 = 10,
 };
 
 /**
@@ -8817,6 +9398,7 @@ enum qca_vendor_attr_sar_limits {
 	QCA_WLAN_VENDOR_ATTR_SAR_LIMITS_SPEC_MODULATION = 6,
 	QCA_WLAN_VENDOR_ATTR_SAR_LIMITS_SPEC_POWER_LIMIT = 7,
 	QCA_WLAN_VENDOR_ATTR_SAR_LIMITS_SPEC_POWER_LIMIT_INDEX = 8,
+	QCA_WLAN_VENDOR_ATTR_SAR_LIMITS_SPEC_USER_SCENARIO = 9,
 
 	QCA_WLAN_VENDOR_ATTR_SAR_LIMITS_AFTER_LAST,
 	QCA_WLAN_VENDOR_ATTR_SAR_LIMITS_MAX =
@@ -9876,9 +10458,6 @@ enum qca_wlan_vendor_attr_spectral_scan_status {
  * @QCA_WLAN_VENDOR_ATTR_CONFIG_LATENCY_LEVEL_ULTRALOW:
  *      Use ultra low latency level to benefit for gaming/voice
  *      application via constraint scan/roaming/adaptive PS.
- *  * @QCA_WLAN_VENDOR_ATTR_CONFIG_LATENCY_LEVEL_ULTRALOW_MLO_LINK_SWITCH:
- *      Use ultra low latency level to control mlo link switch but
- *      do not constraint scan/roaming/adaptive PS.
  */
 enum qca_wlan_vendor_attr_config_latency_level {
 	QCA_WLAN_VENDOR_ATTR_CONFIG_LATENCY_LEVEL_INVALID = 0,
@@ -9889,7 +10468,6 @@ enum qca_wlan_vendor_attr_config_latency_level {
 	QCA_WLAN_VENDOR_ATTR_CONFIG_LATENCY_LEVEL_XR,
 	QCA_WLAN_VENDOR_ATTR_CONFIG_LATENCY_LEVEL_LOW = 3,
 	QCA_WLAN_VENDOR_ATTR_CONFIG_LATENCY_LEVEL_ULTRALOW = 4,
-	QCA_WLAN_VENDOR_ATTR_CONFIG_LATENCY_LEVEL_ULTRALOW_MLO_LINK_SWITCH = 5,
 
 	/* keep last */
 	QCA_WLAN_VENDOR_ATTR_CONFIG_LATENCY_LEVEL_AFTER_LAST,
@@ -10502,6 +11080,14 @@ enum qca_wlan_vendor_attr_omi_tx {
  * @QCA_WLAN_VENDOR_PHY_MODE_11AX_HE80: HE80
  * @QCA_WLAN_VENDOR_PHY_MODE_11AX_HE80P80: HE 80P80
  * @QCA_WLAN_VENDOR_PHY_MODE_11AX_HE160: HE160
+ * @QCA_WLAN_VENDOR_PHY_MODE_11BE_EHT20: EHT20
+ * @QCA_WLAN_VENDOR_PHY_MODE_11BE_EHT40: EHT40
+ * @QCA_WLAN_VENDOR_PHY_MODE_11BE_EHT40PLUS: EHT40 (ext ch +1)
+ * @QCA_WLAN_VENDOR_PHY_MODE_11BE_EHT40MINUS: EHT40 (ext ch -1)
+ * @QCA_WLAN_VENDOR_PHY_MODE_11BE_EHT80: EHT80
+ * @QCA_WLAN_VENDOR_PHY_MODE_11BE_EHT80P80: EHT 80P80
+ * @QCA_WLAN_VENDOR_PHY_MODE_11BE_EHT160: EHT160
+ * @QCA_WLAN_VENDOR_PHY_MODE_11BE_EHT320: EHT320
  */
 enum qca_wlan_vendor_phy_mode {
 	QCA_WLAN_VENDOR_PHY_MODE_AUTO = 0,
@@ -10533,6 +11119,14 @@ enum qca_wlan_vendor_phy_mode {
 	QCA_WLAN_VENDOR_PHY_MODE_11AX_HE80 = 26,
 	QCA_WLAN_VENDOR_PHY_MODE_11AX_HE80P80 = 27,
 	QCA_WLAN_VENDOR_PHY_MODE_11AX_HE160 = 28,
+	QCA_WLAN_VENDOR_PHY_MODE_11BE_EHT20 = 29,
+	QCA_WLAN_VENDOR_PHY_MODE_11BE_EHT40 = 30,
+	QCA_WLAN_VENDOR_PHY_MODE_11BE_EHT40PLUS = 31,
+	QCA_WLAN_VENDOR_PHY_MODE_11BE_EHT40MINUS = 32,
+	QCA_WLAN_VENDOR_PHY_MODE_11BE_EHT80 = 33,
+	QCA_WLAN_VENDOR_PHY_MODE_11BE_EHT80P80 = 34,
+	QCA_WLAN_VENDOR_PHY_MODE_11BE_EHT160 = 35,
+	QCA_WLAN_VENDOR_PHY_MODE_11BE_EHT320 = 36,
 };
 
 /* Attributes for data used by
@@ -11193,6 +11787,41 @@ enum qca_wlan_vendor_attr_wifi_test_config {
 	 */
 	QCA_WLAN_VENDOR_ATTR_WIFI_TEST_CONFIG_BTM_REQ_RESP = 79,
 
+	/* 8-bit unsigned value to configure Restricted TWT feature support
+	 * within the EHT capabilities element of the Association Request frame.
+	 *
+	 * This attribute is used to configure the testbed device.
+	 * 1-enable, 0-disable.
+	 */
+	QCA_WLAN_VENDOR_ATTR_WIFI_TEST_CONFIG_EHT_RTWT_SUPPORT = 80,
+
+	/* 8-bit unsigned value to configure BTM MLD Recommendation For Multiple
+	 * APs Support within the Extended MLD capability of Multi-link element
+	 * in the Association Request frame.
+	 *
+	 * This attribute is used to configure the testbed device.
+	 * 1-enable, 0-disable.
+	 */
+	QCA_WLAN_VENDOR_ATTR_WIFI_TEST_CONFIG_EHT_BTM_RECOMM_MULTI_AP_SUPPORT = 81,
+
+	/* 8-bit unsigned value to set the reserved fields within the MLE
+	 * starting from Multi-Link Control to STA control within Per-STA
+	 * profile. It does not set the subsequent STA Info or HT/HE/EHT
+	 * Capabilities elements.
+	 * This configuration is for Probe Request variant in Multi-link Probe
+	 * Request frames and Basic variant in Association Request frames.
+	 *
+	 * This attribute is used to configure the testbed device.
+	 * 1-set the reserved fields, 0-default behavior
+	 */
+	QCA_WLAN_VENDOR_ATTR_WIFI_TEST_CONFIG_EHT_SET_MLE_RESERVED_FIELDS = 82,
+	/* 8-bit unsigned value to configure the STA interface to operate in
+	 * 20 MHz only mode.
+	 *
+	 * This attribute is used to configure the testbed device.
+	 * 1-set the 20 MHz only mode, 0-default behavior
+	 */
+	QCA_WLAN_VENDOR_ATTR_WIFI_TEST_CONFIG_20MHZ_ONLY_STA = 83,
 	/* keep last */
 	QCA_WLAN_VENDOR_ATTR_WIFI_TEST_CONFIG_AFTER_LAST,
 	QCA_WLAN_VENDOR_ATTR_WIFI_TEST_CONFIG_MAX =
@@ -11275,6 +11904,12 @@ enum qca_wlan_vendor_attr_wifi_test_config {
  * related information for example TWT required bit in AP capabilities etc.
  * The reason for the notification is sent using
  * QCA_WLAN_VENDOR_ATTR_CONFIG_TWT_NOTIFY_STATUS.
+ *
+ * @QCA_WLAN_TWT_EARLY_TERMINATION_IND: Indicate early termination for the
+ * ongoing SP. Required parameters are configured through
+ * QCA_WLAN_VENDOR_ATTR_CONFIG_TWT_PARAMS. Refer the enum
+ * qca_wlan_vendor_attr_twt_early_termination_ind.
+ * Valid only after the TWT session is successfully setup.
  */
 enum qca_wlan_twt_operation {
 	QCA_WLAN_TWT_SET = 0,
@@ -11289,6 +11924,7 @@ enum qca_wlan_twt_operation {
 	QCA_WLAN_TWT_SETUP_READY_NOTIFY = 9,
 	QCA_WLAN_TWT_SET_PARAM = 10,
 	QCA_WLAN_TWT_NOTIFY = 11,
+	QCA_WLAN_TWT_EARLY_TERMINATION_IND = 12,
 };
 
 /* enum qca_wlan_vendor_attr_config_twt: Defines attributes used by
@@ -11844,7 +12480,7 @@ enum qca_wlan_vendor_attr_twt_resume {
  *
  * @QCA_WLAN_VENDOR_ATTR_TWT_NUDGE_WAKE_TIME_TSF: Optional (u64)
  * This field contains absolute TSF value of the time at which twt
- * sesion will be resumed.
+ * session will be resumed.
  *
  * @QCA_WLAN_VENDOR_ATTR_TWT_NUDGE_SP_START_OFFSET: Optional (s32)
  * This field will be used when device supports Flexible TWT.
@@ -12142,12 +12778,39 @@ enum qca_wlan_vendor_twt_setup_req_type {
 };
 
 /**
+ * enum qca_wlan_vendor_attr_twt_early_termination_ind: Represents attributes
+ * for TWT early SP termination operation. Attributes are sent as part of
+ * %QCA_WLAN_TWT_EARLY_TERMINATION_IND operation.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_TWT_EARLY_TERM_FLOW_ID: Required (u8)
+ * Flow ID is the unique identifier for the TWT session.
+ * Flow ID values from 0 to 254 represent a single TWT session.
+ * Flow ID value of 255 represents all TWT sessions.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_TWT_EARLY_TERM_PEER_MAC_ADDR: Optional, 6-byte
+ * MAC address.
+ * Represents the MAC address of the peer for which the TWT Flow ID is
+ * provided. This is a mandatory attribute in AP mode to represent the
+ * respective client.
+ */
+enum qca_wlan_vendor_attr_twt_early_termination_ind {
+	QCA_WLAN_VENDOR_ATTR_TWT_EARLY_TERM_FLOW_INVALID = 0,
+	QCA_WLAN_VENDOR_ATTR_TWT_EARLY_TERM_FLOW_ID = 1,
+	QCA_WLAN_VENDOR_ATTR_TWT_EARLY_TERM_PEER_MAC_ADDR = 2,
+
+	/* keep last */
+	QCA_WLAN_VENDOR_ATTR_TWT_EARLY_TERM_FLOW_AFTER_LAST,
+	QCA_WLAN_VENDOR_ATTR_TWT_EARLY_TERM_FLOW_MAX =
+	QCA_WLAN_VENDOR_ATTR_TWT_EARLY_TERM_FLOW_AFTER_LAST - 1,
+};
+
+/**
  * enum qca_wlan_throughput_level - Current throughput level
  *
  * Indicates the current level of throughput calculated by driver. The driver
  * may choose different thresholds to decide whether the throughput level is
  * low or medium or high based on variety of parameters like physical link
- * capacity of current connection, number of pakcets being dispatched per
+ * capacity of current connection, number of packets being dispatched per
  * second etc. The throughput level events might not be consistent with the
  * actual current throughput value being observed.
  *
@@ -12317,13 +12980,102 @@ enum qca_wlan_vendor_cfr_capture_type {
 };
 
 /**
+ * enum qca_wlan_vendor_cfr_ltf_type - CSI/LTF type for CFR events.
+ *
+ * @QCA_WLAN_VENDOR_CFR_LTF_TYPE_HT: CSI from HT-LTF (IEEE 802.11n)
+ * @QCA_WLAN_VENDOR_CFR_LTF_TYPE_VHT: CSI from VHT-LTF (IEEE 802.11ac)
+ * @QCA_WLAN_VENDOR_CFR_LTF_TYPE_HE: CSI from HE-LTF (IEEE 802.11ax)
+ * @QCA_WLAN_VENDOR_CFR_LTF_TYPE_EHT: CSI from EHT-LTF (IEEE 802.11be)
+ * @QCA_WLAN_VENDOR_CFR_LTF_TYPE_LEGACY: CSI from Legacy (IEEE 802.11a/g)
+ */
+enum qca_wlan_vendor_cfr_ltf_type {
+	QCA_WLAN_VENDOR_CFR_LTF_TYPE_HT = 0,
+	QCA_WLAN_VENDOR_CFR_LTF_TYPE_VHT = 1,
+	QCA_WLAN_VENDOR_CFR_LTF_TYPE_HE = 2,
+	QCA_WLAN_VENDOR_CFR_LTF_TYPE_EHT = 3,
+	QCA_WLAN_VENDOR_CFR_LTF_TYPE_LEGACY = 4,
+};
+
+/**
+ * enum qca_wlan_vendor_chip_id - WLAN Chip identifier code.
+ */
+enum qca_wlan_vendor_chip_id {
+	QCA_WLAN_VENDOR_CHIP_ID_WCN3680B = 0,
+	QCA_WLAN_VENDOR_CHIP_ID_WCN3910 = 1,
+	QCA_WLAN_VENDOR_CHIP_ID_WCN3950 = 2,
+	QCA_WLAN_VENDOR_CHIP_ID_WCN3988 = 3,
+	QCA_WLAN_VENDOR_CHIP_ID_WCN3991 = 4,
+	QCA_WLAN_VENDOR_CHIP_ID_WCN3998 = 5,
+	QCA_WLAN_VENDOR_CHIP_ID_QCA639x = 6,
+	QCA_WLAN_VENDOR_CHIP_ID_WCN685x = 7,
+	QCA_WLAN_VENDOR_CHIP_ID_WCN6750 = 8,
+	QCA_WLAN_VENDOR_CHIP_ID_WCN785x = 9,
+	QCA_WLAN_VENDOR_CHIP_ID_WCN7750 = 10,
+	QCA_WLAN_VENDOR_CHIP_ID_WCN7950 = 11,
+	QCA_WLAN_VENDOR_CHIP_ID_WCN7880 = 12,
+	QCA_WLAN_VENDOR_CHIP_ID_WCN7881 = 13,
+	QCA_WLAN_VENDOR_CHIP_ID_WCN8850 = 14,
+	QCA_WLAN_VENDOR_CHIP_ID_WCN8750 = 15,
+};
+
+/**
+ * qca_wlan_vendor_cfr_stop_reason - Reason codes for CFR stop indication used
+ * by attribute QCA_WLAN_VENDOR_ATTR_PEER_CFR_STOP_REASON.
+ *
+ * @QCA_WLAN_VENDOR_CFR_STOP_REASON_UNSPEC: Unspecified or unknown reason.
+ *
+ * @QCA_WLAN_VENDOR_CFR_STOP_REASON_COMPLETED: CFR collection completed
+ * successfully as planned.
+ *
+ * @QCA_WLAN_VENDOR_CFR_STOP_REASON_USER_ABORTED: CFR collection stopped
+ * explicitly upon userspace abort/stop request.
+ *
+ * @QCA_WLAN_VENDOR_CFR_STOP_REASON_PEER_UNAVAILABLE: Peer disconnected or
+ * unavailable.
+ *
+ * @QCA_WLAN_VENDOR_CFR_STOP_REASON_CONCURRENCY: Stopped to accommodate a
+ * higher-priority concurrency operation.
+ *
+ * @QCA_WLAN_VENDOR_CFR_STOP_REASON_ROAMING: Stopped due to roaming activity.
+ *
+ * @QCA_WLAN_VENDOR_CFR_STOP_REASON_FW_ERROR: Stopped because of a firmware or
+ * internal error.
+ *
+ * @QCA_WLAN_VENDOR_CFR_STOP_REASON_CHANNEL_SWITCHED: Channel changed (CSA).
+ *
+ * @QCA_WLAN_VENDOR_CFR_STOP_REASON_LINK_SWITCHED: Stopped due to MLO link
+ * switch.
+ *
+ * @QCA_WLAN_VENDOR_CFR_STOP_REASON_LINK_RECONFIG: Stopped due to MLO link
+ * reconfiguration.
+ *
+ * @QCA_WLAN_VENDOR_CFR_STOP_REASON_RECOVERY: Stopped as part of driver
+ * recovery, restart, or assert handling.
+ *
+ */
+enum qca_wlan_vendor_cfr_stop_reason {
+	QCA_WLAN_VENDOR_CFR_STOP_REASON_UNSPEC = 0,
+	QCA_WLAN_VENDOR_CFR_STOP_REASON_COMPLETED = 1,
+	QCA_WLAN_VENDOR_CFR_STOP_REASON_USER_ABORTED = 2,
+	QCA_WLAN_VENDOR_CFR_STOP_REASON_PEER_UNAVAILABLE = 3,
+	QCA_WLAN_VENDOR_CFR_STOP_REASON_CONCURRENCY = 4,
+	QCA_WLAN_VENDOR_CFR_STOP_REASON_ROAMING = 5,
+	QCA_WLAN_VENDOR_CFR_STOP_REASON_FW_ERROR = 6,
+	QCA_WLAN_VENDOR_CFR_STOP_REASON_CHANNEL_SWITCHED = 7,
+	QCA_WLAN_VENDOR_CFR_STOP_REASON_LINK_SWITCHED = 8,
+	QCA_WLAN_VENDOR_CFR_STOP_REASON_LINK_RECONFIG = 9,
+	QCA_WLAN_VENDOR_CFR_STOP_REASON_RECOVERY = 10,
+};
+
+/**
  * enum qca_wlan_vendor_peer_cfr_capture_attr - Used by the vendor command
  * QCA_NL80211_VENDOR_SUBCMD_PEER_CFR_CAPTURE_CFG to configure peer
  * Channel Frequency Response capture parameters and enable periodic CFR
  * capture.
  *
  * @QCA_WLAN_VENDOR_ATTR_CFR_PEER_MAC_ADDR: Optional (6-byte MAC address)
- * MAC address of peer. This is for CFR version 1 only.
+ * MAC address of peer. This is for CFR version 1 and in peer CFR event for
+ * version 3.
  *
  * @QCA_WLAN_VENDOR_ATTR_PEER_CFR_ENABLE: Required (flag)
  * Enable peer CFR Capture. This attribute is mandatory to
@@ -12332,24 +13084,26 @@ enum qca_wlan_vendor_cfr_capture_type {
  *
  * @QCA_WLAN_VENDOR_ATTR_PEER_CFR_BANDWIDTH: Optional (u8)
  * BW of measurement, attribute uses the values in enum nl80211_chan_width
- * Supported values: 20, 40, 80, 80+80, 160.
+ * Supported bandwidth: 20, 40, 80, 80+80, 160, 320.
  * Note that all targets may not support all bandwidths.
- * This attribute is mandatory for version 1 if attribute
+ * This attribute is mandatory for version 1 and version 3 if attribute
  * QCA_WLAN_VENDOR_ATTR_PEER_CFR_ENABLE is used.
+ * This attribute is also applicable for peer CFR event with CFR data format
+ * version 3
  *
  * @QCA_WLAN_VENDOR_ATTR_PEER_CFR_PERIODICITY: Optional (u32)
  * Periodicity of CFR measurement in msec.
  * Periodicity should be a multiple of Base timer.
- * Current Base timer value supported is 10 msecs (default).
+ * Current Base timer value supported is 10 milliseconds (default).
  * 0 for one shot capture.
- * This attribute is mandatory for version 1 if attribute
- * QCA_WLAN_VENDOR_ATTR_PEER_CFR_ENABLE is used.
+ * This attribute is mandatory for version 1 and optional for version 3 if
+ * attribute QCA_WLAN_VENDOR_ATTR_PEER_CFR_ENABLE is used.
  *
  * @QCA_WLAN_VENDOR_ATTR_PEER_CFR_METHOD: Optional (u8)
  * Method used to capture Channel Frequency Response.
  * Attribute uses the values defined in enum qca_wlan_vendor_cfr_method.
- * This attribute is mandatory for version 1 if attribute
- * QCA_WLAN_VENDOR_ATTR_PEER_CFR_ENABLE is used.
+ * This attribute is mandatory for version 1 and optional for version 3 if
+ * attribute QCA_WLAN_VENDOR_ATTR_PEER_CFR_ENABLE is used.
  *
  * @QCA_WLAN_VENDOR_ATTR_PERIODIC_CFR_CAPTURE_ENABLE: Optional (flag)
  * Enable periodic CFR capture.
@@ -12357,9 +13111,9 @@ enum qca_wlan_vendor_cfr_capture_type {
  * If this attribute is not present, periodic CFR capture is disabled.
  *
  * @QCA_WLAN_VENDOR_ATTR_CFR_VERSION: Optional (u8)
- * Value is 1 or 2 since there are two versions of CFR capture. Two versions
- * can't be enabled at same time. This attribute is mandatory if target
- * support both versions and use one of them.
+ * Value is 1, 2, or 3 since there are three versions of CFR capture.
+ * Only one version can be enabled at a time. This attribute is mandatory
+ * if the target supports multiple versions and uses one of the versions.
  *
  * @QCA_WLAN_VENDOR_ATTR_CFR_ENABLE_GROUP_BITMAP: Optional (u32)
  * This attribute is mandatory for version 2 if
@@ -12414,9 +13168,9 @@ enum qca_wlan_vendor_cfr_capture_type {
  * any value between 0 and 15. This is for CFR version 2 only.
  *
  * @QCA_WLAN_VENDOR_ATTR_PEER_CFR_GROUP_TA: Optional (6-byte MAC address)
- * Transmitter address which is used to filter packets, this MAC address takes
+ * Transmitter address which is used to filter frames, this MAC address takes
  * effect with QCA_WLAN_VENDOR_ATTR_PEER_CFR_GROUP_TA_MASK.
- * This is for CFR version 2 only.
+ * This is for CFR version 2 and version 3.
  *
  * @QCA_WLAN_VENDOR_ATTR_PEER_CFR_GROUP_RA: Optional (6-byte MAC address)
  * Receiver address which is used to filter packets, this MAC address takes
@@ -12425,16 +13179,17 @@ enum qca_wlan_vendor_cfr_capture_type {
  *
  * @QCA_WLAN_VENDOR_ATTR_PEER_CFR_GROUP_TA_MASK: Optional (6-byte MAC address)
  * Mask of transmitter address which is used to filter packets.
- * This is for CFR version 2 only.
+ * This is for CFR version 2 and version 3.
  *
  * @QCA_WLAN_VENDOR_ATTR_PEER_CFR_GROUP_RA_MASK: Optional (6-byte MAC address)
  * Mask of receiver address which is used to filter packets.
  * This is for CFR version 2 only.
  *
  * @QCA_WLAN_VENDOR_ATTR_PEER_CFR_GROUP_NSS: Optional (u32)
- * Indicates packets with a specific NSS will be filtered for CFR capture.
- * This is for CFR version 2 only. This is a bitmask. Bits 7:0, CFR capture will
- * be done for packets matching the NSS specified within this bitmask.
+ * Indicates frames with a specific NSS will be filtered for CFR capture.
+ * This is for CFR version 2 and version 3. This is a bitmask. Bits 7:0 request
+ * CFR capture to be done for frames matching the NSS specified within this
+ * bitmask.
  * Bits 31:8 Reserved for future use. Bits 7:0 map to NSS:
  *     bit 0 : NSS 1
  *     bit 1 : NSS 2
@@ -12443,11 +13198,10 @@ enum qca_wlan_vendor_cfr_capture_type {
  *
  * @QCA_WLAN_VENDOR_ATTR_PEER_CFR_GROUP_BW: Optional (u32)
  * Indicates packets with a specific BW will be filtered for CFR capture.
- * This is for CFR version 2 only. This is a bitmask. Bits 4:0, CFR capture
- * will be done for packets matching the bandwidths specified within this
- * bitmask. Bits 31:5 Reserved for future use. Bits 4:0 map to bandwidth
- * numerated in enum nl80211_band (although not all bands may be supported
- * by a given device).
+ * This is for CFR version 2 only. This is a bitmask where each bit N
+ * corresponds to BIT(N), with N being a value from enum nl80211_chan_width.
+ * Setting a bit requests CFR capture for frames matching that bandwidth
+ * (although not all bandwidths may be supported by a given device).
  *
  * @QCA_WLAN_VENDOR_ATTR_PEER_CFR_GROUP_MGMT_FILTER: Optional (u32)
  * Management packets matching the subtype filter categories will be
@@ -12492,6 +13246,134 @@ enum qca_wlan_vendor_cfr_capture_type {
  * asynchronous event when the driver is configured to send CFR data using NL
  * events with %QCA_WLAN_VENDOR_CFR_DATA_NETLINK_EVENTS
  *
+ * @QCA_WLAN_VENDOR_ATTR_PEER_CFR_PAD: Attribute used for padding for 64-bit
+ * alignment.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_PEER_CFR_FREQ: Optional (u32)
+ * Frequency (in MHz) used for CFR capture.
+ * Applicable only for CFR version 3.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_PEER_CFR_FRAME_TYPE: Optional (u8)
+ * IEEE 802.11 WLAN frame type configuration.
+ * Applicable only for CFR version 3.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_PEER_CFR_FRAME_SUBTYPE: Optional (u8)
+ * IEEE 802.11 WLAN frame subtype configuration.
+ * Applicable only for CFR version 3.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_PEER_CFR_REPORT_INTERVAL: Optional (u32)
+ * Interval (in milliseconds) at which CSI reports are generated
+ * and delivered to the user.
+ * Applicable only for CFR version 3.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_PEER_CFR_DATA_FORMAT_OUI: Optional (u8 array, 3 or
+ * 5 bytes) Organizationally Unique Identifier (OUI) for the CFR data format.
+ * The OUI is assigned by IEEE and uniquely identifies the vendor or
+ * organization.
+ * Applicable only for CFR version 3.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_PEER_CFR_DATA_FORMAT_VERSION: Optional (u8)
+ * Version of the CFR data format associated with the specified OUI.
+ * If not set, version 1 is used by default.
+ * OUI and version together define the vendor-specific format to interpret CFR
+ * data.
+ * Applicable only for CFR version 3.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_PEER_CFR_TIMESTAMP_US: Optional (u64)
+ * Timestamp (in microseconds) indicating when the packet was received,
+ * based on the receiver's internal clock. This value represents the local
+ * timing reference for the captured frame.
+ * Applicable for peer CFR event and CFR data format version 3 only.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_PEER_CFR_RX_ANTENNA_INFO: Optional (nested)
+ * Nested attribute containing one or more antenna entries. Each entry is a
+ * nested attribute that includes:
+ *	%QCA_WLAN_VENDOR_ATTR_PEER_CFR_RX_ANTENNA_INDEX,
+ *	%QCA_WLAN_VENDOR_ATTR_PEER_CFR_RX_ANTENNA_RSSI,
+ *	%QCA_WLAN_VENDOR_ATTR_PEER_CFR_RX_ANTENNA_AGC,
+ * Applicable for peer CFR event with CFR data format version 3.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_PEER_CFR_RX_ANTENNA_INDEX: Optional (u8)
+ * Index of the receiving antenna corresponding to each entry.
+ * Applicable for peer CFR event with CFR data format version 3.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_PEER_CFR_RX_ANTENNA_RSSI: Optional (s8)
+ * RSSI value (in dBm) measured on the antenna specified by
+ * %QCA_WLAN_VENDOR_ATTR_PEER_CFR_RX_ANTENNA_INDEX.
+ * Applicable for peer CFR event with CFR data format version 3.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_PEER_CFR_RX_ANTENNA_AGC: Optional (u8)
+ * AGC (Automatic Gain Control) value in dB for the antenna
+ * specified by %QCA_WLAN_VENDOR_ATTR_PEER_CFR_RX_ANTENNA_INDEX.
+ * Applicable for peer CFR event with CFR data format version 3.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_PEER_CFR_IS_LAST_REPORT: Optional (flag)
+ * Indicates that this event is the last entry in the current CSI reporting
+ * period. This flag is used when %QCA_WLAN_VENDOR_ATTR_PEER_CFR_REPORT_INTERVAL
+ * is configured to help the receiver determine the end of a CSI report batch.
+ * Applicable for peer CFR event with CFR data format version 3.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_PEER_CFR_FRAME_SEQUENCE_NUMBER: Optional (u16)
+ * Sequence number of the IEEE 802.11 frame (without the fragment number) that
+ * triggered the CSI capture.
+ * Applicable for peer CFR event with CFR data format version 3.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_PEER_CFR_CHIP_ID: Optional (u16)
+ * Vendor-specific chip identifier of the reporting device. Values are defined
+ * in enum qca_wlan_vendor_chip_id.
+ * Applicable for peer CFR event with CFR data format version 3.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_PEER_CFR_CAPTURE_TSF: Optional (u64)
+ * TSF (Timing Synchronization Function) timestamp in microseconds.
+ * This value is derived at the receiver of the frame by aligning with
+ * the TSF provided by the AP through periodic Beacon or Probe Response frames.
+ * Applicable for peer CFR events using CFR data format version 3.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_PEER_CFR_CFO: Optional (s16)
+ * Carrier Frequency Offset (in 0.01 ppm) indicating frequency drift between the
+ * transmitter and receiver for the captured frame.
+ * Applicable for peer CFR event with CFR data format version 3.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_PEER_CFR_CSI_LTF_TYPE: Optional (u8)
+ * CSI LTF type for the CFR event. Values are defined by
+ * enum qca_wlan_vendor_cfr_ltf_type.
+ * Applicable for peer CFR event with CFR data format version 3.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_PEER_CFR_CSI_NUM_SPATIAL_STREAMS: Optional (u8)
+ * Number of spatial streams used to capture the CFR data.
+ * Applicable for peer CFR event with CFR data format version 3.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_PEER_CFR_STOP_REASON: Optional (u32)
+ * This attribute signifies that CFR collection for a peer has been stopped
+ * and provides the corresponding reason code. The reason codes are defined
+ * in enum qca_wlan_vendor_cfr_stop_reason.
+ * Applicable for peer CFR events when CFR data format version is 3.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_PEER_CFR_FIXED_AGC: Optional (flag)
+ * This attribute indicates that the Wi-Fi firmware should fix RX antenna gain
+ * during CSI capturing. This is for CFR version 2 and version 3.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_PEER_CFR_REPORT_ONLY_LAST_FRAME: Optional (flag)
+ * Report only the last captured frame per MAC address in each reporting
+ * interval configured by %QCA_WLAN_VENDOR_ATTR_PEER_CFR_REPORT_INTERVAL,
+ * i.e., one report per interval per MAC address. When this flag is not
+ * included, all captured frames in the reporting interval are reported.
+ * Applicable only for CFR version 3.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_PEER_CFR_RESP_DATA_TOTAL_LEN: Optional (u32)
+ * Total length (in bytes) of the full CFR data being delivered across
+ * multiple fragmented vendor events. Present in every fragment when
+ * QCA_WLAN_VENDOR_ATTR_PEER_CFR_RESP_DATA is bifurcated.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_PEER_CFR_RESP_DATA_OFFSET: Optional (u32)
+ * Byte offset of the QCA_WLAN_VENDOR_ATTR_PEER_CFR_RESP_DATA payload
+ * within the full CFR data buffer. Present in every fragment when
+ * QCA_WLAN_VENDOR_ATTR_PEER_CFR_RESP_DATA is bifurcated.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_PEER_CFR_RESP_DATA_IS_LAST_FRAG: Optional (flag)
+ * When present, indicates that this vendor event carries the final fragment
+ * of a bifurcated QCA_WLAN_VENDOR_ATTR_PEER_CFR_RESP_DATA payload.
+ *
  */
 enum qca_wlan_vendor_peer_cfr_capture_attr {
 	QCA_WLAN_VENDOR_ATTR_PEER_CFR_CAPTURE_INVALID = 0,
@@ -12523,6 +13405,31 @@ enum qca_wlan_vendor_peer_cfr_capture_attr {
 	QCA_WLAN_VENDOR_ATTR_PEER_CFR_DATA_TRANSPORT_MODE = 26,
 	QCA_WLAN_VENDOR_ATTR_PEER_CFR_DATA_RECEIVER_PID = 27,
 	QCA_WLAN_VENDOR_ATTR_PEER_CFR_RESP_DATA = 28,
+	QCA_WLAN_VENDOR_ATTR_PEER_CFR_PAD = 29,
+	QCA_WLAN_VENDOR_ATTR_PEER_CFR_FREQ = 30,
+	QCA_WLAN_VENDOR_ATTR_PEER_CFR_FRAME_TYPE = 31,
+	QCA_WLAN_VENDOR_ATTR_PEER_CFR_FRAME_SUBTYPE = 32,
+	QCA_WLAN_VENDOR_ATTR_PEER_CFR_REPORT_INTERVAL = 33,
+	QCA_WLAN_VENDOR_ATTR_PEER_CFR_DATA_FORMAT_OUI = 34,
+	QCA_WLAN_VENDOR_ATTR_PEER_CFR_DATA_FORMAT_VERSION = 35,
+	QCA_WLAN_VENDOR_ATTR_PEER_CFR_TIMESTAMP_US = 36,
+	QCA_WLAN_VENDOR_ATTR_PEER_CFR_RX_ANTENNA_INFO = 37,
+	QCA_WLAN_VENDOR_ATTR_PEER_CFR_RX_ANTENNA_INDEX = 38,
+	QCA_WLAN_VENDOR_ATTR_PEER_CFR_RX_ANTENNA_RSSI = 39,
+	QCA_WLAN_VENDOR_ATTR_PEER_CFR_RX_ANTENNA_AGC = 40,
+	QCA_WLAN_VENDOR_ATTR_PEER_CFR_IS_LAST_REPORT = 41,
+	QCA_WLAN_VENDOR_ATTR_PEER_CFR_FRAME_SEQUENCE_NUMBER = 42,
+	QCA_WLAN_VENDOR_ATTR_PEER_CFR_CHIP_ID = 43,
+	QCA_WLAN_VENDOR_ATTR_PEER_CFR_CAPTURE_TSF = 44,
+	QCA_WLAN_VENDOR_ATTR_PEER_CFR_CFO = 45,
+	QCA_WLAN_VENDOR_ATTR_PEER_CFR_CSI_LTF_TYPE = 46,
+	QCA_WLAN_VENDOR_ATTR_PEER_CFR_NUM_SPATIAL_STREAMS = 47,
+	QCA_WLAN_VENDOR_ATTR_PEER_CFR_STOP_REASON = 48,
+	QCA_WLAN_VENDOR_ATTR_PEER_CFR_FIXED_AGC = 49,
+	QCA_WLAN_VENDOR_ATTR_PEER_CFR_REPORT_ONLY_LAST_FRAME = 50,
+	QCA_WLAN_VENDOR_ATTR_PEER_CFR_RESP_DATA_TOTAL_LEN = 51,
+	QCA_WLAN_VENDOR_ATTR_PEER_CFR_RESP_DATA_OFFSET = 52,
+	QCA_WLAN_VENDOR_ATTR_PEER_CFR_RESP_DATA_IS_LAST_FRAG = 53,
 
 	/* Keep last */
 	QCA_WLAN_VENDOR_ATTR_PEER_CFR_AFTER_LAST,
@@ -13144,18 +14051,22 @@ enum qca_wlan_vendor_attr_add_sta_node_params {
  * enum qca_btc_chain_mode - Specifies BT coex chain mode.
  * This enum defines the valid set of values of BT coex chain mode.
  * These values are used by attribute %QCA_VENDOR_ATTR_BTC_CHAIN_MODE of
- * %QCA_NL80211_VENDOR_SUBCMD_BTC_CHAIN_MODE.
+ * %QCA_NL80211_VENDOR_SUBCMD_BTC_CHAIN_MODE or
+ * %QCA_NL80211_VENDOR_SUBCMD_GET_COEX_STATS.
  *
  * @QCA_BTC_CHAIN_SHARED: chains of BT and WLAN 2.4 GHz are shared.
  * @QCA_BTC_CHAIN_SEPARATED_HYBRID: chains of BT and WLAN 2.4 GHz are
  * separated, hybrid mode.
  * @QCA_BTC_CHAIN_SEPARATED_FDD: chains of BT and WLAN 2.4 GHz are
  * separated, fixed FDD mode.
+ * @QCA_BTC_CHAIN_DBAM: DBAM (Dedicated BT Antenna Mode) for BT/WLAN
+ * coexistence.
  */
 enum qca_btc_chain_mode {
 	QCA_BTC_CHAIN_SHARED = 0,
 	QCA_BTC_CHAIN_SEPARATED_HYBRID = 1,
 	QCA_BTC_CHAIN_SEPARATED_FDD = 2,
+	QCA_BTC_CHAIN_DBAM = 3,
 };
 
 /* deprecated legacy name */
@@ -13183,6 +14094,99 @@ enum qca_vendor_attr_btc_chain_mode {
 	QCA_VENDOR_ATTR_BTC_CHAIN_MODE_LAST,
 	QCA_VENDOR_ATTR_BTC_CHAIN_MODE_MAX =
 	QCA_VENDOR_ATTR_BTC_CHAIN_MODE_LAST - 1,
+};
+
+/**
+ * enum qca_btc_policy - Specifies Bluetooth coexistence (BTC) policy.
+ * This enum defines the valid set of BTC policy values.
+ * These values are used by attribute %QCA_WLAN_VENDOR_ATTR_COEX_BTC_POLICY.
+ *
+ * @QCA_BTC_POLICY_FREE_FRUN: "Free run" mode for BTC. WLAN operates without
+ * strict BTC constraints.
+ *
+ * @QCA_BTC_POLICY_OCS: "OCS" (Off Channel Scheme) mode for BTC. Specific
+ * coexistence mechanisms are enforced to manage interference between Bluetooth
+ * and WLAN.
+ *
+ * @QCA_BTC_POLICY_NO_COEX: "No Coex" mode. No active coexistence conflict
+ * between WLAN and Bluetooth (e.g., when operating in different bands).
+ *
+ * @QCA_BTC_POLICY_INVALID: Invalid policy value. Used for error handling or
+ * uninitialized state.
+ */
+enum qca_btc_policy {
+	QCA_BTC_POLICY_FREE_FRUN = 0,
+	QCA_BTC_POLICY_OCS = 1,
+	QCA_BTC_POLICY_NO_COEX = 2,
+	QCA_BTC_POLICY_INVALID = 255
+};
+
+/**
+ * enum qca_coex_policy_type: Specifies coexistence policy for non-BT
+ * technologies like MWS and UWB.
+ *
+ * @QCA_COEX_POLICY_NO_COEX: No active coexistence conflict between WLAN and
+ * other technologies (e.g., when operating in different bands).
+ *
+ * @QCA_COEX_POLICY_COEX: Coexistence mechanisms are enforced to manage
+ * interference between WLAN and other technologies (e.g., UWB, MWS).
+ *
+ * @QCA_COEX_POLICY_INVALID: Invalid policy value. Used for error handling.
+ */
+enum qca_coex_policy_type {
+	QCA_COEX_POLICY_NO_COEX = 0,
+	QCA_COEX_POLICY_COEX = 1,
+	QCA_COEX_POLICY_INVALID = 255
+};
+
+/**
+ * enum qca_wlan_vendor_attr_coex_stats - Coexistence statistics attributes
+ * @QCA_WLAN_VENDOR_ATTR_COEX_STATS_ARRAY_INDEX: Nested attribute containing
+ * the following attributes:
+ *      %QCA_WLAN_VENDOR_ATTR_COEX_PDEV_ID
+ *      %QCA_WLAN_VENDOR_ATTR_COEX_BTC_POLICY
+ *      %QCA_VENDOR_ATTR_BTC_CHAIN_MODE
+ *      %QCA_WLAN_VENDOR_ATTR_COEX_MWS_POLICY
+ *      %QCA_WLAN_VENDOR_ATTR_COEX_UWB_POLICY
+ *      %QCA_WLAN_VENDOR_ATTR_COEX_MONITORING_PERIOD
+ *      %QCA_WLAN_VENDOR_ATTR_COEX_OCS_ACTIVE_PERCENT
+ *      %QCA_WLAN_VENDOR_ATTR_COEX_OCS_NON_WLAN_PERCENT
+ * @QCA_WLAN_VENDOR_ATTR_COEX_PDEV_ID: 8-bit unsigned value to indicate PDEV ID.
+ * @QCA_WLAN_VENDOR_ATTR_COEX_BTC_POLICY: 8-bit unsigned value to current BTC
+ * policy. The policies are defined in enum qca_btc_policy.
+ * @QCA_WLAN_VENDOR_ATTR_COEX_MWS_POLICY: 8-bit unsigned value to current MWS
+ * (Modem Wireless System) policy. MWS refers to modem coexistence where modem
+ * and WLAN may share frequency bands. The policies are defined in
+ * enum qca_coex_policy_type.
+ * @QCA_WLAN_VENDOR_ATTR_COEX_UWB_POLICY: 8-bit unsigned value to current UWB
+ * (Ultra-Wideband) policy. UWB is a ranging technology that may conflict with
+ * WLAN if operating in the same band. The policies are defined in
+ * enum qca_coex_policy_type.
+ * @QCA_WLAN_VENDOR_ATTR_COEX_MONITORING_PERIOD: A 32-bit unsigned value
+ * specifying the monitoring interval in milliseconds. This defines the time
+ * window over which statistics are collected.
+ * @QCA_WLAN_VENDOR_ATTR_COEX_OCS_ACTIVE_PERCENT: 8-bit unsigned value to
+ * indicate the percentage of OCS (Off Channel Scheduling) policy active period
+ * in %QCA_WLAN_VENDOR_ATTR_COEX_MONITORING_PERIOD.
+ * @QCA_WLAN_VENDOR_ATTR_COEX_OCS_NON_WLAN_PERCENT: 8-bit unsigned value to
+ * indicate the percentage OCS policy active period given to non-WLAN
+ * technology.
+ */
+enum qca_wlan_vendor_attr_coex_stats {
+	QCA_WLAN_VENDOR_ATTR_COEX_STATS_INVALID = 0,
+	QCA_WLAN_VENDOR_ATTR_COEX_STATS_ARRAY_INDEX = 1,
+	QCA_WLAN_VENDOR_ATTR_COEX_PDEV_ID = 2,
+	QCA_WLAN_VENDOR_ATTR_COEX_BTC_POLICY = 3,
+	QCA_WLAN_VENDOR_ATTR_COEX_MWS_POLICY = 4,
+	QCA_WLAN_VENDOR_ATTR_COEX_UWB_POLICY = 5,
+	QCA_WLAN_VENDOR_ATTR_COEX_MONITORING_PERIOD = 6,
+	QCA_WLAN_VENDOR_ATTR_COEX_OCS_ACTIVE_PERCENT = 7,
+	QCA_WLAN_VENDOR_ATTR_COEX_OCS_NON_WLAN_PERCENT = 8,
+
+	/* keep last */
+	QCA_WLAN_VENDOR_ATTR_COEX_STATS_AFTER_LAST,
+	QCA_WLAN_VENDOR_ATTR_COEX_STATS_MAX =
+	QCA_WLAN_VENDOR_ATTR_COEX_STATS_AFTER_LAST - 1,
 };
 
 /**
@@ -13501,6 +14505,63 @@ enum qca_vendor_wlan_sta_guard_interval {
  * used in STA mode. This represents the number of MSDU packets
  * (unicast/multicast/broadcast) transmitted/received with each NSS value. See
  * enum qca_wlan_vendor_attr_nss_pkt.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_MCS_PKT_COUNT: Array of nested attributes,
+ * used in STA mode. This represents the number of PPDUs
+ * (unicast/multicast/broadcast) transmitted/received with each MCS value. See
+ * enum qca_wlan_vendor_attr_mcs_pkt.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_BW_PKT_COUNT: Array of nested attributes,
+ * used in STA mode. This represents the number of PPDUs
+ * (unicast/multicast/broadcast) transmitted/received on each bandwidth value.
+ * See enum qca_wlan_vendor_attr_bw_pkt.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_CCA_STAT: Array of nested attributes
+ * representing the CCA statistics for the affiliated AP(s) in STA mode. This
+ * uses attributes defined in enum qca_wlan_vendor_attr_cca_stat.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_BEACON_MISS_STAT: Array of nested
+ * attributes representing the beacon miss data for the affiliated AP(s) in STA
+ * mode. This uses attributes defined in
+ * enum qca_wlan_vendor_attr_beacon_miss_stat.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_MLO_LINKS: Array of nested attributes and
+ * applicable only in STA mode. Contains per-link statistics for ML connection.
+ * Each link is identified by %QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_MLO_LINK_ID.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_MLO_LINK_ID: u8 attribute and applicable
+ * only in STA mode. MLO link ID for which the statistics are being reported.
+ * Used only for ML connections. This is mandatory attribute inside
+ * %QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_MLO_LINKS and represents the MLO link ID
+ * of the nested attribute set.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_TX_NSS: u8 attribute and applicable only
+ * in STA mode. This represents the current operating Tx NSS with the
+ * affiliated AP. For non-ML connection, this attribute will be reported
+ * outside %QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_MLO_LINKS. For ML connection,
+ * this attribute will be reported inside
+ * %QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_MLO_LINKS for each MLO link.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_RX_NSS: u8 attribute and applicable only
+ * in STA mode. This represents the current operating Rx NSS with the
+ * affiliated AP. For non-ML connection, this attribute will be reported
+ * outside %QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_MLO_LINKS. For ML connection,
+ * this attribute will be reported inside
+ * %QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_MLO_LINKS for each MLO link.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_TX_CHAINS: u8 attribute and applicable
+ * only in STA mode. This represents the current operating Tx chains with the
+ * affiliated AP. For non-ML connection, this attribute will be reported
+ * outside %QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_MLO_LINKS. For ML connection,
+ * this attribute will be reported inside
+ * %QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_MLO_LINKS for each MLO link.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_RX_CHAINS: u8 attribute and applicable
+ * only in STA mode. This represents the current operating Rx chains with the
+ * affiliated AP. For non-ML connection, this attribute will be reported
+ * outside %QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_MLO_LINKS. For ML connection,
+ * this attribute will be reported inside
+ * %QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_MLO_LINKS for each MLO link.
  */
 enum qca_wlan_vendor_attr_get_sta_info {
 	QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_INVALID = 0,
@@ -13555,6 +14616,16 @@ enum qca_wlan_vendor_attr_get_sta_info {
 	QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_PER_MCS_RX_PACKETS = 52,
 	QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_UPLINK_DELAY_JITTER = 54,
 	QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_NSS_PKT_COUNT = 55,
+	QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_MCS_PKT_COUNT = 56,
+	QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_BW_PKT_COUNT = 57,
+	QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_CCA_STAT = 58,
+	QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_BEACON_MISS_STAT = 59,
+	QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_MLO_LINKS = 60,
+	QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_MLO_LINK_ID = 61,
+	QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_TX_NSS = 62,
+	QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_RX_NSS = 63,
+	QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_TX_CHAINS = 64,
+	QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_RX_CHAINS = 65,
 
 	/* keep last */
 	QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_AFTER_LAST,
@@ -14716,6 +15787,14 @@ enum qca_wlan_vendor_attr_feature_config_data {
  * APs which meet the enable criteria and disable DSMPS for all other APs after
  * the configuration.
  *
+ * Interaction with
+ * %QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_ADAPTIVE_DSMPS_BY_RSSI:
+ * If %QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_ADAPTIVE_DSMPS_BY_RSSI is also
+ * configured and the connected AP matches the adaptive action’s
+ * %QCA_WLAN_VENDOR_ATTR_FEATURE_CONFIG_DATA_LIST, the adaptive logic may
+ * disable DSMPS when the AP RSSI is below the firmware-provided threshold, even
+ * if this static action would otherwise enable DSMPS for that AP.
+ *
  * @QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_DISABLE_DSMPS - Disable dynamic SMPS
  * only when contents advertised by the AP in its Beacon and Probe Response
  * frames matches at least one of the configuration data entry from the array of
@@ -14730,10 +15809,126 @@ enum qca_wlan_vendor_attr_feature_config_data {
  * data entries with this action the driver will disable the DSMPS only for
  * the APs which meet the disable criteria and enable DSMPS for all other APs
  * after the configuration.
+ *
+ * Interaction with
+ * %QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_ADAPTIVE_DSMPS_BY_RSSI:
+ * If an AP is present in the
+ * %QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_DISABLE_DSMPS list, DSMPS remains
+ * disabled for that AP regardless of any
+ * %QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_ADAPTIVE_DSMPS_BY_RSSI or RSSI
+ * changes.
+ *
+ * @QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_ADAPTIVE_DSMPS_BY_RSSI - Enable
+ * Dynamic Spatial Multiplexing Power Save (DSMPS) adaptively based on AP RSSI.
+ * This action enables DSMPS only when the Access Point (AP) signal strength
+ * (RSSI) exceeds a predefined threshold after a connection is established. The
+ * driver activates or deactivates DSMPS dynamically during the association,
+ * based on whether the AP’s RSSI is above or below the threshold. The RSSI
+ * threshold is determined by the default configuration set by the firmware.
+ * DSMPS is activated or deactivated only if the information advertised in the
+ * AP’s Beacon and Probe Response frames matches at least one entry from the
+ * configuration data list specified in
+ * %QCA_WLAN_VENDOR_ATTR_FEATURE_CONFIG_DATA_LIST. The DSMPS state is
+ * continuously evaluated during the association. If the AP's RSSI crosses the
+ * threshold (either above or below), the driver will enable or disable DSMPS
+ * accordingly, as long as the AP matches the configuration data list.
+ *
+ * Interaction with other actions:
+ * - %QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_ADAPTIVE_DSMPS_BY_RSSI can co-exist
+ *   with %QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_ENABLE_DSMPS and
+ *   %QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_DISABLE_DSMPS.
+ * - When AP matches with the configuration data of the both
+ *   %QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_ENABLE_DSMPS and
+ *   %QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_ADAPTIVE_DSMPS_BY_RSSI, DSMPS can be
+ *   disabled due to signal strength being below the RSSI threshold even if the
+ *   AP matches the enable list.
+ * - The %QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_ADAPTIVE_DSMPS_BY_RSSI action
+ *   takes effect only for APs not matching with the configuration data of
+ *   %QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_DISABLE_DSMPS. For APs in the
+ *   disable list, DSMPS remains disabled regardless of RSSI.
+ *
+ * @QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_ALLOW_NSS_GT_2:
+ * Enable connections using more than two spatial streams (RX or TX) only if
+ * the AP’s Beacon and Probe Response frames include information that matches
+ * at least one entry from the configuration data list specified in
+ * %QCA_WLAN_VENDOR_ATTR_FEATURE_CONFIG_DATA_LIST.
+ * If no match is found, the driver must restrict the connection to two spatial
+ * streams, even if the AP supports more than two spatial streams.
+ *
+ * Interaction with other actions:
+ * - If a new configuration with
+ *   %QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_ALLOW_NSS_GT_2
+ *   is specified, any existing configuration with
+ *   %QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_DISALLOW_NSS_GT_2 will be cleared.
+ * - If neither %QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_ALLOW_NSS_GT_2 nor
+ *   %QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_DISALLOW_NSS_GT_2 is configured, the
+ *   driver follows its default NSS negotiation logic.
+ *
+ * @QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_DISALLOW_NSS_GT_2:
+ * Restrict connections to a maximum of two spatial streams (RX or TX) if the
+ * AP’s Beacon and Probe Response frames include information that matches at
+ * least one entry from the configuration data list specified in
+ * %QCA_WLAN_VENDOR_ATTR_FEATURE_CONFIG_DATA_LIST.
+ * If no match is found, the driver may allow more than two spatial streams,
+ * provided the AP supports them.
+ *
+ * Interaction with other actions:
+ * - If a new configuration with
+ *   %QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_DISALLOW_NSS_GT_2
+ *   is specified, any existing configuration with
+ *   %QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_ALLOW_NSS_GT_2 will be cleared.
+ * - If neither %QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_ALLOW_NSS_GT_2 nor
+ *   %QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_DISALLOW_NSS_GT_2 is configured, the
+ *   driver follows its default NSS negotiation logic.
+ *
+ * @QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_UL_TX_BEAMFORMER_ENABLE:
+ * Enable UL TX Beamformer capability only if the AP's Beacon and Probe
+ * Response frames include information that matches at least one entry from
+ * the configuration data list specified in
+ * %QCA_WLAN_VENDOR_ATTR_FEATURE_CONFIG_DATA_LIST irrespective of AP's
+ * beamforming capabilities.
+ * If no match is found, the driver must disable the UL TX Beamformer
+ * capability.
+ *
+ * Interaction with other actions:
+ * - If a new configuration with
+ *   %QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_UL_TX_BEAMFORMER_ENABLE
+ *   is specified, any existing configuration with
+ *   %QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_UL_TX_BEAMFORMER_DISABLE will be
+ *   cleared.
+ * - If neither %QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_UL_TX_BEAMFORMER_ENABLE
+ *   nor %QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_UL_TX_BEAMFORMER_DISABLE is
+ *   configured, the driver uses UL TX Beamformer capability based on default
+ *   configuration and device support.
+ *
+ * @QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_UL_TX_BEAMFORMER_DISABLE:
+ * Disable UL TX Beamformer capability if the AP's Beacon and Probe Response
+ * frames include information that matches at least one entry from the
+ * configuration data list specified in
+ * %QCA_WLAN_VENDOR_ATTR_FEATURE_CONFIG_DATA_LIST irrespective of AP's
+ * beamforming capabilities.
+ * If no match is found, the driver may enable UL TX Beamformer capability.
+ *
+ * Interaction with other actions:
+ * - If a new configuration with
+ *   %QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_UL_TX_BEAMFORMER_DISABLE
+ *   is specified, any existing configuration with
+ *   %QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_UL_TX_BEAMFORMER_ENABLE will be
+ *   cleared.
+ * - If neither %QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_UL_TX_BEAMFORMER_ENABLE
+ *   nor %QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_UL_TX_BEAMFORMER_DISABLE is
+ *   configured, the driver uses UL TX Beamformer capability based on default
+ *   configuration and device support.
  */
+
 enum qca_wlan_vendor_feature_config_action {
 	QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_ENABLE_DSMPS = 0,
 	QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_DISABLE_DSMPS = 1,
+	QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_ADAPTIVE_DSMPS_BY_RSSI = 2,
+	QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_ALLOW_NSS_GT_2 = 3,
+	QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_DISALLOW_NSS_GT_2 = 4,
+	QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_UL_TX_BEAMFORMER_ENABLE = 5,
+	QCA_WLAN_VENDOR_FEATURE_CONFIG_ACTION_UL_TX_BEAMFORMER_DISABLE = 6,
 };
 
 /**
@@ -15196,778 +16391,6 @@ enum qca_wlan_vendor_attr_mdns_offload {
 	QCA_WLAN_VENDOR_ATTR_MDNS_OFFLOAD_AFTER_LAST,
 	QCA_WLAN_VENDOR_ATTR_MDNS_OFFLOAD_MAX =
 	QCA_WLAN_VENDOR_ATTR_MDNS_OFFLOAD_AFTER_LAST - 1,
-};
-
-/**
- * enum qca_vendor_attr_diag_event_type  - Attributes used by
- * %QCA_WLAN_VENDOR_ATTR_DIAG_EVENT_TYPE attribute.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_CONNECTING: Diag event sent from
- * driver/firmware during Connection request from Userspace. Uses the
- * following attributes of enum qca_wlan_vendor_attr_diag:
- * QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_SSID,
- * QCA_WLAN_VENDOR_ATTR_DIAG_BSSID,
- * QCA_WLAN_VENDOR_ATTR_DIAG_BSSID_HINT,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FREQ,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FREQ_HINT,
- * QCA_WLAN_VENDOR_ATTR_DIAG_PAIRWISE_SUITE,
- * QCA_WLAN_VENDOR_ATTR_DIAG_GROUP_SUITE,
- * QCA_WLAN_VENDOR_ATTR_DIAG_AKM,
- * QCA_WLAN_VENDOR_ATTR_DIAG_AUTH_ALGO,
- * QCA_WLAN_VENDOR_ATTR_DIAG_GROUP_MGMT_SUITE,
- * QCA_WLAN_VENDOR_ATTR_DIAG_BT_COEX_ACTIVE,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_CONNECTING_FAIL: Diag event sent from
- * driver/firmware when a connection is failed. Uses the
- * following attributes of enum qca_wlan_vendor_attr_diag:
- * QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_BSSID,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FREQ,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_REASON_CODE,
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_AUTH_REQ: Diag event sent from
- * driver/firmware during Authentication request from a device. Uses the
- * following attributes of enum qca_wlan_vendor_attr_diag:
- * QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_BSSID,
- * QCA_WLAN_VENDOR_ATTR_DIAG_RSSI,
- * QCA_WLAN_VENDOR_ATTR_DIAG_AUTH_ALGO,
- * QCA_WLAN_VENDOR_ATTR_DIAG_SAE_AUTH_FRAME_TYPE,
- * QCA_WLAN_VENDOR_ATTR_DIAG_SEQUENCE_NUMBER,
- * QCA_WLAN_VENDOR_ATTR_DIAG_STATUS_CODE,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FRAME_TX_STATUS,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IS_RETRY_FRAME,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FIRMWARE_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_AUTH_RESP: Diag event sent from
- * driver/firmware when device receives an authentication response. Uses the
- * following attributes of enum qca_wlan_vendor_attr_diag:
- * QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_BSSID,
- * QCA_WLAN_VENDOR_ATTR_DIAG_AUTH_ALGO,
- * QCA_WLAN_VENDOR_ATTR_DIAG_SAE_AUTH_FRAME_TYPE,
- * QCA_WLAN_VENDOR_ATTR_DIAG_SEQUENCE_NUMBER,
- * QCA_WLAN_VENDOR_ATTR_DIAG_STATUS_CODE,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IS_RETRY_FRAME,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FIRMWARE_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_ASSOC_REQ: Diag event sent from
- * driver/firmware when device sends an association request. Uses the
- * following attributes of enum qca_wlan_vendor_attr_diag:
- * QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_BSSID,
- * QCA_WLAN_VENDOR_ATTR_DIAG_RSSI,
- * QCA_WLAN_VENDOR_ATTR_DIAG_SEQUENCE_NUMBER,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FRAME_TX_STATUS,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IS_RETRY_FRAME,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FIRMWARE_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_ASSOC_RESP: Diag event sent from
- * driver/firmware when device receives an association response. Uses the
- * following attributes of enum qca_wlan_vendor_attr_diag:
- * QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_BSSID,
- * QCA_WLAN_VENDOR_ATTR_DIAG_SEQUENCE_NUMBER,
- * QCA_WLAN_VENDOR_ATTR_DIAG_STATUS_CODE,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IS_RETRY_FRAME,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FIRMWARE_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_ASSOC_ID.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_DEAUTH_RX: Diag event sent from
- * driver/userspace when device receives a deauthentication response. Uses the
- * following attributes of enum qca_wlan_vendor_attr_diag:
- * QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_BSSID,
- * QCA_WLAN_VENDOR_ATTR_DIAG_RSSI,
- * QCA_WLAN_VENDOR_ATTR_DIAG_SEQUENCE_NUMBER,
- * QCA_WLAN_VENDOR_ATTR_DIAG_REASON_CODE,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IS_RETRY_FRAME,
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_DEAUTH_TX: Diag event sent from
- * driver/userspace when device sends a deauthentication request. Uses the
- * following attributes of enum qca_wlan_vendor_attr_diag:
- * QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_BSSID,
- * QCA_WLAN_VENDOR_ATTR_DIAG_RSSI,
- * QCA_WLAN_VENDOR_ATTR_DIAG_SEQUENCE_NUMBER,
- * QCA_WLAN_VENDOR_ATTR_DIAG_REASON_CODE,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IS_RETRY_FRAME,
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_DISASSOC_RX: Diag event sent from
- * driver/firmware when device receives a disassociation response. Uses the
- * following attributes of enum qca_wlan_vendor_attr_diag:
- * QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_BSSID,
- * QCA_WLAN_VENDOR_ATTR_DIAG_RSSI,
- * QCA_WLAN_VENDOR_ATTR_DIAG_SEQUENCE_NUMBER,
- * QCA_WLAN_VENDOR_ATTR_DIAG_REASON_CODE,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IS_RETRY_FRAME,
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_DISASSOC_TX: Diag event sent from
- * driver/firmware when device sends a disassociation request. Uses the
- * following attributes of enum qca_wlan_vendor_attr_diag:
- * QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_BSSID,
- * QCA_WLAN_VENDOR_ATTR_DIAG_RSSI,
- * QCA_WLAN_VENDOR_ATTR_DIAG_SEQUENCE_NUMBER,
- * QCA_WLAN_VENDOR_ATTR_DIAG_REASON_CODE,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IS_RETRY_FRAME,
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_BEACON_LOSS_DISCONN: Diag event sent from
- * driver/firmware when device did not receive beacon packets during connection.
- * Uses the following attributes of enum qca_wlan_vendor_attr_diag:
- * QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_BSSID,
- * QCA_WLAN_VENDOR_ATTR_DIAG_RSSI,
- * QCA_WLAN_VENDOR_ATTR_DIAG_REASON_CODE,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_ROAM_SCAN_START: Diag event sent from
- * driver/firmware when Roaming scan is triggered. Uses the following
- * attributes of enum qca_wlan_vendor_attr_diag:
- * QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_TRIGGER_REASON,
- * QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_TRIGGER_SUB_REASON,
- * QCA_WLAN_VENDOR_ATTR_DIAG_RSSI,
- * QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_CU,
- * QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_SCAN_TYPE,
- * QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_RSSI_THRESHOLD,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FIRMWARE_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_ROAM_SCAN_DONE: Diag event sent from
- * driver/firmware Roam scanning is processed. Uses the following
- * attributes of enum qca_wlan_vendor_attr_diag:
- * QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_AP_RANK,
- * QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_FREQ_LIST,
- * QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_AP_COUNT,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FREQ,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FIRMWARE_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_BT_COEX_ACTIVE.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_ROAM_SCORE_CURR_AP: Diag event sent from
- * driver/firmware to provide Roam information of the current AP. Uses the
- * following attributes of enum qca_wlan_vendor_attr_diag:
- * QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_BSSID,
- * QCA_WLAN_VENDOR_ATTR_DIAG_RSSI,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FREQ,
- * QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_CU,
- * QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_SCORE,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FIRMWARE_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_ROAM_SCORE_CAND_AP: Diag event sent from
- * driver/firmware to provide Roam information of the candid AP. Uses the
- * following attributes of enum qca_wlan_vendor_attr_diag:
- * QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_BSSID,
- * QCA_WLAN_VENDOR_ATTR_DIAG_RSSI,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FREQ,
- * QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_CU,
- * QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_SCORE,
- * QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_AP_ETP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_AP_RANK,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FIRMWARE_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_ROAM_RESULT: Diag event sent from
- * driver/firmware to provide Roam result after selecting a candidate. Uses the
- * following attributes of enum qca_wlan_vendor_attr_diag:
- * QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_SUCCESSFUL,
- * QCA_WLAN_VENDOR_ATTR_DIAG_BSSID,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FIRMWARE_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_ROAM_CANCEL: Diag event sent from
- * driver/firmware to indicate Roam Cancellation due to higher priority events.
- * QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FIRMWARE_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_REASON_CODE,
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_BTM_REQ: Diag event sent from driver
- * /firmware when STA sends a BTM request frame. Uses the following attributes
- * of enum qca_wlan_vendor_attr_diag:
- * QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_BTM_TOKEN,
- * QCA_WLAN_VENDOR_ATTR_DIAG_BTM_MODE,
- * QCA_WLAN_VENDOR_ATTR_DIAG_BTM_DISASSOC_TIMER,
- * QCA_WLAN_VENDOR_ATTR_DIAG_BTM_VALIDITY_INTERVAL,
- * QCA_WLAN_VENDOR_ATTR_DIAG_BTM_CANDIDATE_LIST_COUNT,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FIRMWARE_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_BTM_QUERY: Diag event sent from
- * driver/firmware when STA queries about BTM transition. Uses the following
- * attributes of enum qca_wlan_vendor_attr_diag:
- * QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_BTM_TOKEN,
- * QCA_WLAN_VENDOR_ATTR_DIAG_BTM_QUERY_REASON,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FIRMWARE_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_BTM_RESP: Diag event sent from driver
- * /firmware when STA receives BTM response frame. Uses the following
- * attributes of enum qca_wlan_vendor_attr_diag:
- * QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_BTM_TOKEN,
- * QCA_WLAN_VENDOR_ATTR_DIAG_BTM_STATUS_CODE,
- * QCA_WLAN_VENDOR_ATTR_DIAG_BTM_DELAY,
- * QCA_WLAN_VENDOR_ATTR_DIAG_BTM_TARGET_BSSID,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FIRMWARE_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_BTM_REQ_CANDI: Diag event sent from
- * driver/firmware to provide BTM request candidate information. Uses the
- * following attributes of enum qca_wlan_vendor_attr_diag:
- * QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_BSSID,
- * QCA_WLAN_VENDOR_ATTR_DIAG_BTM_PREFERENCE,
- * QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_AP_RANK,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FIRMWARE_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_BTM_WTC: Diag event sent from driver
- * /firmware when ROAM WTC trigger happens. Uses the following attributes of
- * enum qca_wlan_vendor_attr_diag:
- * QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_BTM_WTC_SUB_REASON_CODE,
- * QCA_WLAN_VENDOR_ATTR_DIAG_REASON_CODE,
- * QCA_WLAN_VENDOR_ATTR_DIAG_BTM_WTC_DURATION,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FIRMWARE_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_DHCP_DISCOVER: Diag event sent from
- * driver/firmware to indicate DHCP discovery to AP. Uses the following
- * attributes of enum qca_wlan_vendor_attr_diag:
- * QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FRAME_TX_STATUS,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_DHCP_OFFER: Diag event sent from
- * driver/firmware to indicate DHCP offering to AP. Uses the following
- * attributes of enum qca_wlan_vendor_attr_diag:
- * QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FRAME_TX_STATUS,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_DHCP_REQUEST: Diag event sent from
- * driver/firmware to indicate driver sent DHCP packets. Uses the following
- * attributes of enum qca_wlan_vendor_attr_diag:
- * QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FRAME_TX_STATUS,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_DHCP_ACK: Diag event sent from driver
- * /firmware to indicate acknowledgement of DHCP packets. Uses the following
- * attributes of enum qca_wlan_vendor_attr_diag:
- * QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FRAME_TX_STATUS,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_DHCP_NACK: Diag event sent from driver
- * /firmware to indicate negative acknowledgement of DHCP packets. Uses the
- * following attributes of enum qca_wlan_vendor_attr_diag:
- * QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FRAME_TX_STATUS,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_EAPOL_M1: Diag event sent from driver
- * /firmware to indicate EAPOL M1 message. Uses the following attributes of
- * enum qca_wlan_vendor_attr_diag:
- * QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FIRMWARE_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_EAPOL_M2: Diag event sent from driver
- * /firmware to indicate EAPOL M2 message. Uses the following attributes of
- * enum qca_wlan_vendor_attr_diag:
- * QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FRAME_TX_STATUS,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FIRMWARE_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_EAPOL_M3: Diag event sent from driver
- * /firmware to indicate EAPOL M3 message. Uses the following attributes of
- * enum qca_wlan_vendor_attr_diag:
- * QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FIRMWARE_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_EAPOL_M4: Diag event sent from driver
- * /firmware to indicate EAPOL M4 message. Uses the following attributes of
- * enum qca_wlan_vendor_attr_diag:
- * QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FRAME_TX_STATUS,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FIRMWARE_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_GTK_M1: Diag event sent from driver
- * /firmware to indicate GTK rekey M1 frame. Uses the following attributes of
- * enum qca_wlan_vendor_attr_diag:
- * QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FIRMWARE_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_GTK_M2: Diag event sent from driver
- * /firmware to indicate GTK Rekey M2 frame. Uses the following attributes of
- * enum qca_wlan_vendor_attr_diag:
- * QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FRAME_TX_STATUS,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FIRMWARE_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_EAP_REQUEST: Diag event sent from driver
- * /firmware to indicate device sent EAP request. Uses the following attributes
- * of enum qca_wlan_vendor_attr_diag:
- * QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_EAP_TYPE,
- * QCA_WLAN_VENDOR_ATTR_DIAG_EAP_LEN,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_EAP_RESPONSE: Diag event sent from driver
- * /firmware to indicate device received EAP response. Uses the following
- * attributes of enum qca_wlan_vendor_attr_diag:
- * QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_EAP_TYPE,
- * QCA_WLAN_VENDOR_ATTR_DIAG_EAP_LEN,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FRAME_TX_STATUS,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_EAP_SUCCESS: Diag event sent from driver
- * /firmware to indicate EAP frame transmission is success. Uses the following
- * attributes of enum qca_wlan_vendor_attr_diag:
- * QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_EAP_FAILURE: Diag event sent from driver
- * /firmware to indicate EAP frame transmission is failed. Uses the following
- * attributes of enum qca_wlan_vendor_attr_diag:
- * QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_REASSOC_REQ: Diag event sent from driver
- * /firmware to indicate Reassocation request. Uses the following attributes
- * of enum qca_wlan_vendor_attr_diag:
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_BSSID,
- * QCA_WLAN_VENDOR_ATTR_DIAG_RSSI,
- * QCA_WLAN_VENDOR_ATTR_DIAG_SEQUENCE_NUMBER,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FRAME_TX_STATUS,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IS_RETRY_FRAME,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FIRMWARE_TIMESTAMP.
- *
- * @QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_REASSOC_RES: Diag event sent from driver
- * /firmware to indicate Reassocation response. Uses the following attributes
- * of enum qca_wlan_vendor_attr_diag:
- * QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP,
- * QCA_WLAN_VENDOR_ATTR_DIAG_BSSID,
- * QCA_WLAN_VENDOR_ATTR_DIAG_SEQUENCE_NUMBER,
- * QCA_WLAN_VENDOR_ATTR_DIAG_STATUS_CODE,
- * QCA_WLAN_VENDOR_ATTR_DIAG_ASSOC_ID,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX,
- * QCA_WLAN_VENDOR_ATTR_DIAG_IS_RETRY_FRAME,
- * QCA_WLAN_VENDOR_ATTR_DIAG_FIRMWARE_TIMESTAMP.
- */
-enum qca_vendor_attr_diag_event_type {
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_CONNECTING = 0,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_CONNECTING_FAIL = 1,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_AUTH_REQ = 2,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_AUTH_RESP = 3,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_ASSOC_REQ = 4,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_ASSOC_RESP = 5,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_DEAUTH_RX = 6,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_DEAUTH_TX = 7,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_DISASSOC_RX = 8,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_DISASSOC_TX = 9,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_BEACON_LOSS_DISCONN = 10,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_ROAM_SCAN_START = 11,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_ROAM_SCAN_DONE = 12,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_ROAM_SCORE_CURR_AP = 13,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_ROAM_SCORE_CAND_AP = 14,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_ROAM_RESULT = 15,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_ROAM_CANCEL = 16,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_BTM_REQ = 17,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_BTM_QUERY = 18,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_BTM_RESP = 19,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_BTM_REQ_CANDI = 20,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_BTM_WTC = 21,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_DHCP_DISCOVER = 22,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_DHCP_OFFER = 23,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_DHCP_REQUEST = 24,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_DHCP_ACK = 25,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_DHCP_NACK = 26,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_EAPOL_M1 = 27,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_EAPOL_M2 = 28,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_EAPOL_M3 = 29,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_EAPOL_M4 = 30,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_GTK_M1 = 31,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_GTK_M2 = 32,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_EAP_REQUEST = 33,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_EAP_RESPONSE = 34,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_EAP_SUCCESS = 35,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_EAP_FAILURE = 36,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_REASSOC_REQ = 37,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_REASSOC_RES = 38,
-
-	/* keep last */
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_AFTER_LAST,
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_MAX =
-	QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_AFTER_LAST - 1,
-};
-
-/**
- * enum qca_wlan_vendor_tx_status - Used by attribute
- * QCA_WLAN_VENDOR_ATTR_DIAG_FRAME_TX_STATUS to indicate TX status.
- * @QCA_WLAN_VENDOR_TX_STATUS_FAIL: Indicates frame is not sent over the air.
- * @QCA_WLAN_VENDOR_TX_STATUS_NO_ACK: Indicates packet sent but acknowledgement
- * is not received.
- * @QCA_WLAN_VENDOR_TX_STATUS_ACK: Indicates the frame is successfully sent and
- * acknowledged.
- */
-enum qca_wlan_vendor_tx_status {
-	QCA_WLAN_VENDOR_TX_STATUS_FAIL = 1,
-	QCA_WLAN_VENDOR_TX_STATUS_NO_ACK = 2,
-	QCA_WLAN_VENDOR_TX_STATUS_ACK = 3,
-};
-
-/**
- * enum qca_roam_sub_reason - Used by attribute
- * QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_TRIGGER_SUB_REASON
- * @QCA_ROAM_SUB_REASON_PERIODIC_TIMER: Roam scan triggered due to periodic
- * timer expiry
- * @QCA_ROAM_SUB_REASON_INACTIVITY_TIMER_LOW_RSSI: Roam scan trigger due
- * to no candidate found during LOW RSSI trigger.
- * @QCA_ROAM_SUB_REASON_BTM_DI_TIMER: Roam scan triggered due to BTM Disassoc
- * Imminent timeout
- * @QCA_ROAM_SUB_REASON_FULL_SCAN: Roam scan triggered due to partial scan
- * failure
- * @QCA_ROAM_SUB_REASON_LOW_RSSI_PERIODIC: Roam trigger due to
- * emergency like deauth/disassoc.
- * @QCA_ROAM_SUB_REASON_CU_PERIODIC: Roam trigger due to
- * BSS transition management request.
- * @QCA_ROAM_SUB_REASON_PERIODIC_TIMER_AFTER_INACTIVITY_LOW_RSSI:
- * Roam scan triggered due to Low RSSI periodic timer
- * @QCA_ROAM_SUB_REASON_PERIODIC_TIMER_AFTER_INACTIVITY_CU:
- * Roam trigger due to periodic timer after no candidate found during CU
- * inactivity timer scan.
- * @QCA_ROAM_SUB_REASON_INACTIVITY_TIMER_CU: Roam trigger due to no candidate
- * found in high CU roam trigger.
- */
-enum qca_roam_sub_reason {
-	QCA_ROAM_SUB_REASON_PERIODIC_TIMER = 1,
-	QCA_ROAM_SUB_REASON_INACTIVITY_TIMER_LOW_RSSI = 2,
-	QCA_ROAM_SUB_REASON_BTM_DI_TIMER = 3,
-	QCA_ROAM_SUB_REASON_FULL_SCAN = 4,
-	QCA_ROAM_SUB_REASON_LOW_RSSI_PERIODIC = 5,
-	QCA_ROAM_SUB_REASON_CU_PERIODIC = 6,
-	QCA_ROAM_SUB_REASON_PERIODIC_TIMER_AFTER_INACTIVITY_LOW_RSSI = 7,
-	QCA_ROAM_SUB_REASON_PERIODIC_TIMER_AFTER_INACTIVITY_CU = 8,
-	QCA_ROAM_SUB_REASON_INACTIVITY_TIMER_CU = 9,
-};
-
-/*
- * enum qca_wlan_vendor_attr_diag - Defines attributes used by the driver
- * to send diag data to the userspace. The attributes defined in this enum are
- * used with QCA_NL80211_VENDOR_SUBCMD_DIAG_DATA.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_EVENT: Required Attribute. Nested attribute used
- * by driver/firmware to send diag data. Each instance of this nested attribute
- * contains one QCA_WLAN_VENDOR_ATTR_DIAG_EVENT_TYPE attribute and other
- * attributes defined in enum qca_wlan_vendor_attr_diag that belong to the
- * event type defined by QCA_WLAN_VENDOR_ATTR_DIAG_EVENT_TYPE. Multiple of this
- * nested attribute can be sent with one vendor command
- * QCA_NL80211_VENDOR_SUBCMD_DIAG_DATA.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_EVENT_TYPE: Required u32 attribute. This
- * attribute indicates the type of the diag event from driver/firmware. Uses
- * values from enum qca_vendor_attr_diag_event_type.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP: Required u64 attribute. This
- * attribute indicates the system timestamp. Driver uses ktime_get_real_ts64()
- * API to send time of the day in microseconds to userspace.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_FIRMWARE_TIMESTAMP: Optional u64 attribute.
- * This attribute indicates firmware timestamp in microseconds.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX: Optional u8 attribute. This attribute
- * indicates wlan interface index.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_BSSID: Optional attribute. This attribute
- * indicates 6-byte MAC address representing the BSSID of the AP.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_BSSID_HINT: Optional attribute. This attribute
- * indicates the 6-byte MAC address representing the BSSID hint sent in
- * the connect request.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_SSID: Optional attribute. This attribute
- * indicates the SSID in u8 array with a maximum length of 32.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_FREQ: Optional u16 attribute. This attribute
- * indicates the frequency of AP in MHz.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_FREQ_HINT: Optional u16 attribute. This attribute
- * indicates frequency hint given in the connect request in MHz.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_RSSI: Optional signed 32 attribute.
- * This attribute indicates RSSI of the 802.11 frame in dBm.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_PAIRWISE_SUITE: Optional u32 attribute.
- * This attribute indicates Pairwise cipher suite defined in IEEE 802.11 2020
- * Table 12-10—Integrity and key wrap algorithms.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_GROUP_SUITE: Optional u32 attribute.
- * This attribute indicates Group cipher suite defined in IEEE 802.11 2020
- * Table 12-10—Integrity and key wrap algorithms.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_GROUP_MGMT_SUITE: Optional u32 attribute. This
- * attribute indicates Group management cipher suite defined in IEEE Std
- * 802.11‐2020 spec. Table 12-10—Integrity and key wrap algorithms.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_AKM: Optional u32 attribute. This attribute
- * indicates Auth key management suite defined in IEEE Std 802.11‐2020
- * Table 9-151—AKM suite selectors.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_AUTH_ALGO: Optional u8 attribute. This attribute
- * indicates authentication algorithm number defined in IEEE Std 802.11‐2020
- * Section 9.4.1.1 Authentication Algorithm Number field.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_BT_COEX_ACTIVE: Optional flag. This attribute
- * indicates bluetooth COEX is active or not.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_SAE_AUTH_FRAME_TYPE: Optional u8 attribute. This
- * attribute indicates SAE authentication frame type. The possible values are
- * 1 - SAE commit frame
- * 2 - SAE confirm frame
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_REASON_CODE: Optional u16 attribute. This
- * attribute indicates the reason codes defined in IEEE Std 802.11‐2020
- * Table 9-49—Reason codes.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_SEQUENCE_NUMBER: Optional u16 attribute. This
- * attribute indicates sequence number of the frame defined in IEEE Std
- * 802.11‐2020 Section 9.4.1.2 Authentication Transaction Sequence Number
- * field.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_STATUS_CODE: Optional u8 attribute. This
- * attribute indicates the status codes defined in IEEE Std 802.11‐2020 Table
- * 9-50—Status codes.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_FRAME_TX_STATUS: Optional u8 attribute.
- * Uses enum qca_wlan_vendor_tx_status.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_IS_RETRY_FRAME: Optional flag. This attribute
- * indicates if frame transmission is retried.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_TRIGGER_REASON: Optional u8 attribute.
- * Uses enum qca_roam_reason.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_TRIGGER_SUB_REASON: Optional u8 attribute.
- * Uses enum qca_roam_sub_reason.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_CU: Optional u8 attribute. This attribute
- * indicates channel utilization in percentage.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_SCAN_TYPE: Optional u8 attribute. This
- * attribute indicates scan type used. Uses enum qca_roam_scan_scheme.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_RSSI_THRESHOLD: Optional signed 32 attribute.
- * This attribute indicates current RSSI threshold in dBm.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_FREQ_LIST: Required Attribute.
- * Nested attribute used by QCA_WLAN_VENDOR_DIAG_EVENT_TYPE_ROAM_SCAN_DONE
- * to carry list of QCA_WLAN_VENDOR_ATTR_DIAG_FREQ.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_AP_COUNT: optional u8 attribute.
- * This attribute indicates number of scanned candidate APs.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_AP_RANK: Optional u8 attribute. This
- * attribute indicates roam AP rank computed based on connection preference.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_AP_ETP: Optional u32 attribute.
- * This attribute indicates expected throughput in kbps.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_SCORE: Optional u16 attribute.
- * This attribute indicates the preference value of candidate AP / connected AP
- * calculated in the firmware.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_SUCCESSFUL: Optional flag. This attribute
- * indicates connection/roaming is successful or not.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_BTM_WTC_SUB_REASON_CODE: Optional u8 attribute.
- * This attribute indicates BTM WTC sub reason code in the WTC vendor specific
- * IE present in the BTM frame.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_BTM_WTC_DURATION: Optional u32 attribute.
- * This attribute indicates BTM WTC duration in milliseconds.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_BTM_TOKEN: Optional u8 attribute. This attribute
- * indicates dialog token value of BTM query/request/response frames.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_BTM_QUERY_REASON: Optional u8 attribute. This
- * attribute indicates the Transition Reason field indicates the reason why
- * a transition attempt occurred and contains one of the values defined in IEEE
- * Std 802.11‐2020 Table 9-198—Transition and Transition Query reasons.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_BTM_MODE: Optional u8 attribute. This attribute
- * indicates BTM mode defined in IEEE Std 802.11‐2020
- * Figure 9-924—Request Mode field format.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_BTM_DISASSOC_TIMER: Optional u16 attribute.
- * This attribute indicates the Disassociation Timer field which is the number
- * of beacon transmission times (TBTTs) until the serving AP will send a
- * Disassociation frame to this STA.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_BTM_VALIDITY_INTERVAL: Optional u8 attribute.
- * This attribute indicates BTM validity interval field in TBTTs defined in
- * IEEE Std 802.11‐2020 Figure 9-923—BSS Transition Management Request frame
- * Action field format.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_BTM_CANDIDATE_LIST_COUNT: Optional u8 attribute.
- * This attribute indicates BTM candidate list entries.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_BTM_PREFERENCE: Optional u8 attribute.
- * This attribute indicates network preference for BTM transition defined in
- * IEEE Std 802.11‐2020 Table 9-174—Preference field values.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_BTM_STATUS_CODE: Optional u8 attribute.
- * This attribute indicates BTM transition status code defined in IEEE Std
- * 802.11‐2020 Table 9-428—BTM status code definitions.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_BTM_DELAY: Optional u8 attribute.
- * This attribute indicates BSS termination delay defined in IEEE Std
- * 802.11‐2020 Section 9.6.13.10 BSS Transition Management Response frame format.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_BTM_TARGET_BSSID: Optional attribute.
- * This attribute indicates 6-byte MAC address representing the BSSID of the
- * BSS that the non-AP STA transitions to.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_EAP_TYPE: Optional u8 attribute. This attribute
- * indicates EAP frame type. The methods are enumerated by IANA at
- * https://www.iana.org/assignments/eap-numbers/eap-numbers.xhtml.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_EAP_LEN: Optional u8 attribute. This attribute
- * indicates EAP frame length.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP: Required u64 attribute. This
- * attribute indicates the kernel timestamp. Driver uses ktime_get() API
- * (Time from boot but not the time spent in suspend) to send in microseconds
- * to userspace.
- *
- * @QCA_WLAN_VENDOR_ATTR_DIAG_ASSOC_ID: Optional u16 attribute. This attribute
- * indicates the association id received in the (re)association response frame
- * defined in IEEE Std 802.11-2020 Figure 9-91-AID field format.
- */
-enum qca_wlan_vendor_attr_diag {
-	QCA_WLAN_VENDOR_ATTR_DIAG_INVALID = 0,
-	QCA_WLAN_VENDOR_ATTR_DIAG_EVENT = 1,
-	QCA_WLAN_VENDOR_ATTR_DIAG_EVENT_TYPE = 2,
-	QCA_WLAN_VENDOR_ATTR_DIAG_HOST_TIMESTAMP = 3,
-	QCA_WLAN_VENDOR_ATTR_DIAG_FIRMWARE_TIMESTAMP = 4,
-	QCA_WLAN_VENDOR_ATTR_DIAG_IFINDEX = 5,
-	QCA_WLAN_VENDOR_ATTR_DIAG_BSSID = 6,
-	QCA_WLAN_VENDOR_ATTR_DIAG_BSSID_HINT = 7,
-	QCA_WLAN_VENDOR_ATTR_DIAG_SSID = 8,
-	QCA_WLAN_VENDOR_ATTR_DIAG_FREQ = 9,
-	QCA_WLAN_VENDOR_ATTR_DIAG_FREQ_HINT = 10,
-	QCA_WLAN_VENDOR_ATTR_DIAG_RSSI = 11,
-	QCA_WLAN_VENDOR_ATTR_DIAG_PAIRWISE_SUITE = 12,
-	QCA_WLAN_VENDOR_ATTR_DIAG_GROUP_SUITE = 13,
-	QCA_WLAN_VENDOR_ATTR_DIAG_GROUP_MGMT_SUITE = 14,
-	QCA_WLAN_VENDOR_ATTR_DIAG_AKM = 15,
-	QCA_WLAN_VENDOR_ATTR_DIAG_AUTH_ALGO = 16,
-	QCA_WLAN_VENDOR_ATTR_DIAG_BT_COEX_ACTIVE = 17,
-	QCA_WLAN_VENDOR_ATTR_DIAG_SAE_AUTH_FRAME_TYPE = 18,
-	QCA_WLAN_VENDOR_ATTR_DIAG_REASON_CODE = 19,
-	QCA_WLAN_VENDOR_ATTR_DIAG_SEQUENCE_NUMBER = 20,
-	QCA_WLAN_VENDOR_ATTR_DIAG_STATUS_CODE = 21,
-	QCA_WLAN_VENDOR_ATTR_DIAG_FRAME_TX_STATUS = 22,
-	QCA_WLAN_VENDOR_ATTR_DIAG_IS_RETRY_FRAME = 23,
-	QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_TRIGGER_REASON = 24,
-	QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_TRIGGER_SUB_REASON = 25,
-	QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_CU = 26,
-	QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_SCAN_TYPE = 27,
-	QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_RSSI_THRESHOLD = 28,
-	QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_FREQ_LIST = 29,
-	QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_AP_COUNT = 30,
-	QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_AP_RANK = 31,
-	QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_AP_ETP = 32,
-	QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_SCORE = 33,
-	QCA_WLAN_VENDOR_ATTR_DIAG_ROAM_SUCCESSFUL = 34,
-	QCA_WLAN_VENDOR_ATTR_DIAG_BTM_WTC_SUB_REASON_CODE = 35,
-	QCA_WLAN_VENDOR_ATTR_DIAG_BTM_WTC_DURATION = 36,
-	QCA_WLAN_VENDOR_ATTR_DIAG_BTM_TOKEN = 37,
-	QCA_WLAN_VENDOR_ATTR_DIAG_BTM_QUERY_REASON = 38,
-	QCA_WLAN_VENDOR_ATTR_DIAG_BTM_MODE = 39,
-	QCA_WLAN_VENDOR_ATTR_DIAG_BTM_DISASSOC_TIMER = 40,
-	QCA_WLAN_VENDOR_ATTR_DIAG_BTM_VALIDITY_INTERVAL = 41,
-	QCA_WLAN_VENDOR_ATTR_DIAG_BTM_CANDIDATE_LIST_COUNT = 42,
-	QCA_WLAN_VENDOR_ATTR_DIAG_BTM_PREFERENCE = 43,
-	QCA_WLAN_VENDOR_ATTR_DIAG_BTM_STATUS_CODE = 44,
-	QCA_WLAN_VENDOR_ATTR_DIAG_BTM_DELAY = 45,
-	QCA_WLAN_VENDOR_ATTR_DIAG_BTM_TARGET_BSSID = 46,
-	QCA_WLAN_VENDOR_ATTR_DIAG_EAP_TYPE = 47,
-	QCA_WLAN_VENDOR_ATTR_DIAG_EAP_LEN = 48,
-	QCA_WLAN_VENDOR_ATTR_DIAG_KERNEL_TIMESTAMP = 49,
-	QCA_WLAN_VENDOR_ATTR_DIAG_ASSOC_ID = 50,
-
-	/* keep last */
-	QCA_WLAN_VENDOR_ATTR_DIAG_AFTER_LAST,
-	QCA_WLAN_VENDOR_ATTR_DIAG_MAX =
-	QCA_WLAN_VENDOR_ATTR_DIAG_AFTER_LAST - 1,
 };
 
 /**
@@ -18502,12 +18925,17 @@ enum qca_wlan_vendor_attr_tdls_state {
  * 	to configure power save inactivity timeout and speculative wake up
  * 	interval through %QCA_WLAN_VENDOR_ATTR_CONFIG_OPM_ITO and
  * 	%QCA_WLAN_VENDOR_ATTR_CONFIG_OPM_SPEC_WAKE_INTERVAL attributes.
+ * @QCA_WLAN_VENDOR_OPM_MODE_LATENCY_BASED: Enable optimized power-save mode
+ *      based on interface level latency tolerance value which is configured
+ *      through %QCA_WLAN_VENDOR_ATTR_CONFIG_OPM_LATENCY_TOLERANCE and
+ *      %QCA_WLAN_VENDOR_ATTR_CONFIG_OPM_LEVEL.
  */
 
 enum qca_wlan_vendor_opm_mode {
 	QCA_WLAN_VENDOR_OPM_MODE_DISABLE = 0,
 	QCA_WLAN_VENDOR_OPM_MODE_ENABLE = 1,
 	QCA_WLAN_VENDOR_OPM_MODE_USER_DEFINED = 2,
+	QCA_WLAN_VENDOR_OPM_MODE_LATENCY_BASED = 3,
 };
 
 /* enum qca_wlan_audio_transport_switch_type - Represents the possible transport
@@ -19149,6 +19577,7 @@ enum qca_wlan_vendor_attr_spectral_scan_complete {
  * @QCA_TRAFFIC_TYPE_INVALID: Invalid traffic type
  * @QCA_TRAFFIC_TYPE_WEB_BROWSING: Traffic type is browsing website
  * @QCA_TRAFFIC_TYPE_APERIODIC_BURSTY_TRAFFIC: Traffic type is aperiodic bursts
+ * @QCA_TRAFFIC_TYPE_LIVESTREAM: Traffic type is livestream
  */
 enum qca_traffic_type {
 	QCA_TRAFFIC_TYPE_STREAMING = 0,
@@ -19160,6 +19589,7 @@ enum qca_traffic_type {
 	QCA_TRAFFIC_TYPE_INVALID = 6,
 	QCA_TRAFFIC_TYPE_BROWSING = 7,
 	QCA_TRAFFIC_TYPE_APERIODIC_BURSTS = 8,
+	QCA_TRAFFIC_TYPE_LIVESTREAM = 9,
 };
 
 /**
@@ -19450,17 +19880,46 @@ enum qca_wlan_vendor_attr_flow_stats {
  * @QCA_WLAN_VENDOR_ATTR_FLOW_CLASSIFY_RESULT_UL_TID: Optional u8 attribute
  * indicates the TID value to be used by driver in uplink direction for this
  * flow tuple.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_FLOW_CLASSIFY_RESULT_INSIGHTS: Optional nested
+ * attribute array containing classify results insights. Each array element
+ * contains traffic type and probability information using attributes from
+ * enum qca_wlan_vendor_attr_classify_insights.
  */
 enum qca_wlan_vendor_attr_flow_classify_result {
 	QCA_WLAN_VENDOR_ATTR_FLOW_CLASSIFY_RESULT_INVALID = 0,
 	QCA_WLAN_VENDOR_ATTR_FLOW_CLASSIFY_RESULT_FLOW_TUPLE = 1,
 	QCA_WLAN_VENDOR_ATTR_FLOW_CLASSIFY_RESULT_TRAFFIC_TYPE = 2,
 	QCA_WLAN_VENDOR_ATTR_FLOW_CLASSIFY_RESULT_UL_TID = 3,
+	QCA_WLAN_VENDOR_ATTR_FLOW_CLASSIFY_RESULT_INSIGHTS = 4,
 
 	/* keep last */
 	QCA_WLAN_VENDOR_ATTR_FLOW_CLASSIFY_RESULT_LAST,
 	QCA_WLAN_VENDOR_ATTR_FLOW_CLASSIFY_RESULT_MAX =
 	QCA_WLAN_VENDOR_ATTR_FLOW_CLASSIFY_RESULT_LAST - 1,
+};
+
+/**
+ * enum qca_wlan_vendor_attr_classify_insights - Classify results insights
+ * used by @QCA_WLAN_VENDOR_ATTR_FLOW_CLASSIFY_RESULT_INSIGHTS as nested
+ * attributes within each array element.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_CLASSIFY_INSIGHTS_PROBABLE_TRAFFIC_TYPE: Mandatory u8
+ * attribute indicates probable traffic type. Uses values from the
+ * enum qca_traffic_type.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_CLASSIFY_INSIGHTS_PROBABILITY: Mandatory u8 attribute
+ * indicates probability percentages for probable traffic type. Range: 0-100.
+ */
+enum qca_wlan_vendor_attr_classify_insights {
+	QCA_WLAN_VENDOR_ATTR_CLASSIFY_INSIGHTS_INVALID = 0,
+	QCA_WLAN_VENDOR_ATTR_CLASSIFY_INSIGHTS_PROBABLE_TRAFFIC_TYPE = 1,
+	QCA_WLAN_VENDOR_ATTR_CLASSIFY_INSIGHTS_PROBABILITY = 2,
+
+	/* keep last */
+	QCA_WLAN_VENDOR_ATTR_CLASSIFY_INSIGHTS_AFTER_LAST,
+	QCA_WLAN_VENDOR_ATTR_CLASSIFY_INSIGHTS_MAX =
+	QCA_WLAN_VENDOR_ATTR_CLASSIFY_INSIGHTS_AFTER_LAST - 1
 };
 
 /**
@@ -19547,6 +20006,125 @@ enum qca_wlan_vendor_attr_nss_pkt {
 	QCA_WLAN_VENDOR_ATTR_NSS_PKT_AFTER_LAST,
 	QCA_WLAN_VENDOR_ATTR_NSS_PKT_MAX =
 	QCA_WLAN_VENDOR_ATTR_NSS_PKT_AFTER_LAST - 1,
+};
+
+/**
+ * enum qca_wlan_vendor_attr_mcs_pkt - Attributes used by
+ * %QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_MCS_PKT_COUNT.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_MCS_PKT_MCS_INDEX: u8 attribute. This
+ * represents the value of MCS index.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_MCS_PKT_TX_PACKET_COUNT: u64 attribute. This
+ * represents the number of PPDUs transmitted with the MCS index
+ * specified in %QCA_WLAN_VENDOR_ATTR_MCS_PKT_MCS_INDEX.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_MCS_PKT_RX_PACKET_COUNT: u64 attribute. This
+ * represents the number of PPDUs received with the MCS index
+ * specified in %QCA_WLAN_VENDOR_ATTR_MCS_PKT_MCS_INDEX.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_MCS_PKT_PAD: Attribute used for padding for 64-bit
+ * alignment.
+ */
+enum qca_wlan_vendor_attr_mcs_pkt {
+	QCA_WLAN_VENDOR_ATTR_MCS_PKT_INVALID = 0,
+	QCA_WLAN_VENDOR_ATTR_MCS_PKT_MCS_INDEX = 1,
+	QCA_WLAN_VENDOR_ATTR_MCS_PKT_TX_PACKET_COUNT = 2,
+	QCA_WLAN_VENDOR_ATTR_MCS_PKT_RX_PACKET_COUNT = 3,
+	QCA_WLAN_VENDOR_ATTR_MCS_PKT_PAD = 4,
+
+	QCA_WLAN_VENDOR_ATTR_MCS_PKT_AFTER_LAST,
+	QCA_WLAN_VENDOR_ATTR_MCS_PKT_MAX =
+	QCA_WLAN_VENDOR_ATTR_MCS_PKT_AFTER_LAST - 1,
+};
+
+/**
+ * enum qca_wlan_vendor_attr_bw_pkt - Attributes used by
+ * %QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_BW_PKT_COUNT.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_BW_PKT_BW_CHAN_WIDTH: u8 attribute. This
+ * represents the value of bandwidth. This attribute uses values defined in
+ * enum nl80211_chan_width.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_BW_PKT_TX_PACKET_COUNT: u64 attribute. This
+ * represents the number of PPDUs transmitted with the bandwidth
+ * specified in %QCA_WLAN_VENDOR_ATTR_BW_PKT_BW_VALUE.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_BW_PKT_RX_PACKET_COUNT: u64 attribute. This
+ * represents the number of PPDUs received with the bandwidth
+ * specified in %QCA_WLAN_VENDOR_ATTR_BW_PKT_BW_VALUE.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_BW_PKT_PAD: Attribute used for padding for 64-bit
+ * alignment.
+ */
+enum qca_wlan_vendor_attr_bw_pkt {
+	QCA_WLAN_VENDOR_ATTR_BW_PKT_INVALID = 0,
+	QCA_WLAN_VENDOR_ATTR_BW_PKT_BW_CHAN_WIDTH = 1,
+	QCA_WLAN_VENDOR_ATTR_BW_PKT_TX_PACKET_COUNT = 2,
+	QCA_WLAN_VENDOR_ATTR_BW_PKT_RX_PACKET_COUNT = 3,
+	QCA_WLAN_VENDOR_ATTR_BW_PKT_PAD = 4,
+
+	QCA_WLAN_VENDOR_ATTR_BW_PKT_AFTER_LAST,
+	QCA_WLAN_VENDOR_ATTR_BW_PKT_MAX =
+	QCA_WLAN_VENDOR_ATTR_BW_PKT_AFTER_LAST - 1,
+};
+
+/**
+ * enum qca_wlan_vendor_attr_cca_stat - Attributes used by
+ * %QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_CCA_STAT.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_CCA_STAT_LINK_ID - u8 attribute. This is mandatory
+ * attribute in case of MLO connection and represents the link ID of the
+ * affiliated AP/link. For non-MLO connection, this attribute will not be
+ * present.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_CCA_STAT_ON_TIME - u32 attribute, which represents
+ * total number of milliseconds the radio is monitored with wideband energy
+ * detection feature on the whole affiliated AP/link channel width accruing
+ * over time, corresponding to the respective channel.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_CCA_STAT_BUSY_TIME - u32 attribute, representing total
+ * number of milliseconds the the CCA register is busy accruing over time
+ * corresponding to the whole affiliated AP/link channel width where radio was
+ * awake for @QCA_WLAN_VENDOR_ATTR_CCA_STAT_ON_TIME.
+ */
+enum qca_wlan_vendor_attr_cca_stat {
+	QCA_WLAN_VENDOR_ATTR_CCA_STAT_INVALID = 0,
+	QCA_WLAN_VENDOR_ATTR_CCA_STAT_LINK_ID = 1,
+	QCA_WLAN_VENDOR_ATTR_CCA_STAT_ON_TIME = 2,
+	QCA_WLAN_VENDOR_ATTR_CCA_STAT_BUSY_TIME = 3,
+
+	QCA_WLAN_VENDOR_ATTR_CCA_STAT_AFTER_LAST,
+	QCA_WLAN_VENDOR_ATTR_CCA_STAT_MAX =
+	QCA_WLAN_VENDOR_ATTR_CCA_STAT_AFTER_LAST - 1,
+};
+
+/**
+ * enum qca_wlan_vendor_attr_beacon_miss_stat - Attributes used by
+ * %QCA_WLAN_VENDOR_ATTR_GET_STA_INFO_BEACON_MISS_STAT.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_BEACON_MISS_STAT_LINK_ID - u8 attribute. This is
+ * mandatory attribute in case of MLO connection and represents the link ID of
+ * the affiliated AP/link. For non-MLO connection, this attribute will not be
+ * present.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_BEACON_MISS_STAT_DATA - Mandatory byte array attribute.
+ * This attribute indicates the record of beacon miss data when the STA is
+ * operating on the affiliated AP/link channel. Each bit in the byte array
+ * corresponds to a TBTT slot: 0 means the beacon was received, 1 means it was
+ * missed. The least significant bit of the first byte of the byte array
+ * indicates the most recent TBTT slot's status. The length of this attribute
+ * depends on the maximum number of TBTT slot statuses that hardware is capable
+ * of reporting.
+ */
+enum qca_wlan_vendor_attr_beacon_miss_stat {
+	QCA_WLAN_VENDOR_ATTR_BEACON_MISS_STAT_INVALID = 0,
+	QCA_WLAN_VENDOR_ATTR_BEACON_MISS_STAT_LINK_ID = 1,
+	QCA_WLAN_VENDOR_ATTR_BEACON_MISS_STAT_DATA = 2,
+
+	QCA_WLAN_VENDOR_ATTR_BEACON_MISS_STAT_AFTER_LAST,
+	QCA_WLAN_VENDOR_ATTR_BEACON_MISS_STAT_MAX =
+	QCA_WLAN_VENDOR_ATTR_BEACON_MISS_STAT_AFTER_LAST - 1,
 };
 
 /**
@@ -19713,6 +20291,11 @@ enum qca_wlan_vendor_attr_usd_status {
  *	%QCA_WLAN_VENDOR_ATTR_USD_OP_TYPE and
  *	%QCA_WLAN_VENDOR_ATTR_USD_INSTANCE_ID.
  *	enum qca_wlan_vendor_attr_usd_status indicates status values.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_USD_NETWORK_ID: 6-byte MAC address that has to be
+ *	used in publish/subscribe multicast frames. It is an optional attribute
+ *	used with the types %QCA_WLAN_VENDOR_USD_OP_TYPE_PUBLISH and
+ *	%QCA_WLAN_VENDOR_USD_OP_TYPE_SUBSCRIBE.
  */
 enum qca_wlan_vendor_attr_usd {
 	QCA_WLAN_VENDOR_ATTR_USD_INVALID = 0,
@@ -19726,6 +20309,7 @@ enum qca_wlan_vendor_attr_usd {
 	QCA_WLAN_VENDOR_ATTR_USD_ELEMENT_CONTAINER = 8,
 	QCA_WLAN_VENDOR_ATTR_USD_TTL = 9,
 	QCA_WLAN_VENDOR_ATTR_USD_STATUS = 10,
+	QCA_WLAN_VENDOR_ATTR_USD_NETWORK_ID = 11,
 
 	QCA_WLAN_VENDOR_ATTR_USD_AFTER_LAST,
 	QCA_WLAN_VENDOR_ATTR_USD_MAX =
@@ -19853,10 +20437,33 @@ enum qca_wlan_vendor_attr_chan_usage_req {
  * support for RSN Overriding. Driver shall enable RSN Overriding in the
  * (re)association attempts only if this flag is indicated.
  *
+ * @QCA_CONNECT_EXT_FEATURE_EXT_AUTH_EPPKE: Flag attribute. This indicates
+ * supplicant support for external authentication with EPPKE authentication
+ * algorithm. The driver can offload EPPKE authentication to supplicant via
+ * QCA_NL80211_VENDOR_SUBCMD_EXTERNAL_AUTH only if this flag is enabled.
+ *
+ * @QCA_CONNECT_EXT_FEATURE_EXT_AUTH_8021X: Flag attribute. This indicates
+ * supplicant support for external authentication with IEEE 802.1X
+ * Authentication algorithm (EAP over Authentication frames) as specified
+ * in IEEE P802.11bi/D4.0, 12.16.5. The driver can offload authentication to
+ * supplicant via QCA_NL80211_VENDOR_SUBCMD_EXTERNAL_AUTH only if this flag is
+ * enabled.
+ *
+ * @QCA_CONNECT_EXT_FEATURE_OKC_PMKID_IN_ASSOC: Indicates that the supplicant
+ * supports handling driver-generated OKC-derived PMKIDs in (Re)Association
+ * Request frames. When set, the supplicant can detect an OKC-derived PMKID
+ * inserted by the driver and update the current PMKSA to the corresponding OKC
+ * PMKSA. This flag shall be set only if the driver advertises
+ * %QCA_WLAN_VENDOR_FEATURE_OKC_PMKID_IN_ASSOC and OKC is enabled in the
+ * supplicant configuration.
+ *
  * @NUM_QCA_WLAN_VENDOR_FEATURES: Number of assigned feature bits.
  */
 enum qca_wlan_connect_ext_features {
 	QCA_CONNECT_EXT_FEATURE_RSNO	= 0,
+	QCA_CONNECT_EXT_FEATURE_EXT_AUTH_EPPKE = 1,
+	QCA_CONNECT_EXT_FEATURE_EXT_AUTH_8021X = 2,
+	QCA_CONNECT_EXT_FEATURE_OKC_PMKID_IN_ASSOC = 3,
 	NUM_QCA_CONNECT_EXT_FEATURES /* keep last */
 };
 
@@ -20304,10 +20911,18 @@ enum qca_wlan_vendor_iq_inference_cmd_type {
  *
  * @QCA_WLAN_VENDOR_IQ_INFERENCE_STAGE_SECOND_PASS: Represents the second
  * pass in inference stage.
+ *
+ * @QCA_WLAN_VENDOR_IQ_INFERENCE_STAGE_THIRD_PASS: Represents the third
+ * pass in inference stage.
+ *
+ * @QCA_WLAN_VENDOR_IQ_INFERENCE_STAGE_FOURTH_PASS: Represents the fourth
+ * pass in inference stage.
  */
 enum qca_wlan_vendor_iq_inference_stage {
 	QCA_WLAN_VENDOR_IQ_INFERENCE_STAGE_FIRST_PASS = 0,
 	QCA_WLAN_VENDOR_IQ_INFERENCE_STAGE_SECOND_PASS = 1,
+	QCA_WLAN_VENDOR_IQ_INFERENCE_STAGE_THIRD_PASS = 2,
+	QCA_WLAN_VENDOR_IQ_INFERENCE_STAGE_FOURTH_PASS = 3,
 };
 
 /**
@@ -20329,4 +20944,669 @@ enum qca_wlan_vendor_iq_inference_status {
 	QCA_WLAN_VENDOR_IQ_INFERENCE_STATUS_ABORT = 1,
 	QCA_WLAN_VENDOR_IQ_INFERENCE_STATUS_COMPLETE = 2,
 };
-#endif
+
+/**
+ * enum qca_wlan_vendor_link_state_change_Reason - Defines the different types
+ * of reasons for the link state change. Will be used with
+ * QCA_WLAN_VENDOR_ATTR_LINK_STATE_CHANGE_REASON attribute.
+ *
+ * @QCA_WLAN_VENDOR_STATE_CHANGE_REASON_VDEV_UP: The link state change reported
+ * first time after the STA connection/interface up.
+ * @QCA_WLAN_VENDOR_STATE_CHANGE_REASON_LOW_RSSI: The link state change is due
+ * to low RSSI.
+ * @QCA_WLAN_VENDOR_STATE_CHANGE_REASON_BMISS: The link state change is due to
+ * beacon miss.
+ * @QCA_WLAN_VENDOR_STATE_CHANGE_REASON_LOW_QUALITY: The link state change is
+ * due to low link quality.
+ * @QCA_WLAN_VENDOR_STATE_CHANGE_REASON_CAPACITY: The link state change is due
+ * to congestion of the links.
+ * @QCA_WLAN_VENDOR_STATE_CHANGE_REASON_ULL_MODE: The link state change is due
+ * to ultra low latency mode.
+ * @QCA_WLAN_VENDOR_STATE_CHANGE_REASON_T2LM: The link state change is due to
+ * TID_TO_LINK mapping change.
+ * @QCA_WLAN_VENDOR_STATE_CHANGE_REASON_FORCED: The link state change is due to
+ * user forced enable/disable.
+ * @QCA_WLAN_VENDOR_STATE_CHANGE_REASON_BT_STATUS: The link state change is due
+ * to BT status.
+ * @QCA_WLAN_VENDOR_STATE_CHANGE_REASON_UNKNOWN: The link state change is due
+ * to unknown reason.
+ * @QCA_WLAN_VENDOR_STATE_CHANGE_REASON_USER_LINK_SWITCH: The link state
+ * change is the outcome of a user-initiated link switch assessment procedure.
+ * Unlike %QCA_WLAN_VENDOR_STATE_CHANGE_REASON_FORCED which represents a direct
+ * user space override of specific link states, this reason reflects a link
+ * state change resulting from the driver executing a user-requested link switch
+ * evaluation.
+ */
+enum qca_wlan_vendor_link_state_change_reason {
+	QCA_WLAN_VENDOR_STATE_CHANGE_REASON_VDEV_UP = 0,
+	QCA_WLAN_VENDOR_STATE_CHANGE_REASON_LOW_RSSI = 1,
+	QCA_WLAN_VENDOR_STATE_CHANGE_REASON_BMISS = 2,
+	QCA_WLAN_VENDOR_STATE_CHANGE_REASON_LOW_QUALITY = 3,
+	QCA_WLAN_VENDOR_STATE_CHANGE_REASON_CAPACITY = 4,
+	QCA_WLAN_VENDOR_STATE_CHANGE_REASON_ULL_MODE = 5,
+	QCA_WLAN_VENDOR_STATE_CHANGE_REASON_T2LM = 6,
+	QCA_WLAN_VENDOR_STATE_CHANGE_REASON_FORCED = 7,
+	QCA_WLAN_VENDOR_STATE_CHANGE_REASON_BT_STATUS = 8,
+	QCA_WLAN_VENDOR_STATE_CHANGE_REASON_UNKNOWN = 9,
+	QCA_WLAN_VENDOR_STATE_CHANGE_REASON_USER_LINK_SWITCH = 10,
+};
+
+/**
+ * enum qca_wlan_vendor_attr_link_state_change - Attributes used by
+ * QCA_NL80211_VENDOR_SUBCMD_LINK_STATE_CHANGE vendor command.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_LINK_STATE_CHANGE_PEER_MLD_MAC: 6 byte MAC address.
+ * Indicates the associated AP MLD MAC address for the non-AP MLD interface.
+ * Indicates the peer MLD MAC address for the AP MLD interface
+ *
+ * @QCA_WLAN_VENDOR_ATTR_LINK_STATE_CHANGE_REASON: u32 attribute. Indicates the
+ * reason for the link state change triggering the event.
+ * See enum qca_wlan_vendor_link_state_change_reason for the possible
+ * reasons.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_LINK_STATE_CHANGE_ACTIVE_LINK_BITMAP: u32 attribute.
+ * Indicates the link ID bitmap of the current active links among the affiliated
+ * MLO links.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_LINK_STATE_CHANGE_INACTIVE_LINK_BITMAP: u32 attribute.
+ * Indicates the link ID bitmap of the current inactive links among the
+ * affiliated MLO links.
+ */
+enum qca_wlan_vendor_attr_link_state_change {
+	QCA_WLAN_VENDOR_ATTR_LINK_STATE_CHANGE_INVALID = 0,
+	QCA_WLAN_VENDOR_ATTR_LINK_STATE_CHANGE_PEER_MLD_MAC = 1,
+	QCA_WLAN_VENDOR_ATTR_LINK_STATE_CHANGE_REASON = 2,
+	QCA_WLAN_VENDOR_ATTR_LINK_STATE_CHANGE_ACTIVE_LINK_BITMAP = 3,
+	QCA_WLAN_VENDOR_ATTR_LINK_STATE_CHANGE_INACTIVE_LINK_BITMAP = 4,
+	/* keep last */
+	QCA_WLAN_VENDOR_ATTR_LINK_STATE_CHANGE_AFTER_LAST,
+	QCA_WLAN_VENDOR_ATTR_LINK_STATE_CHANGE_MAX =
+	QCA_WLAN_VENDOR_ATTR_LINK_STATE_CHANGE_AFTER_LAST - 1,
+};
+
+/*
+ * enum qca_wlan_vendor_attr_p2p_set_noa - Represents the attributes sent as a
+ * part of set NoA message. This enum is used by
+ * %QCA_NL80211_VENDOR_SUBCMD_P2P_SET_NOA.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_P2P_SET_NOA_COUNT: u8 mandatory attribute.
+ * 0 - Disable NoA
+ * 1 to 254 - Number of absence periods to be scheduled during the NoA.
+ * 255 - Absence periods shall repeat until the NoA is disabled.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_P2P_SET_NOA_DURATION: u32 optional attribute. This is
+ * mandatory attribute when %QCA_WLAN_VENDOR_ATTR_P2P_SET_NOA_COUNT is set to
+ * non-zero value. This specifies the duration (in TUs) of each absence period.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_P2P_SET_NOA_INTERVAL: u32 optional attribute. This is
+ * mandatory attribute when %QCA_WLAN_VENDOR_ATTR_P2P_SET_NOA_COUNT is set to
+ * non-zero value. This specifies time (in TUs) between consecutive absence
+ * periods.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_P2P_SET_NOA_START: u32 optional attribute. This
+ * specifies the start offset time (in milliseconds) of the first absence period
+ * after the beacon advertising the NoA. If this attribute not present, the
+ * driver will use the default start offset value.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_P2P_SET_GO_CANCEL_ONE_SHOT_NOA: Optional u8 attribute
+ * for use with QCA_NL80211_VENDOR_SUBCMD_P2P_SET_NOA on a P2P GO interface.
+ *
+ * In multi-channel concurrency (MCC) scenarios, when a local STA interface
+ * sharing the same radio with the P2P GO performs a connection or roaming
+ * operation on a different channel, the firmware automatically initiates a
+ * one-shot NoA schedule on the P2P GO to facilitate the STA's channel
+ * operations. This attribute controls whether the firmware should automatically
+ * cancel this one-shot NoA schedule when the STA operation completes.
+ *
+ * This feature should only be enabled when all connected P2P Clients support
+ * staying awake during one-shot NoA (see
+ * QCA_WLAN_VENDOR_ATTR_P2P_SET_GC_KEEP_AWAKE_DURING_ONE_SHOT_NOA). Peer device
+ * capability should be determined through vendor-specific mechanisms such as
+ * device model/OUI whitelists or capability handshake via Bluetooth.
+ *
+ * Values:
+ * 1 - Enable: The firmware will cancel the current firmware-initiated one-shot
+ *     NoA schedule when the local STA interface completes its connection or
+ *     roaming operation. The cancellation will be reflected in subsequent
+ *     Beacon frames (typically the next Beacon frame, though timing may vary
+ *     based on beacon scheduling). This allows immediate resumption of P2P data
+ *     transmission.
+ * 0 - Disable (default): NoA schedules are not automatically cancelled and
+ *     will run for their full configured duration.
+ *
+ * Note: This attribute only affects firmware-initiated one-shot NoA schedules
+ * created for MCC STA operations. It does not affect NoA schedules explicitly
+ * configured by userspace through other attributes of this command.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_P2P_SET_GC_KEEP_AWAKE_DURING_ONE_SHOT_NOA: Optional
+ * u8 attribute for use with QCA_NL80211_VENDOR_SUBCMD_P2P_SET_NOA on a P2P
+ * Client interface.
+ *
+ * This attribute controls whether the P2P Client should stay awake during
+ * one-shot NoA periods instead of entering sleep. This is designed to work in
+ * conjunction with QCA_WLAN_VENDOR_ATTR_P2P_SET_GO_CANCEL_ONE_SHOT_NOA on the
+ * P2P GO side.
+ *
+ * This feature should only be enabled when the peer P2P GO supports early NoA
+ * cancellation (see QCA_WLAN_VENDOR_ATTR_P2P_SET_GO_CANCEL_ONE_SHOT_NOA).
+ * Peer device capability should be determined through vendor-specific
+ * mechanisms such as device model/OUI whitelists or capability handshake via
+ * Bluetooth.
+ *
+ * Values:
+ * 1 - Enable: The P2P Client will stay awake during one-shot NoA periods
+ *     instead of entering sleep. This allows the client to immediately receive
+ *     frames when the P2P GO cancels a one-shot NoA early, without waiting for
+ *     the originally configured NoA duration to expire.
+ * 0 - Disable (default): The P2P Client enters sleep during NoA periods as
+ *     specified in the NoA schedule received from the P2P GO.
+ *
+ * Note: This attribute only affects behavior during one-shot NoA periods. It
+ * does not affect behavior during continuous NoA schedules.
+ */
+enum qca_wlan_vendor_attr_p2p_set_noa {
+	QCA_WLAN_VENDOR_ATTR_P2P_SET_NOA_INVALID = 0,
+	QCA_WLAN_VENDOR_ATTR_P2P_SET_NOA_COUNT = 1,
+	QCA_WLAN_VENDOR_ATTR_P2P_SET_NOA_DURATION = 2,
+	QCA_WLAN_VENDOR_ATTR_P2P_SET_NOA_INTERVAL = 3,
+	QCA_WLAN_VENDOR_ATTR_P2P_SET_NOA_START = 4,
+	QCA_WLAN_VENDOR_ATTR_P2P_SET_GO_CANCEL_ONE_SHOT_NOA = 5,
+	QCA_WLAN_VENDOR_ATTR_P2P_SET_GC_KEEP_AWAKE_DURING_ONE_SHOT_NOA = 6,
+
+	/* keep last */
+	QCA_WLAN_VENDOR_ATTR_P2P_SET_NOA_AFTER_LAST,
+	QCA_WLAN_VENDOR_ATTR_P2P_SET_NOA_MAX =
+	QCA_WLAN_VENDOR_ATTR_P2P_SET_NOA_AFTER_LAST - 1,
+};
+
+/**
+ * enum qca_wlan_vendor_attr_dcs - Attributes used by
+ * %QCA_NL80211_VENDOR_SUBCMD_DCS_CONFIG.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_DCS_LINK_ID: 8-bit unsigned value for link ID.
+ * Specifies which link to set/get in a multi-link setup.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_DCS_CMD_TYPE: 8-bit unsigned value for DCS
+ * command type
+ *	0: GET – Retrieve the current DCS configuration.
+ *	   User must provide QCA_WLAN_VENDOR_ATTR_DCS_CMD_TYPE.
+ *	   QCA_WLAN_VENDOR_ATTR_DCS_LINK_ID is also required in multi-link SAP
+ *	   scenarios.
+ *	   Host will return the following attributes:
+ *		QCA_WLAN_VENDOR_ATTR_DCS_ENABLE
+ *		QCA_WLAN_VENDOR_ATTR_DCS_INTERFERENCE_DETECTION_THRESHOLD
+ *		QCA_WLAN_VENDOR_ATTR_DCS_PHY_ERR_PENALTY
+ *		QCA_WLAN_VENDOR_ATTR_DCS_PHY_ERR_THRESHOLD
+ *		QCA_WLAN_VENDOR_ATTR_DCS_RADAR_ERR_THRESHOLD
+ *		QCA_WLAN_VENDOR_ATTR_DCS_TX_ERR_THRESHOLD
+ *		QCA_WLAN_VENDOR_ATTR_DCS_INTERFERENCE_DETECTION_WINDOW
+ *		QCA_WLAN_VENDOR_ATTR_DCS_COCHANNEL_INTERFERENCE_THRESHOLD
+ *		QCA_WLAN_VENDOR_ATTR_DCS_MAX_CU
+ *	1: SET – Update the DCS configuration.
+ *	   User must provide QCA_WLAN_VENDOR_ATTR_DCS_CMD_TYPE.
+ *	   QCA_WLAN_VENDOR_ATTR_DCS_LINK_ID is also required in multi-link SAP
+ *	   scenarios.
+ *	   One or more of the above attributes must be included with new
+ *	   values to apply the configuration update.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_DCS_ENABLE: 16-bit bitmap to set/get
+ * enable/disable DCS
+ *	bit 0: Enable Continuous Wave Interference Management(CW IM)
+ *	bit 1: Enable WLAN Interference Mitigation(WLAN IM)
+ *
+ * @QCA_WLAN_VENDOR_ATTR_DCS_INTERFERENCE_DETECTION_THRESHOLD: 32-bit
+ * unsigned value to set/get interference detection threshold. This
+ * attribute specifies the threshold for detecting interference that
+ * triggers DCS channel change.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_DCS_PHY_ERR_PENALTY: 32-bit unsigned value to
+ * set/get the PHY error penalty. This value specifies the amount of
+ * channel time penalized for each PHY error detected.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_DCS_PHY_ERR_THRESHOLD: 32-bit unsigned value
+ * to set/get the PHY error count threshold.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_DCS_RADAR_ERR_THRESHOLD: 32-bit unsigned
+ * value to set/get radar error count threshold.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_DCS_TX_ERR_THRESHOLD: 32-bit unsigned value
+ * to set/get TX error count threshold.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_DCS_INTERFERENCE_DETECTION_WINDOW: 32-bit
+ * unsigned value to set/get the interference detection sampling
+ * window. The unit is a beacon interval.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_DCS_COCHANNEL_INTERFERENCE_THRESHOLD: 8-bit
+ * unsigned value to set/get the co-channel interference threshold
+ * level, interpreted as a percentage (0-100).
+ *
+ * @QCA_WLAN_VENDOR_ATTR_DCS_MAX_CU: 8-bit unsigned value to set/get
+ * the maximum channel utilization percentage allowed. If the combined
+ * TX and RX channel utilization exceeds this threshold, DCS may
+ * trigger a channel change.
+ */
+enum qca_wlan_vendor_attr_dcs {
+	QCA_WLAN_VENDOR_ATTR_DCS_INVALID = 0,
+	QCA_WLAN_VENDOR_ATTR_DCS_LINK_ID,
+	QCA_WLAN_VENDOR_ATTR_DCS_CMD_TYPE,
+	QCA_WLAN_VENDOR_ATTR_DCS_ENABLE,
+	QCA_WLAN_VENDOR_ATTR_DCS_INTERFERENCE_DETECTION_THRESHOLD,
+	QCA_WLAN_VENDOR_ATTR_DCS_PHY_ERR_PENALTY,
+	QCA_WLAN_VENDOR_ATTR_DCS_PHY_ERR_THRESHOLD,
+	QCA_WLAN_VENDOR_ATTR_DCS_RADAR_ERR_THRESHOLD,
+	QCA_WLAN_VENDOR_ATTR_DCS_TX_ERR_THRESHOLD,
+	QCA_WLAN_VENDOR_ATTR_DCS_INTERFERENCE_DETECTION_WINDOW,
+	QCA_WLAN_VENDOR_ATTR_DCS_COCHANNEL_INTERFERENCE_THRESHOLD,
+	QCA_WLAN_VENDOR_ATTR_DCS_MAX_CU,
+
+	/* keep last */
+	QCA_WLAN_VENDOR_ATTR_DCS_AFTER_LAST,
+	QCA_WLAN_VENDOR_ATTR_DCS_MAX =
+	QCA_WLAN_VENDOR_ATTR_DCS_AFTER_LAST - 1
+};
+
+/**
+ * enum qca_wlan_host_txrx_stats_attr - Defines attributes to be used
+ * with vendor subcmd QCA_NL80211_VENDOR_SUBCMD_WLAN_HOST_TXRX_STATS.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_HOST_TXRX_STATS_PARAM_TX_PKTS: 32-bit unsigned value
+ *	for total TX packets successfully transmitted to the firmware.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_HOST_TXRX_STATS_PARAM_TX_DROPPED: 32-bit unsigned
+ *	value for total TX packets dropped by the WLAN host driver (e.g., due
+ *	to queue exhaustion).
+ *
+ * @QCA_WLAN_VENDOR_ATTR_HOST_TXRX_STATS_PARAM_RX_PKTS: 32-bit unsigned value
+ *	for total RX packets successfully delivered to the network stack.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_HOST_TXRX_STATS_PARAM_RX_DROPPED: 32-bit unsigned
+ *	value for total RX packets dropped by the WLAN host driver.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_HOST_TXRX_STATS_PARAM_IPA_EXCEPTION_RX_DROPPED:
+ *	64-bit unsigned value for IPA exception RX drops. Counts packets
+ *	routed from IPA to WLAN driver that were dropped.
+ * @QCA_WLAN_VENDOR_ATTR_HOST_TXRX_STATS_PARAM_PAD: Attribute used for padding
+ *	for 64-bit alignment.
+ */
+
+enum qca_wlan_host_txrx_stats_attr {
+	QCA_WLAN_VENDOR_ATTR_HOST_TXRX_STATS_PARAM_INVALID = 0,
+	QCA_WLAN_VENDOR_ATTR_HOST_TXRX_STATS_PARAM_TX_PKTS = 1,
+	QCA_WLAN_VENDOR_ATTR_HOST_TXRX_STATS_PARAM_TX_DROPPED = 2,
+	QCA_WLAN_VENDOR_ATTR_HOST_TXRX_STATS_PARAM_RX_PKTS = 3,
+	QCA_WLAN_VENDOR_ATTR_HOST_TXRX_STATS_PARAM_RX_DROPPED = 4,
+	QCA_WLAN_VENDOR_ATTR_HOST_TXRX_STATS_PARAM_IPA_EXCEPTION_RX_DROPPED = 5,
+	QCA_WLAN_VENDOR_ATTR_HOST_TXRX_STATS_PARAM_PAD = 6,
+
+	QCA_WLAN_VENDOR_ATTR_HOST_TXRX_STATS_PARAM_LAST,
+	QCA_WLAN_VENDOR_ATTR_HOST_TXRX_STATS_PARAM_MAX =
+		QCA_WLAN_VENDOR_ATTR_HOST_TXRX_STATS_PARAM_LAST - 1
+};
+
+/**
+ * enum qca_wlan_vendor_attr_qsh_stats - Attributes used by
+ * %QCA_NL80211_VENDOR_SUBCMD_QSH_GET_STATS.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_QSH_STATS_SCAN_COUNT: 32-bit unsigned value
+ *     representing the Wi-Fi scan count from the sensor. This attribute is
+ *     mandatory. it's a response-only attribute.
+ */
+enum qca_wlan_vendor_attr_qsh_stats {
+	QCA_WLAN_VENDOR_ATTR_QSH_STATS_INVALID = 0,
+	QCA_WLAN_VENDOR_ATTR_QSH_STATS_SCAN_COUNT = 1,
+
+	/* keep last */
+	QCA_WLAN_VENDOR_ATTR_QSH_STATS_AFTER_LAST,
+	QCA_WLAN_VENDOR_ATTR_QSH_STATS_MAX =
+	QCA_WLAN_VENDOR_ATTR_QSH_STATS_AFTER_LAST - 1
+};
+
+/**
+ * enum qca_wlan_vendor_external_auth_action - Action to perform with
+ *	external authentication request. Used by
+ *	QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_ACTION.
+ *
+ * @QCA_WLAN_VENDOR_EXTERNAL_AUTH_START: Start the authentication.
+ * @QCA_WLAN_VENDOR_EXTERNAL_AUTH_ABORT: Abort the ongoing authentication.
+ *
+ */
+enum qca_wlan_vendor_external_auth_action {
+	QCA_WLAN_VENDOR_EXTERNAL_AUTH_START = 0,
+	QCA_WLAN_VENDOR_EXTERNAL_AUTH_ABORT = 1,
+};
+
+/**
+ * enum qca_wlan_vendor_attr_external_auth - This enum is used by
+ * %QCA_NL80211_VENDOR_SUBCMD_EXTERNAL_AUTH.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_SSID: Mandatory binary attribute,
+ *	1..32 octets. This indicates the SSID of the AP and is used by both the
+ *	authentication request event and authentication response commands.
+ * @QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_BSSID: Mandatory 6-byte MAC address
+ *	attribute. It specifies the BSSID of the AP with which the
+ *	authentication has to happen. Used by both the authentication request
+ *	event and authentication response command.
+ * @QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_AP_MLD_ADDR: Optional 6-byte attribute
+ *	for the authentication request event interface. This specifies the MLD
+ *	MAC address of the AP MLD. The driver indicates this to enable MLO
+ *	during the authentication offload to supplicant. The driver shall look
+ *	at %NL80211_ATTR_MLO_SUPPORT flag capability in NL80211_CMD_CONNECT to
+ *	know whether the supplicant supports enabling MLO during the
+ *	authentication offload. Supplicant should use the address of the
+ *	interface (on which the authentication request event is reported) as
+ *	own MLD MAC address.
+ *
+ *	User space should enable MLO during the authentication only when it
+ *	receives the AP MLD MAC address in authentication offload request. User
+ *	space shouldn't enable MLO when the authentication offload request
+ *	doesn't indicate the AP MLD MAC address even if the AP is MLO capable.
+ *	The supplicant and driver should use MLD MAC addresses in the RA, TA,
+ *	and BSSID fields of Authentication frames sent or received via nl80211.
+ *	The driver translates the MLD MAC addresses to/from link addresses based
+ *	on the link chosen for the authentication.
+ * @QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_ACTION: Mandatory u32 attribute for
+ *	authentication request event. This indicates the operation to be
+ *	performed with external authentication request event. Possible values
+ *	for this attribute are defined in
+ *	enum qca_wlan_vendor_external_auth_action.
+ * @QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_ALGO: Mandatory u32 attribute for
+ *	authentication request event. This indicates the authentication
+ *	algorithm to be used. Possible values are defined in
+ *	enum nl80211_auth_type.
+ * @QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_AKM: Mandatory u32 attribute for the
+ *	authentication request event. This specifies AKM suite selector for the
+ *	respective authentication, selected by the driver. Possible values are
+ *	defined in IEEE Std 802.11-2024, 9.4.2.23.3 (AKM suites) (e.g.,
+ *	0x000FAC04).
+ * @QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_PAIRWISE_CIPHER: Optional u32 attribute
+ *	for the authentication request event. This specifies the pairwise cipher
+ *	suite for the respective authentication, selected by the driver.
+ *	Possible values are defined in IEEE Std 802.11-2024, 9.4.2.23.2 (Cipher
+ *	suites) (e.g., 0x000FAC04).
+ * @QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_GROUP_CIPHER: Optional u32 attribute for
+ *	the authentication request event. This specifies the group cipher suite
+ *	of the respective authentication, selected by the driver. Possible
+ *	values are defined in IEEE Std 802.11-2024, 9.4.2.23.2 (Cipher suites)
+ *	(e.g., 0x000FAC04).
+ * @QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_GROUP_MGMT_CIPHER: Optional u32
+ *	attribute for the authentication request event. This specifies
+ *	the group management cipher suite of the respective authentication,
+ *	selected by the driver. Possible values are defined in
+ *	IEEE Std 802.11-2024, 9.4.2.23.2 (Cipher suites) (e.g., 0x000FAC04).
+ * @QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_STATUS_CODE: Mandatory u16 attribute for
+ *	the authentication response command. The supplicant indicates the
+ *	status of the external authentication operation with this attribute to
+ *	the driver. Use %WLAN_STATUS_SUCCESS for successful authentication, use
+ *	%WLAN_STATUS_UNSPECIFIED_FAILURE if the supplicant cannot give the real
+ *	status code for failures.
+ * @QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_PMKID: Optional byte array attribute with
+ *	a size of 16 bytes for the authentication response command. The
+ *	supplicant indicates the PMKID generated during the external
+ *	authentication operation with this attribute to the driver, which needs
+ *	to be included in the RSNE of (Re)Association Request frame by the
+ *	driver.
+ * @QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_RSN_CAPAB: Optional u16 attribute
+ *	for the authentication request event interface. This specifies the
+ *	RSN Capabilities field (IEEE Std 802.11-2024, 9.4.2.23.4) that is to
+ *	be included in the RSNE of the Authentication frames.
+ * @QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_RSNXE_DATA: Optional binary attribute
+ *	for the authentication request event interface. This specifies the
+ *	entire element data to be included in the RSNXE of the Authentication
+ *	frames.
+ * @QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_PTK_KCK: Optional binary attribute for
+ *	the authentication response command interface. This attribute is
+ *	present	only when the NL80211_AUTHTYPE_IEEE8021X authentication
+ *	algorithm is used with (re)association frame encryption.
+ *
+ *	In SME-in-driver mode, the (re)association exchange is entirely handled
+ *	by the driver. The standard requires that the (Re)Association Request
+ *	frame includes a Message Integrity Code (MIC) calculated using the Key
+ *	Confirmation Key (KCK). This attribute is used to pass the KCK from the
+ *	supplicant to the driver. With the KCK provided, the driver can
+ *	calculate the MIC and append it to the (Re)Association Request frame as
+ *	mandated by IEEE P802.11bi/D4.0, 12.16.6.2/12.16.6.3.
+ */
+enum qca_wlan_vendor_attr_external_auth {
+	QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_INVALID = 0,
+	QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_SSID = 1,
+	QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_BSSID = 2,
+	QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_AP_MLD_ADDR = 3,
+	QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_ACTION = 4,
+	QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_ALGO = 5,
+	QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_AKM = 6,
+	QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_PAIRWISE_CIPHER = 7,
+	QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_GROUP_CIPHER = 8,
+	QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_GROUP_MGMT_CIPHER = 9,
+	QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_STATUS_CODE = 10,
+	QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_PMKID = 11,
+	QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_RSN_CAPAB = 12,
+	QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_RSNXE_DATA = 13,
+
+	QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_PTK_KCK = 14,
+	/* keep last */
+	QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_AFTER_LAST,
+	QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_MAX =
+	QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_AFTER_LAST - 1,
+};
+
+/**
+ * enum qca_wlan_vendor_attr_n79_coex_op - Operation type for
+ * %QCA_NL80211_VENDOR_SUBCMD_N79_COEX vendor command.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_N79_COEX_OP_SET: Set the N79 coexistence state.
+ * @QCA_WLAN_VENDOR_ATTR_N79_COEX_OP_GET: Get the current N79 coexistence state.
+ */
+enum qca_wlan_vendor_attr_n79_coex_op {
+	QCA_WLAN_VENDOR_ATTR_N79_COEX_OP_SET = 0,
+	QCA_WLAN_VENDOR_ATTR_N79_COEX_OP_GET = 1,
+};
+
+/**
+ * enum qca_wlan_vendor_attr_n79_coex - Attributes for
+ * %QCA_NL80211_VENDOR_SUBCMD_N79_COEX vendor command.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_N79_COEX_OP_TYPE: u8 attribute.
+ *	Specifies the operation type. See enum qca_wlan_vendor_attr_n79_coex_op.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_N79_COEX_STATE: u8 attribute.
+ *	Indicates N79 operational state.
+ *	0: N79 inactive.
+ *	1: N79 active.
+ *	Mandatory in SET operation; returned in GET response.
+ */
+enum qca_wlan_vendor_attr_n79_coex {
+	QCA_WLAN_VENDOR_ATTR_N79_COEX_INVALID = 0,
+	QCA_WLAN_VENDOR_ATTR_N79_COEX_OP_TYPE = 1,
+	QCA_WLAN_VENDOR_ATTR_N79_COEX_STATE = 2,
+
+	/* keep last */
+	QCA_WLAN_VENDOR_ATTR_N79_COEX_CONFIG_AFTER_LAST,
+	QCA_WLAN_VENDOR_ATTR_N79_COEX_CONFIG_MAX =
+		QCA_WLAN_VENDOR_ATTR_N79_COEX_CONFIG_AFTER_LAST - 1,
+};
+
+/**
+ * enum qca_wlan_tas_mode - TAS mode values used with
+ * %QCA_WLAN_VENDOR_ATTR_TAS_MODE_VALUE.
+ *
+ * @QCA_WLAN_TAS_MODE_NONE: Apply default TAS power table.
+ * @QCA_WLAN_TAS_MODE_INCREASE: Baseline + X dB (e.g., when the device is
+ *	away from the body).
+ * @QCA_WLAN_TAS_MODE_DECREASE: Baseline - Y dB (e.g., when BT is
+ *	active, applying TAS backoff).
+ */
+enum qca_wlan_tas_mode {
+	QCA_WLAN_TAS_MODE_NONE = 0,
+	QCA_WLAN_TAS_MODE_INCREASE = 1,
+	QCA_WLAN_TAS_MODE_DECREASE = 2,
+};
+
+/**
+ * enum qca_wlan_tas_operation - TAS operation values used with
+ * %QCA_WLAN_VENDOR_ATTR_TAS_OPERATION.
+ *
+ * @QCA_WLAN_TAS_OPERATION_SET_MODE: Set the TAS mode. See
+ *	%QCA_WLAN_VENDOR_ATTR_TAS_MODE_VALUE.
+ * @QCA_WLAN_TAS_OPERATION_GET_METRICS: Query per-band/per-antenna TX power
+ *	level classifications and the regulatory measurement time window from
+ *	the firmware. See %QCA_WLAN_VENDOR_ATTR_TAS_METRICS_TIME_WINDOW and
+ *	%QCA_WLAN_VENDOR_ATTR_TAS_BAND_ENTRIES.
+ * @QCA_WLAN_TAS_OPERATION_GET_PLIMIT: Query per-chain TX power limits for a
+ *	specified scenario from the firmware. See
+ *	%QCA_WLAN_VENDOR_ATTR_TAS_PLIMIT_SCENARIO and
+ *	%QCA_WLAN_VENDOR_ATTR_TAS_BAND_ENTRIES.
+ */
+enum qca_wlan_tas_operation {
+	QCA_WLAN_TAS_OPERATION_SET_MODE = 0,
+	QCA_WLAN_TAS_OPERATION_GET_METRICS = 1,
+	QCA_WLAN_TAS_OPERATION_GET_PLIMIT = 2,
+};
+
+/**
+ * enum qca_wlan_vendor_attr_tas - Attributes for
+ * %QCA_NL80211_VENDOR_SUBCMD_TAS.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_TAS_OPERATION: u32 attribute. Selects the TAS
+ *	operation to perform. Mandatory in all requests. Values are defined
+ *	in enum qca_wlan_tas_operation.
+ *
+ * -- %QCA_WLAN_TAS_OPERATION_SET_MODE attributes --
+ *
+ * @QCA_WLAN_VENDOR_ATTR_TAS_MODE_VALUE: u32 attribute. TAS mode to
+ *	activate. Values are defined in enum qca_wlan_tas_mode.
+ *
+ * -- %QCA_WLAN_TAS_OPERATION_GET_METRICS attributes --
+ *
+ * @QCA_WLAN_VENDOR_ATTR_TAS_METRICS_TIME_WINDOW: u32 attribute. Regulatory
+ *	measurement time window in seconds. Present in
+ *	%QCA_WLAN_TAS_OPERATION_GET_METRICS responses.
+ * @QCA_WLAN_VENDOR_ATTR_TAS_BAND_ENTRIES: Nested attribute. Array of per-band
+ *	entries in the response for %QCA_WLAN_TAS_OPERATION_GET_METRICS and
+ *	%QCA_WLAN_TAS_OPERATION_GET_PLIMIT. Each entry is a container defined
+ *	by enum qca_wlan_vendor_attr_tas_band, which holds
+ *	%QCA_WLAN_VENDOR_ATTR_TAS_BAND_INDEX and
+ *	%QCA_WLAN_VENDOR_ATTR_TAS_BAND_ANTENNA_LIST. Each element of
+ *	%QCA_WLAN_VENDOR_ATTR_TAS_BAND_ANTENNA_LIST is defined by
+ *	enum qca_wlan_vendor_attr_tas_antenna and carries
+ *	%QCA_WLAN_VENDOR_ATTR_TAS_ANTENNA_INDEX and
+ *	%QCA_WLAN_VENDOR_ATTR_TAS_ANTENNA_TX_POWER_LEVEL_INFO. The
+ *	%QCA_WLAN_VENDOR_ATTR_TAS_ANTENNA_TX_POWER_LEVEL_INFO container is
+ *	defined by enum qca_wlan_vendor_attr_tas_tx_power_level_info.
+ *
+ * -- %QCA_WLAN_TAS_OPERATION_GET_PLIMIT attributes --
+ *
+ * @QCA_WLAN_VENDOR_ATTR_TAS_PLIMIT_SCENARIO: u32 attribute. Mandatory input
+ *	scenario for which the per-chain TX power limits are requested. Values
+ *	are defined in enum qca_wlan_power_scenario. The response uses
+ *	%QCA_WLAN_VENDOR_ATTR_TAS_BAND_ENTRIES (see above).
+ */
+enum qca_wlan_vendor_attr_tas {
+	QCA_WLAN_VENDOR_ATTR_TAS_INVALID = 0,
+	QCA_WLAN_VENDOR_ATTR_TAS_OPERATION = 1,
+	QCA_WLAN_VENDOR_ATTR_TAS_MODE_VALUE = 2,
+	QCA_WLAN_VENDOR_ATTR_TAS_METRICS_TIME_WINDOW = 3,
+	QCA_WLAN_VENDOR_ATTR_TAS_BAND_ENTRIES = 4,
+	QCA_WLAN_VENDOR_ATTR_TAS_PLIMIT_SCENARIO = 5,
+
+	/* keep last */
+	QCA_WLAN_VENDOR_ATTR_TAS_AFTER_LAST,
+	QCA_WLAN_VENDOR_ATTR_TAS_MAX =
+	QCA_WLAN_VENDOR_ATTR_TAS_AFTER_LAST - 1,
+};
+
+/**
+ * enum qca_wlan_vendor_attr_tas_band - Attributes used inside nested
+ * attribute %QCA_WLAN_VENDOR_ATTR_TAS_BAND_ENTRIES. Used in
+ * %QCA_WLAN_TAS_OPERATION_GET_METRICS and %QCA_WLAN_TAS_OPERATION_GET_PLIMIT
+ * responses.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_TAS_BAND_INDEX: u8 value to indicate the band for
+ *	this entry. Valid values are enumerated in enum %nl80211_band.
+ * @QCA_WLAN_VENDOR_ATTR_TAS_BAND_ANTENNA_LIST: Nested attribute. Array of
+ *	per-antenna entries for this band. Attributes for each entry are
+ *	defined in enum qca_wlan_vendor_attr_tas_antenna.
+ */
+enum qca_wlan_vendor_attr_tas_band {
+	QCA_WLAN_VENDOR_ATTR_TAS_BAND_INVALID = 0,
+	QCA_WLAN_VENDOR_ATTR_TAS_BAND_INDEX = 1,
+	QCA_WLAN_VENDOR_ATTR_TAS_BAND_ANTENNA_LIST = 2,
+
+	/* keep last */
+	QCA_WLAN_VENDOR_ATTR_TAS_BAND_AFTER_LAST,
+	QCA_WLAN_VENDOR_ATTR_TAS_BAND_MAX =
+	QCA_WLAN_VENDOR_ATTR_TAS_BAND_AFTER_LAST - 1,
+};
+
+/**
+ * enum qca_wlan_vendor_attr_tas_antenna - Attributes used inside nested
+ * attribute %QCA_WLAN_VENDOR_ATTR_TAS_BAND_ANTENNA_LIST. Used in
+ * %QCA_WLAN_TAS_OPERATION_GET_METRICS and %QCA_WLAN_TAS_OPERATION_GET_PLIMIT
+ * responses.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_TAS_ANTENNA_INDEX: u32 attribute. Zero-based antenna
+ *	chain index. The maximum value depends on the firmware and hardware
+ *	configuration.
+ * @QCA_WLAN_VENDOR_ATTR_TAS_ANTENNA_TX_POWER_LEVEL_INFO: Nested attribute.
+ *	TX power level info container for this antenna chain. Attributes are
+ *	defined in enum qca_wlan_vendor_attr_tas_tx_power_level_info. In
+ *	%QCA_WLAN_TAS_OPERATION_GET_METRICS responses,
+ *	%QCA_WLAN_VENDOR_ATTR_TAS_TX_POWER_LEVEL_INFO_LEVEL is populated. In
+ *	%QCA_WLAN_TAS_OPERATION_GET_PLIMIT responses,
+ *	%QCA_WLAN_VENDOR_ATTR_TAS_TX_POWER_LEVEL_INFO_LIMIT_DBM is populated.
+ */
+enum qca_wlan_vendor_attr_tas_antenna {
+	QCA_WLAN_VENDOR_ATTR_TAS_ANTENNA_INVALID = 0,
+	QCA_WLAN_VENDOR_ATTR_TAS_ANTENNA_INDEX = 1,
+	QCA_WLAN_VENDOR_ATTR_TAS_ANTENNA_TX_POWER_LEVEL_INFO = 2,
+
+	/* keep last */
+	QCA_WLAN_VENDOR_ATTR_TAS_ANTENNA_AFTER_LAST,
+	QCA_WLAN_VENDOR_ATTR_TAS_ANTENNA_MAX =
+	QCA_WLAN_VENDOR_ATTR_TAS_ANTENNA_AFTER_LAST - 1,
+};
+
+/**
+ * enum qca_wlan_vendor_attr_tas_tx_power_level_info - Attributes used inside
+ * nested attribute %QCA_WLAN_VENDOR_ATTR_TAS_ANTENNA_TX_POWER_LEVEL_INFO for
+ * %QCA_WLAN_TAS_OPERATION_GET_METRICS and %QCA_WLAN_TAS_OPERATION_GET_PLIMIT
+ * responses.
+ *
+ * @QCA_WLAN_VENDOR_ATTR_TAS_TX_POWER_LEVEL_INFO_LEVEL: u32 attribute.
+ *	TX power level classification for this antenna chain. Present in
+ *	%QCA_WLAN_TAS_OPERATION_GET_METRICS responses.
+ *	Values are defined in enum qca_wlan_tx_power_level.
+ * @QCA_WLAN_VENDOR_ATTR_TAS_TX_POWER_LEVEL_INFO_LIMIT_DBM: u32 attribute.
+ *	TX power limit for this antenna chain in units of 0.25 dBm. Present in
+ *	%QCA_WLAN_TAS_OPERATION_GET_PLIMIT responses.
+ */
+enum qca_wlan_vendor_attr_tas_tx_power_level_info {
+	QCA_WLAN_VENDOR_ATTR_TAS_TX_POWER_LEVEL_INFO_INVALID = 0,
+	QCA_WLAN_VENDOR_ATTR_TAS_TX_POWER_LEVEL_INFO_LEVEL = 1,
+	QCA_WLAN_VENDOR_ATTR_TAS_TX_POWER_LEVEL_INFO_LIMIT_DBM = 2,
+
+	/* keep last */
+	QCA_WLAN_VENDOR_ATTR_TAS_TX_POWER_LEVEL_INFO_AFTER_LAST,
+	QCA_WLAN_VENDOR_ATTR_TAS_TX_POWER_LEVEL_INFO_MAX =
+	QCA_WLAN_VENDOR_ATTR_TAS_TX_POWER_LEVEL_INFO_AFTER_LAST - 1,
+};
+
+/**
+ * enum qca_wlan_tx_power_level - TX power classification relative to the
+ * TAS DECREASE/Default/INCREASE thresholds of the active TAS table. Used as
+ * the value of
+ * %QCA_WLAN_VENDOR_ATTR_TAS_TX_POWER_LEVEL_INFO_LEVEL.
+ *
+ * @QCA_WLAN_TX_POWER_LEVEL_UNSUPPORTED: Antenna chain not present or unused.
+ * @QCA_WLAN_TX_POWER_LEVEL_LOW: Avg. TX power <= DECREASE limit.
+ * @QCA_WLAN_TX_POWER_LEVEL_MEDIUM: DECREASE < Avg. TX power <= Default.
+ * @QCA_WLAN_TX_POWER_LEVEL_HIGH: Default < Avg. TX power <= INCREASE limit.
+ * @QCA_WLAN_TX_POWER_LEVEL_EXTRA_HIGH: Avg. TX power > INCREASE limit.
+ */
+enum qca_wlan_tx_power_level {
+	QCA_WLAN_TX_POWER_LEVEL_UNSUPPORTED = 0,
+	QCA_WLAN_TX_POWER_LEVEL_LOW = 1,
+	QCA_WLAN_TX_POWER_LEVEL_MEDIUM = 2,
+	QCA_WLAN_TX_POWER_LEVEL_HIGH = 3,
+	QCA_WLAN_TX_POWER_LEVEL_EXTRA_HIGH = 4,
+};
+#endif /* _WLAN_QCA_VENDOR_H_ */

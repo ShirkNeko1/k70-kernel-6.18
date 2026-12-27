@@ -1,5 +1,5 @@
 # Android Makefile for WLAN platform modules
-ifneq (, $(filter $(call get-component-name), miodm))
+
 ENABLE_WLAN_PLATFORM_DLKM := false
 ifeq ($(TARGET_KERNEL_DLKM_DISABLE), true)
   ifeq ($(TARGET_KERNEL_DLKM_WLAN_OVERRIDE), true)
@@ -12,7 +12,7 @@ endif
 ifeq ($(ENABLE_WLAN_PLATFORM_DLKM), true)
 
 ENABLE_ICNSS2 := true
-ifeq ($(call is-board-platform-in-list, gen4), true)
+ifeq ($(call is-board-platform-in-list, gen4 gen5), true)
 ENABLE_ICNSS2 := false
 endif
 
@@ -143,4 +143,3 @@ LOCAL_MODULE_PATH         := $(KERNEL_MODULES_OUT)
 include $(DLKM_DIR)/Build_external_kernelmodule.mk
 endif #ENABLE_ICNSS2
 endif #ENABLE_WLAN_PLATFORM_DLKM
-endif

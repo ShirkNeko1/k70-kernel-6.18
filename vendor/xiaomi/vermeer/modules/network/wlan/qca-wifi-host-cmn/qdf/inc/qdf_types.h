@@ -53,11 +53,21 @@
 /*
  * Add more levels here based on the number of perf clusters in SoC
  * Also modify hif_get_perf_cluster_bitmap
+ *
+ * SOC_PERF_CLUSTER_FIRST: define when hypervisor/platform assigns lower
+ * cluster IDs to perf cores.
+ * Only effective when NUM_SOC_PERF_CLUSTER <= 1 (single perf cluster).
  */
-#define CPU_CLUSTER_TYPE_LITTLE 0
-#define CPU_CLUSTER_TYPE_PERF 1
 #if defined(NUM_SOC_PERF_CLUSTER) && (NUM_SOC_PERF_CLUSTER > 1)
-#define CPU_CLUSTER_TYPE_PERF2 2
+#define CPU_CLUSTER_TYPE_LITTLE 0
+#define CPU_CLUSTER_TYPE_PERF   1
+#define CPU_CLUSTER_TYPE_PERF2  2
+#elif defined(SOC_PERF_CLUSTER_FIRST)
+#define CPU_CLUSTER_TYPE_LITTLE 1
+#define CPU_CLUSTER_TYPE_PERF   0
+#else
+#define CPU_CLUSTER_TYPE_LITTLE 0
+#define CPU_CLUSTER_TYPE_PERF   1
 #endif
 
 #define qdf_get_current() __qdf_get_current()
@@ -754,6 +764,8 @@ typedef enum {
  * @QDF_AHDEMO_MODE: AHDEMO mode
  * @QDF_TDLS_MODE: TDLS device mode
  * @QDF_NAN_DISC_MODE: NAN Discovery device mode
+ * @QDF_PASSTHRU_MODE: Passthrough mode
+ * @QDF_PD_MODE: Proximity Detection mode
  * @QDF_MAX_NO_OF_MODE: Max place holder
  *
  * These are generic IDs that identify the various roles
@@ -777,6 +789,8 @@ enum QDF_OPMODE {
 	QDF_AHDEMO_MODE,
 	QDF_TDLS_MODE,
 	QDF_NAN_DISC_MODE,
+	QDF_PASSTHRU_MODE,
+	QDF_PD_MODE,
 
 	/* Add new OP Modes to qdf_opmode_str as well */
 
@@ -1434,12 +1448,14 @@ struct qdf_tso_frag_t {
  * @tcp_ipv4_checksum_en: Enable/Disable tcp ipv4 checksum
  * @tcp_ipv6_checksum_en: Enable/Disable tcp ipv6 checksum
  * @partial_checksum_en: Enable/Disable partial checksum
+ * @is_udp: flag to indicate if udp
  * @reserved_3a: rsvd
  * @checksum_offset: checksum offset
  * @reserved_4a: rsvd
  * @payload_start_offset: payload start offset
  * @reserved_4b: rsvd
  * @payload_end_offset: payload end offset
+ * @eit_hdr_len: total length for L2/L3/L4 header
  * @reserved_5: rsvd
  * @tcp_flags_mask: Tcp_flag is inserted into the header based
  * on the mask
@@ -1478,7 +1494,8 @@ struct qdf_tso_flags_t {
 			tcp_ipv4_checksum_en:1,
 			tcp_ipv6_checksum_en:1,
 			partial_checksum_en:1,
-			reserved_3a:10;
+			is_udp:1,
+			reserved_3a:9;
 
 	uint32_t checksum_offset:14,
 			reserved_4a:2,
@@ -1486,7 +1503,8 @@ struct qdf_tso_flags_t {
 			reserved_4b:2;
 
 	uint32_t payload_end_offset:14,
-			reserved_5:18;
+			eit_hdr_len:16,
+			reserved_5:2;
 };
 
 /**
@@ -1697,6 +1715,7 @@ enum qdf_suspend_type {
  * @QDF_ENABLE_IRQ_FAILURE: Failed to enable IRQs
  * @QDF_VDEV_LINK_MISMATCH: Vdev link info mismatch
  * @QDF_DP_PEER_ID_DUPLICATE_USE: DP peer ID duplicate used
+ * @QDF_DP_INVALID_PEER_MAP: DP Invalid peer map
  */
 enum qdf_hang_reason {
 	QDF_REASON_UNSPECIFIED,
@@ -1745,6 +1764,7 @@ enum qdf_hang_reason {
 	QDF_ENABLE_IRQ_FAILURE,
 	QDF_VDEV_LINK_MISMATCH,
 	QDF_DP_PEER_ID_DUPLICATE_USE,
+	QDF_DP_INVALID_PEER_MAP,
 };
 
 /**

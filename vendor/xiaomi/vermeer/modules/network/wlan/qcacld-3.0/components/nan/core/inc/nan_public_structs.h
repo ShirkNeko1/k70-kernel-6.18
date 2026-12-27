@@ -32,7 +32,6 @@
 #else
 #include "wlan_tgt_def_config.h"
 #endif
-
 struct wlan_objmgr_psoc;
 struct wlan_objmgr_vdev;
 
@@ -66,6 +65,119 @@ enum phy_ch_width;
 
 #define NAN_PARING_BIT 1
 
+#if defined(FEATURE_WLAN_SUPPORT_NAN_STANDARD_MODE) && defined(WLAN_FEATURE_NAN)
+#define NAN_SET_CONFIGURATION_FLAG 1
+#define NAN_CONFIGURATION_BIT_NUM  1
+#define NAN_CONFIGURATION_BIT_ANTENNA_NUM 4
+
+/**
+ * enum nan_flag_bit - NAN flag bit enumeration
+ * @NAN_FLAGS_CONFIGURABLE_SYNC_BIT: Configurable SYNC bit
+ * @NAN_FLAGS_USERSPACE_DE_BIT: USERSPACE DE bit
+ */
+enum nan_flag_bit {
+	NAN_FLAGS_CONFIGURABLE_SYNC_BIT = 0,
+	NAN_FLAGS_USERSPACE_DE_BIT = 1,
+};
+
+/**
+ * enum nan_opmode_bit NAN OPMODE bit enumeration
+ * @NAN_VHT_OPMODE_BIT: VHT OPMODE bit
+ * @NAN_HE_VHT_80_80_OPMODE_BIT: HE/VHT 80-80 OPMODE bit
+ * @NAN_HE_VHT_160_OPMODE_BIT: HE/VHT 160 OPMODE bit
+ * @NAN_HE_OPMODE_BIT: HE OPMODE bit
+ */
+enum nan_opmode_bit {
+	NAN_VHT_OPMODE_BIT = 0,
+	NAN_HE_VHT_80_80_OPMODE_BIT = 1,
+	NAN_HE_VHT_160_OPMODE_BIT = 2,
+	NAN_HE_OPMODE_BIT = 3,
+};
+
+#define NAN_TX_ANT_BIT 0
+#define NAN_RX_ANT_BIT 4
+
+#define NAN_S3_SUPPORT_BIT 4
+
+#endif /* FEATURE_WLAN_SUPPORT_NAN_STANDARD_MODE && WLAN_FEATURE_NAN */
+
+#define NAN_MAX_BANDS 6  /* Matches NUM_NL80211_BANDS */
+#define NAN_CLUSTER_ID_LEN 6
+#define NAN_MAX_EXTRA_ATTRS_LEN 512
+#define NAN_MAX_VENDOR_ELEMS_LEN 512
+
+/**
+ * struct nan_band_config - NAN band configuration
+ * @freq: Channel frequency in MHz
+ * @rssi_close: RSSI threshold for close range
+ * @rssi_middle: RSSI threshold for middle range
+ * @awake_dw_interval: Awake discovery window interval
+ * @disable_scan: Flag to disable scan on this band
+ */
+struct nan_band_config {
+	uint32_t freq;
+	int8_t rssi_close;
+	int8_t rssi_middle;
+	uint8_t awake_dw_interval;
+	bool disable_scan;
+};
+
+/**
+ * struct nan_conf - Internal NAN configuration structure
+ * @master_pref: Master preference value
+ * @bands: Bitmask of bands to enable
+ * @cluster_id: Cluster ID (6 bytes)
+ * @cluster_id_len: Length of cluster ID
+ * @scan_period: Scan period in milliseconds
+ * @scan_dwell_time: Scan dwell time in milliseconds
+ * @discovery_beacon_interval: Discovery beacon interval
+ * @band_cfgs: Per-band configuration
+ * @extra_nan_attrs: Extra NAN attributes
+ * @extra_nan_attrs_len: Length of extra NAN attributes
+ * @vendor_elems: Vendor specific elements
+ * @vendor_elems_len: Length of vendor elements
+ */
+struct nan_conf {
+	uint8_t master_pref;
+	uint8_t bands;
+	uint8_t cluster_id[NAN_CLUSTER_ID_LEN];
+	uint8_t cluster_id_len;
+	uint16_t scan_period;
+	uint16_t scan_dwell_time;
+	uint8_t discovery_beacon_interval;
+	struct nan_band_config band_cfgs[NAN_MAX_BANDS];
+	uint8_t extra_nan_attrs[NAN_MAX_EXTRA_ATTRS_LEN];
+	uint16_t extra_nan_attrs_len;
+	uint8_t vendor_elems[NAN_MAX_VENDOR_ELEMS_LEN];
+	uint16_t vendor_elems_len;
+};
+
+/**
+ * struct nan_change_conf_req - NAN configuration change request
+ * @psoc: Pointer to the psoc object
+ * @pdev: Pointer to the pdev object
+ * @vdev_id: vdev id
+ * @nan_conf: NAN configuration to be changed (internal struct, not kernel)
+ * @param_bit_map: bitmap identifying which params changed
+ */
+struct nan_change_conf_req {
+	struct wlan_objmgr_psoc *psoc;
+	struct wlan_objmgr_pdev *pdev;
+	uint8_t vdev_id;
+	struct nan_conf nan_conf;
+	uint32_t param_bit_map;
+};
+
+/*
+ * The NAN Cluster ID is a MAC address that takes a value from
+ * 50-6F-9A-01-00-00 to 50-6F-9A-01-FF-FF and is carried in the A3 field of
+ * some of the NAN frames. The NAN Cluster ID is randomly chosen by the device
+ * that initiates the NAN Cluster.
+ */
+#define NAN_CLUSTER_MATCH      "\x50\x6F\x9A\x01"
+#define NAN_CLUSTER_MATCH_SIZE 4
+#define NAN_CLUSTER_ID_SIZE 6
+
 /**
  * enum nan_disable_req_type - NAN disable request type
  * @NAN_DISABLE_REQ_DEFAULT: Default NAN disable request
@@ -83,11 +195,13 @@ enum nan_disable_req_type {
  * @NAN_GENERIC_REQ: Type for all the NAN requests other than enable/disable
  * @NAN_ENABLE_REQ: Request type for enabling the NAN Discovery
  * @NAN_DISABLE_REQ: Request type for disabling the NAN Discovery
+ * @NAN_CHANGE_CONF_REQ: Request type for changing NAN configuration
  */
 enum nan_discovery_msg_type {
 	NAN_GENERIC_REQ = 0,
 	NAN_ENABLE_REQ  = 1,
 	NAN_DISABLE_REQ = 2,
+	NAN_CHANGE_CONF_REQ = 3,
 };
 
 /**
@@ -375,6 +489,33 @@ struct nan_datapath_channel_info {
 	uint32_t nss;
 	uint8_t mac_id;
 };
+
+#if defined(WLAN_FEATURE_NAN) && defined(FEATURE_WLAN_SUPPORT_NAN_STANDARD_MODE)
+/**
+ * struct nan_next_dw_info_event - NAN next discovery window info event
+ * @vdev_id: vdev identifier
+ * @channel_freq: Channel frequency in MHz
+ */
+struct nan_next_dw_info_event {
+	uint32_t vdev_id;
+	uint32_t channel_freq;
+};
+
+/**
+ * struct nan_cluster_event - NAN cluster event information
+ * @vdev_id: vdev identifier
+ * @cluster_id: 6-byte cluster identifier (MAC address format)
+ * @event_type: Type of cluster event (joined or started)
+ */
+struct nan_cluster_event {
+	uint32_t vdev_id;
+	uint8_t cluster_id[NAN_CLUSTER_ID_SIZE];
+	uint32_t event_type;
+};
+
+#define NAN_CLUSTER_EVENT_JOINED  0
+#define NAN_CLUSTER_EVENT_STARTED 1
+#endif
 
 #define NAN_CH_INFO_MAX_LEN \
 	(NAN_CH_INFO_MAX_CHANNELS * sizeof(struct nan_datapath_channel_info))
@@ -675,11 +816,13 @@ struct nan_generic_req {
  * @disable_2g_discovery: Flag for disabling Discovery in 2G band
  * @disable_5g_discovery: Flag for disabling Discovery in 5G band
  * @params: NAN request structure containing message for the target
+ * @vdev_id: virtual device id
  */
 struct nan_disable_req {
 	struct wlan_objmgr_psoc *psoc;
 	bool disable_2g_discovery;
 	bool disable_5g_discovery;
+	uint8_t vdev_id;
 	/* Variable length, do not add anything after this */
 	struct nan_msg_params params;
 };
@@ -690,6 +833,8 @@ struct nan_disable_req {
  * @social_chan_2g_freq: Social channel in 2G band for the NAN Discovery
  * @social_chan_5g_freq: Social channel in 5G band for the NAN Discovery
  * @pdev: Pointer to the pdev object
+ * @vdev_id: vdev id
+ * @nan_conf: internal nan configuration
  * @params: NAN request structure containing message for the target
  */
 struct nan_enable_req {
@@ -697,10 +842,29 @@ struct nan_enable_req {
 	uint32_t social_chan_2g_freq;
 	uint32_t social_chan_5g_freq;
 	struct wlan_objmgr_pdev *pdev;
+#ifdef FEATURE_WLAN_SUPPORT_NAN_STANDARD_MODE
+	uint8_t vdev_id;
+	struct nan_conf nan_conf;
+#endif
 	/* Variable length, do not add anything after this */
 	struct nan_msg_params params;
 };
 
+#if defined(WLAN_FEATURE_NAN) && defined(FEATURE_WLAN_SUPPORT_NAN_STANDARD_MODE)
+/**
+ * struct nan_enable_rsp_params - nan enable response params
+ * @vdev_id: virtual device id
+ * @status: status
+ * @mac_id: mac id
+ *
+ * Return: none
+ */
+struct nan_enable_rsp_params {
+	uint32_t vdev_id;
+	uint32_t status;
+	uint32_t mac_id;
+};
+#endif
 /**
  * struct nan_datapath_end_rsp_event  - firmware response to ndp end request
  * @vdev: pointer to vdev object
@@ -896,6 +1060,9 @@ struct nan_pasn_peer_ops {
  * struct nan_callbacks - struct containing callback to non-converged driver
  * @os_if_nan_event_handler: OS IF Callback for handling NAN Discovery events
  * @os_if_ndp_event_handler: OS IF Callback for handling NAN Datapath events
+ * @os_if_nan_next_dw_notif_handler: OS IF Callback for NAN next DW notification
+ * @os_if_nan_process_cluster_event: OS IF Callback for NAN cluster notification
+ * @nan_vdev_destroy_cb: Callback to handle NAN vdev deletion
  * @ucfg_nan_request_process_cb: Callback to indicate NAN enable/disable
  * request processing is complete
  * @ndi_open: HDD callback for creating the NAN Datapath Interface
@@ -924,6 +1091,13 @@ struct nan_callbacks {
 	void (*os_if_ndp_event_handler)(struct wlan_objmgr_psoc *psoc,
 					struct wlan_objmgr_vdev *vdev,
 					uint32_t type, void *msg);
+#if defined(WLAN_FEATURE_NAN) && defined(FEATURE_WLAN_SUPPORT_NAN_STANDARD_MODE)
+	void (*os_if_nan_next_dw_notif_handler)(struct wlan_objmgr_vdev *vdev,
+						struct nan_next_dw_info_event *event);
+	void (*os_if_nan_process_cluster_event)(struct wlan_objmgr_vdev *vdev,
+						struct nan_cluster_event *event);
+	void (*nan_vdev_destroy_cb)(struct wlan_objmgr_psoc *psoc);
+#endif
 	void (*ucfg_nan_request_process_cb)(void *cookie);
 	int (*ndi_open)(const char *iface_name, bool is_add_virtual_iface);
 	int (*ndi_set_mode)(const char *iface_name);
@@ -1015,4 +1189,29 @@ struct nan_tgt_caps {
 	};
 };
 
-#endif
+#if defined(WLAN_FEATURE_NAN) && defined(FEATURE_WLAN_SUPPORT_NAN_STANDARD_MODE)
+/**
+ * struct nan_capabilities - NAN capabilities
+ *
+ * This structure describes the NAN capabilities
+ *
+ * @flags: NAN capabilities flags, see &enum wiphy_nan_flags
+ * @op_mode: NAN operation mode, as defined in Wi-Fi Aware (TM) specification
+ *     Table 81.
+ * @n_antennas: number of antennas supported by the device for Tx/Rx. Lower
+ *     nibble indicates the number of TX antennas and upper nibble indicates the
+ *     number of RX antennas. Value 0 indicates the information is not
+ *     available.
+ * @max_channel_switch_time: maximum channel switch time in milliseconds.
+ * @dev_capabilities: NAN device capabilities as defined in Wi-Fi Aware (TM)
+ *     specification Table 79 (Capabilities field).
+ */
+struct nan_capabilities {
+	u32 flags;
+	u8 op_mode;
+	u8 n_antennas;
+	u16 max_channel_switch_time;
+	u8 dev_capabilities;
+} qdf_packed;
+#endif /* WLAN_FEATURE_NAN && FEATURE_WLAN_SUPPORT_NAN_STANDARD_MODE */
+#endif /* _NAN_PUBLIC_STRUCTS_H_ */

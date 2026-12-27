@@ -29,9 +29,6 @@
 #include <include/wlan_mlme_cmn.h>
 #include <wlan_crypto_global_api.h>
 #include <wlan_if_mgr_api.h>
-#ifdef WLAN_CM_USE_SPINLOCK
-#include <scheduler_api.h>
-#endif
 #include <wlan_cp_stats_chipset_stats.h>
 
 #define CM_ID_LSWITCH_BIT 0x10000000
@@ -52,6 +49,13 @@
 
 #define CM_PREFIX_FMT "vdev %d cm_id 0x%x: "
 #define CM_PREFIX_REF(vdev_id, cm_id) (vdev_id), (cm_id)
+
+
+/* Get candidate flags */
+/* Is scan for ssid is not done for this connection */
+#define CM_SCAN_SSID_ALLOWED 0
+/* Call is from update candidate list */
+#define CM_UPDATE_CANDIDATE_REQ 1
 
 /*************** CONNECT APIs ****************/
 
@@ -384,13 +388,13 @@ cm_send_connect_start_fail(struct cnx_mgr *cm_ctx,
 /**
  * cm_find_bss_from_candidate_list() - get bss entry by bssid value
  * @candidate_list: candidate list
- * @bssid: bssid to find
+ * @scan_entry: scan entry
  * @entry_found: found bss entry
  *
  * Return: true if find bss entry with bssid
  */
 bool cm_find_bss_from_candidate_list(qdf_list_t *candidate_list,
-				     struct qdf_mac_addr *bssid,
+				     struct scan_cache_entry *scan_entry,
 				     struct scan_cache_node **entry_found);
 
 /**
@@ -1004,6 +1008,23 @@ void cm_vdev_scan_cancel(struct wlan_objmgr_pdev *pdev,
 			 struct wlan_objmgr_vdev *vdev);
 
 /**
+ * cm_pdev_scan_cancel() - Cancel all scans on the pdev
+ * @pdev: pdev object
+ * @vdev: vdev object of the connecting vdev
+ *
+ * Cancel all scans on the pdev (not just a single vdev) before starting
+ * connection. This prevents long-duration scans on other vdevs (e.g.,
+ * P2P-ROC) from blocking the VDEV_START critical channel request, which
+ * can cause timeouts and crashes.
+ *
+ * Uses async wlan_scan_cancel() (no wait) to avoid delaying connection.
+ *
+ * Return: void
+ */
+void cm_pdev_scan_cancel(struct wlan_objmgr_pdev *pdev,
+			 struct wlan_objmgr_vdev *vdev);
+
+/**
  * cm_fill_disconnect_resp_from_cm_id() - Fill disconnect response
  * @cm_ctx: connection manager context
  * @cm_id: cm id of connect/disconnect req
@@ -1074,7 +1095,7 @@ void cm_set_max_connect_timeout(struct wlan_objmgr_vdev *vdev,
 				uint32_t max_connect_timeout);
 
 /**
- * cm_is_vdev_connecting() - check if vdev is in conneting state
+ * cm_is_vdev_connecting() - check if vdev is in connecting state
  * @vdev: vdev pointer
  *
  * Return: bool
@@ -1082,7 +1103,7 @@ void cm_set_max_connect_timeout(struct wlan_objmgr_vdev *vdev,
 bool cm_is_vdev_connecting(struct wlan_objmgr_vdev *vdev);
 
 /**
- * cm_is_vdev_connected() - check if vdev is in conneted state
+ * cm_is_vdev_connected() - check if vdev is in connected state
  * @vdev: vdev pointer
  *
  * Return: bool
@@ -1090,7 +1111,7 @@ bool cm_is_vdev_connecting(struct wlan_objmgr_vdev *vdev);
 bool cm_is_vdev_connected(struct wlan_objmgr_vdev *vdev);
 
 /**
- * cm_is_vdev_active() - check if vdev is in active state ie conneted or roaming
+ * cm_is_vdev_active() - check if vdev is in active state ie connected or roaming
  * state
  * @vdev: vdev pointer
  *
@@ -1208,6 +1229,15 @@ bool cm_get_active_connect_req(struct wlan_objmgr_vdev *vdev,
  */
 bool cm_get_active_disconnect_req(struct wlan_objmgr_vdev *vdev,
 				  struct wlan_cm_vdev_discon_req *req);
+
+/**
+ * cm_get_ho_disconnect_pending() - Get ho fail disconnect request
+ * is pending or not
+ * @vdev: vdev pointer
+ *
+ * Return: true and ho fail disconnect req is in pending queue
+ */
+bool cm_get_ho_disconnect_pending(struct wlan_objmgr_vdev *vdev);
 
 /**
  * cm_connect_handle_event_post_fail() - initiate connect failure if msg posting
@@ -1358,13 +1388,13 @@ cm_update_scan_mlme_on_disconnect(struct wlan_objmgr_vdev *vdev,
  * @pdev: Object manager pdev
  * @filter: Scan filter params
  * @list: List of candidates to be scored
- * @allow_scan: Is scan allowed
+ * @flag: get candidate flag passed
  *
  * Return: void
  */
 void cm_calculate_scores(struct cnx_mgr *cm_ctx, struct wlan_objmgr_pdev *pdev,
 			 struct scan_filter *filter, qdf_list_t *list,
-			 bool allow_scan);
+			 uint32_t flag);
 
 /**
  * cm_req_lock_acquire() - Acquire connection manager request lock
@@ -1448,16 +1478,6 @@ static inline void cm_req_history_deinit(struct cnx_mgr *cm_ctx)
 
 static inline void cm_req_history_print(struct cnx_mgr *cm_ctx)
 {}
-#endif
-
-#ifdef WLAN_CM_USE_SPINLOCK
-/**
- * cm_activate_cmd_req_flush_cb() - Callback when the scheduler msg is flushed
- * @msg: scheduler message
- *
- * Return: QDF_STATUS
- */
-QDF_STATUS cm_activate_cmd_req_flush_cb(struct scheduler_msg *msg);
 #endif
 
 /**

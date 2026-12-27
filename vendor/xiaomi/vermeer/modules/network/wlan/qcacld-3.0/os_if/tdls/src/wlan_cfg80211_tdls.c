@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -344,7 +344,7 @@ tdls_calc_channels_from_staparams(struct wlan_objmgr_vdev *vdev,
 		osif_debug(" %d,", dest_freq[i]);
 
 	req_info->supported_channels_len = num_unique_freq;
-	osif_debug("After removing duplcates supported_channels_len: %d",
+	osif_debug("After removing duplicates supported_channels_len: %d",
 		   req_info->supported_channels_len);
 }
 
@@ -1381,6 +1381,9 @@ wlan_cfg80211_tdls_mgmt_mlo(struct hdd_adapter *adapter, const uint8_t *peer,
 							   WLAN_OSIF_TDLS_ID);
 				continue;
 			}
+
+			osif_debug("ML vdev:%d link_id:%d token:%d transmit TDLS discovery request",
+				   wlan_vdev_get_id(mlo_vdev), link_id, dialog_token);
 
 			ret = wlan_cfg80211_tdls_mgmt(mlo_vdev, peer,
 						      action_code,

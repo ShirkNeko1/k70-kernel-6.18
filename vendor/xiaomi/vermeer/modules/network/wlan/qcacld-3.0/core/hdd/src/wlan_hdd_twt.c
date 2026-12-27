@@ -55,6 +55,13 @@ wlan_hdd_wifi_twt_config_policy[
 			.type = NLA_NESTED},
 };
 
+static const struct nla_policy
+wlan_twt_early_end_policy[QCA_WLAN_VENDOR_ATTR_TWT_EARLY_TERM_FLOW_MAX + 1] = {
+	[QCA_WLAN_VENDOR_ATTR_TWT_EARLY_TERM_FLOW_ID] = {.type = NLA_U8 },
+	[QCA_WLAN_VENDOR_ATTR_TWT_EARLY_TERM_PEER_MAC_ADDR] =
+		VENDOR_NLA_POLICY_MAC_ADDR,
+};
+
 #if defined(WLAN_SUPPORT_TWT) && defined(WLAN_TWT_CONV_SUPPORTED)
 QDF_STATUS hdd_get_twt_requestor(struct wlan_objmgr_psoc *psoc, bool *val)
 {
@@ -174,7 +181,7 @@ QDF_STATUS hdd_send_twt_responder_disable_cmd(struct hdd_context *hdd_ctx,
 
 void wlan_hdd_twt_init(struct hdd_context *hdd_ctx)
 {
-	osif_twt_send_requestor_enable_cmd(hdd_ctx->psoc, 0);
+	osif_twt_send_requestor_enable_cmd(hdd_ctx->psoc, INVALID_PDEV_ID);
 	qdf_create_work(0, &hdd_ctx->twt_en_dis_work,
 			hdd_twt_update_work_handler, hdd_ctx);
 }
@@ -207,6 +214,71 @@ static int hdd_twt_terminate_session(struct hdd_adapter *adapter,
 			   qdf_opmode_str(adapter->device_mode));
 		return -EOPNOTSUPP;
 	}
+}
+
+/**
+ * hdd_twt_early_terminate - Process TWT early terminate
+ * SP operation in the received vendor command and
+ * send it to firmware
+ * @adapter: adapter pointer
+ * @vdev: associated vdev object
+ * @twt_param_attr: nl attributes
+ *
+ * Handles QCA_WLAN_TWT_EARLY_TERMINATION_IND
+ *
+ * Return: 0 on success, negative value on failure
+ */
+static int hdd_twt_early_terminate(struct hdd_adapter *adapter,
+				   struct wlan_objmgr_vdev *vdev,
+				   struct nlattr *twt_param_attr)
+{
+	struct nlattr *tb[QCA_WLAN_VENDOR_ATTR_TWT_EARLY_TERM_FLOW_MAX + 1];
+	int id, ret = 0;
+	uint8_t vdev_id;
+	struct twt_early_terminate_param params = {0};
+	QDF_STATUS status;
+
+	vdev_id = wlan_vdev_get_id(vdev);
+	params.vdev_id = vdev_id;
+
+	ret =
+	wlan_cfg80211_nla_parse_nested(tb,
+				   QCA_WLAN_VENDOR_ATTR_TWT_EARLY_TERM_FLOW_MAX,
+				       twt_param_attr,
+				       wlan_twt_early_end_policy);
+	if (ret)
+		return ret;
+
+	id = QCA_WLAN_VENDOR_ATTR_TWT_EARLY_TERM_FLOW_ID;
+	if (!tb[id]) {
+		osif_err_rl("dialog_id is missing");
+		return -EINVAL;
+	}
+
+	params.dialog_id = nla_get_u8(tb[id]);
+
+	id = QCA_WLAN_VENDOR_ATTR_TWT_EARLY_TERM_PEER_MAC_ADDR;
+	if (tb[id]) {
+		nla_memcpy(params.peer_macaddr.bytes, tb[id],
+			   QDF_MAC_ADDR_SIZE);
+	} else if (adapter->device_mode == QDF_SAP_MODE) {
+		osif_err_rl("peer_mac is missing");
+		return -EINVAL;
+	} else {
+		ret = osif_fill_peer_macaddr(vdev, params.peer_macaddr.bytes);
+		if (ret) {
+			osif_err("Failed to retrieve peer MAC, ret=%d", ret);
+			return ret;
+		}
+	}
+
+	status = ucfg_twt_early_terminate_ind(vdev, &params, NULL);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		osif_err("Failed to send early terminate command");
+		ret = qdf_status_to_os_return(status);
+	}
+
+	return ret;
 }
 
 /**
@@ -289,6 +361,9 @@ static int hdd_twt_configure(struct hdd_adapter *adapter,
 	case QCA_WLAN_TWT_SET_PARAM:
 		ret = osif_twt_set_param(vdev, twt_param_attr);
 		break;
+	case QCA_WLAN_TWT_EARLY_TERMINATION_IND:
+		ret = hdd_twt_early_terminate(adapter, vdev, twt_param_attr);
+		break;
 	default:
 		hdd_err("Invalid TWT Operation");
 		ret = -EINVAL;
@@ -305,12 +380,6 @@ static int hdd_twt_configure(struct hdd_adapter *adapter,
 #define TWT_ACK_COMPLETE_TIMEOUT 1000
 #define TWT_WORK_RESCHED_WAIT_TIME 30
 
-#define TWT_FLOW_TYPE_ANNOUNCED 0
-#define TWT_FLOW_TYPE_UNANNOUNCED 1
-
-#define TWT_SETUP_WAKE_INTVL_MANTISSA_MAX       0xFFFF
-#define TWT_SETUP_WAKE_DURATION_MAX             0xFFFF
-#define TWT_SETUP_WAKE_INTVL_EXP_MAX            31
 #define TWT_WAKE_INTVL_MULTIPLICATION_FACTOR    1024
 #define TWT_WAKE_DURATION_MULTIPLICATION_FACTOR 256
 #define TWT_MAX_NEXT_TWT_SIZE                   3
@@ -4016,217 +4085,6 @@ void hdd_send_twt_role_disable_cmd(struct hdd_context *hdd_ctx,
 	}
 }
 
-void hdd_twt_concurrency_update_on_scc(struct wlan_objmgr_pdev *pdev,
-				       void *object, void *arg)
-{
-	struct wlan_objmgr_vdev *vdev = (struct wlan_objmgr_vdev *)object;
-	struct twt_conc_arg *twt_arg = arg;
-	QDF_STATUS status = QDF_STATUS_SUCCESS;
-
-	if (vdev->vdev_mlme.vdev_opmode == QDF_SAP_MODE &&
-	    vdev->vdev_mlme.mlme_state == WLAN_VDEV_S_UP) {
-		hdd_debug("Concurrency exist on SAP vdev");
-		status = hdd_send_twt_responder_disable_cmd(
-							twt_arg->hdd_ctx, 0,
-							wlan_vdev_get_id(vdev));
-		if (QDF_IS_STATUS_ERROR(status)) {
-			hdd_err("TWT responder disable cmd to firmware failed");
-			return;
-		}
-		sme_twt_update_beacon_template(twt_arg->hdd_ctx->mac_handle);
-	}
-
-	if (vdev->vdev_mlme.vdev_opmode == QDF_STA_MODE &&
-	    vdev->vdev_mlme.mlme_state == WLAN_VDEV_S_UP) {
-		hdd_debug("Concurrency exist on STA vdev");
-		status = hdd_send_twt_requestor_disable_cmd(
-							twt_arg->hdd_ctx, 0,
-							wlan_vdev_get_id(vdev));
-		if (QDF_IS_STATUS_ERROR(status)) {
-			hdd_err("TWT requestor disable cmd to firmware failed");
-			return;
-		}
-	}
-}
-
-void hdd_twt_concurrency_update_on_mcc(struct wlan_objmgr_pdev *pdev,
-				       void *object, void *arg)
-{
-	struct wlan_objmgr_vdev *vdev = (struct wlan_objmgr_vdev *)object;
-	struct twt_conc_arg *twt_arg = arg;
-	QDF_STATUS status = QDF_STATUS_SUCCESS;
-
-	if (vdev->vdev_mlme.vdev_opmode == QDF_SAP_MODE &&
-	    vdev->vdev_mlme.mlme_state == WLAN_VDEV_S_UP) {
-		hdd_debug("Concurrency exist on SAP vdev");
-		status = hdd_send_twt_responder_disable_cmd(
-							twt_arg->hdd_ctx, 0,
-							wlan_vdev_get_id(vdev));
-		if (QDF_IS_STATUS_ERROR(status)) {
-			hdd_err("TWT responder disable cmd to firmware failed");
-			return;
-		}
-		sme_twt_update_beacon_template(twt_arg->hdd_ctx->mac_handle);
-	}
-
-	if (vdev->vdev_mlme.vdev_opmode == QDF_STA_MODE &&
-	    vdev->vdev_mlme.mlme_state == WLAN_VDEV_S_UP) {
-		hdd_debug("Concurrency exist on STA vdev");
-		status = hdd_send_twt_requestor_disable_cmd(
-							twt_arg->hdd_ctx, 0,
-							wlan_vdev_get_id(vdev));
-		if (QDF_IS_STATUS_ERROR(status)) {
-			hdd_err("TWT requestor disable cmd to firmware failed");
-			return;
-		}
-	}
-}
-
-void hdd_twt_concurrency_update_on_dbs(struct wlan_objmgr_pdev *pdev,
-				       void *object, void *arg)
-{
-	struct wlan_objmgr_vdev *vdev = (struct wlan_objmgr_vdev *)object;
-	struct twt_conc_arg *twt_arg = arg;
-	QDF_STATUS status = QDF_STATUS_SUCCESS;
-
-	if (vdev->vdev_mlme.vdev_opmode == QDF_SAP_MODE &&
-	    vdev->vdev_mlme.mlme_state == WLAN_VDEV_S_UP) {
-		hdd_debug("SAP vdev exist");
-		status = hdd_send_twt_responder_enable_cmd(
-							twt_arg->hdd_ctx,
-							wlan_vdev_get_id(vdev));
-		if (QDF_IS_STATUS_ERROR(status)) {
-			hdd_err("TWT responder enable cmd to firmware failed");
-			return;
-		}
-		sme_twt_update_beacon_template(twt_arg->hdd_ctx->mac_handle);
-	}
-
-	if (vdev->vdev_mlme.vdev_opmode == QDF_STA_MODE &&
-	    vdev->vdev_mlme.mlme_state == WLAN_VDEV_S_UP) {
-		hdd_debug("STA vdev exist");
-		status = hdd_send_twt_requestor_enable_cmd(
-							twt_arg->hdd_ctx,
-							wlan_vdev_get_id(vdev));
-		if (QDF_IS_STATUS_ERROR(status)) {
-			hdd_err("TWT requestor enable cmd to firmware failed");
-			return;
-		}
-	}
-}
-
-void __hdd_twt_update_work_handler(struct hdd_context *hdd_ctx)
-{
-	struct twt_conc_arg twt_arg;
-	uint32_t num_connections = 0, sap_count = 0, sta_count = 0;
-	int ret;
-	QDF_STATUS status = QDF_STATUS_SUCCESS;
-	uint8_t vdev_id_list[MAX_NUMBER_OF_CONC_CONNECTIONS];
-	uint32_t freq_list[MAX_NUMBER_OF_CONC_CONNECTIONS];
-
-	ret = wlan_hdd_validate_context(hdd_ctx);
-	if (ret) {
-		hdd_err("Invalid HDD context");
-		return;
-	}
-	num_connections = policy_mgr_get_connection_count(hdd_ctx->psoc);
-	sta_count = policy_mgr_mode_specific_connection_count(hdd_ctx->psoc,
-							      PM_STA_MODE,
-							      NULL);
-	sap_count = policy_mgr_get_sap_mode_count(hdd_ctx->psoc, NULL);
-	twt_arg.hdd_ctx = hdd_ctx;
-
-	hdd_debug("Total connection %d, sta_count %d, sap_count %d",
-		  num_connections, sta_count, sap_count);
-	switch (num_connections) {
-	case 0:
-		break;
-	case 1:
-		if (sta_count == 1) {
-			policy_mgr_get_mode_specific_conn_info(hdd_ctx->psoc,
-							       freq_list,
-							       vdev_id_list,
-							       PM_STA_MODE);
-			hdd_send_twt_requestor_enable_cmd(hdd_ctx,
-							  vdev_id_list[0]);
-		} else if (sap_count == 1) {
-			policy_mgr_get_sap_mode_info(hdd_ctx->psoc, freq_list,
-						     vdev_id_list);
-			hdd_send_twt_responder_enable_cmd(hdd_ctx,
-							  vdev_id_list[0]);
-			hdd_send_twt_requestor_disable_cmd(hdd_ctx, 0,
-							   vdev_id_list[0]);
-			sme_twt_update_beacon_template(hdd_ctx->mac_handle);
-		}
-		break;
-	case 2:
-		if (policy_mgr_current_concurrency_is_scc(hdd_ctx->psoc)) {
-			status = wlan_objmgr_pdev_iterate_obj_list(
-					hdd_ctx->pdev,
-					WLAN_VDEV_OP,
-					hdd_twt_concurrency_update_on_scc,
-					&twt_arg, 0,
-					WLAN_HDD_ID_OBJ_MGR);
-			if (QDF_IS_STATUS_ERROR(status)) {
-				hdd_err("2port concurrency,SAP/STA not in SCC");
-				return;
-			}
-		} else if (policy_mgr_current_concurrency_is_mcc(
-							hdd_ctx->psoc)) {
-			status = wlan_objmgr_pdev_iterate_obj_list(
-					hdd_ctx->pdev,
-					WLAN_VDEV_OP,
-					hdd_twt_concurrency_update_on_mcc,
-					&twt_arg, 0,
-					WLAN_HDD_ID_OBJ_MGR);
-			if (QDF_IS_STATUS_ERROR(status)) {
-				hdd_err("2port concurrency,SAP/STA not in MCC");
-				return;
-			}
-		} else if (policy_mgr_is_current_hwmode_dbs(hdd_ctx->psoc)) {
-			status = wlan_objmgr_pdev_iterate_obj_list(
-					hdd_ctx->pdev,
-					WLAN_VDEV_OP,
-					hdd_twt_concurrency_update_on_dbs,
-					&twt_arg, 0,
-					WLAN_HDD_ID_OBJ_MGR);
-			if (QDF_IS_STATUS_ERROR(status)) {
-				hdd_err("2port concurrency,SAP/STA not in DBS");
-				return;
-			}
-		}
-		break;
-	case 3:
-		if (policy_mgr_current_concurrency_is_scc(hdd_ctx->psoc)) {
-			status = wlan_objmgr_pdev_iterate_obj_list(
-					hdd_ctx->pdev,
-					WLAN_VDEV_OP,
-					hdd_twt_concurrency_update_on_scc,
-					&twt_arg, 0,
-					WLAN_HDD_ID_OBJ_MGR);
-			if (QDF_IS_STATUS_ERROR(status)) {
-				hdd_err("3port concurrency,SAP/STA not in SCC");
-				return;
-			}
-		}
-		if (policy_mgr_current_concurrency_is_mcc(hdd_ctx->psoc)) {
-			status = wlan_objmgr_pdev_iterate_obj_list(
-					hdd_ctx->pdev,
-					WLAN_VDEV_OP,
-					hdd_twt_concurrency_update_on_mcc,
-					&twt_arg, 0,
-					WLAN_HDD_ID_OBJ_MGR);
-			if (QDF_IS_STATUS_ERROR(status)) {
-				hdd_err("3port concurrency,SAP/STA not in MCC");
-				return;
-			}
-		}
-		break;
-	default:
-		hdd_debug("Unexpected number of connection");
-		break;
-	}
-}
 
 void hdd_twt_update_work_handler(void *data)
 {
@@ -4245,8 +4103,6 @@ void hdd_twt_update_work_handler(void *data)
 		hdd_err("can not handle TWT update %d", ret);
 		return;
 	}
-
-	__hdd_twt_update_work_handler(hdd_ctx);
 
 	osif_psoc_sync_op_stop(psoc_sync);
 }

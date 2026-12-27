@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2011-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -125,6 +125,7 @@ static QDF_STATUS cm_connect_prepare_scan_filter_for_roam(
 		struct scan_filter *filter, bool security_valid_for_6ghz)
 {
 	struct wlan_objmgr_vdev *vdev = cm_ctx->vdev;
+	uint32_t akm_suites = 0;
 
 	if (!qdf_is_macaddr_zero(&cm_req->req.bssid)) {
 		filter->num_of_bssid = 1;
@@ -142,6 +143,10 @@ static QDF_STATUS cm_connect_prepare_scan_filter_for_roam(
 
 	filter->key_mgmt =
 		wlan_crypto_get_param(vdev, WLAN_CRYPTO_PARAM_KEY_MGMT);
+
+	akm_suites = wlan_crypto_get_vdev_akm_roam(vdev);
+	if (akm_suites)
+		filter->key_mgmt = akm_suites;
 
 	filter->mgmtcipherset =
 		wlan_crypto_get_param(vdev, WLAN_CRYPTO_PARAM_MGMT_CIPHER);
@@ -181,7 +186,7 @@ static QDF_STATUS cm_roam_get_candidates(struct wlan_objmgr_pdev *pdev,
 	op_mode = wlan_vdev_mlme_get_opmode(cm_ctx->vdev);
 	if (num_bss && op_mode == QDF_STA_MODE)
 		cm_calculate_scores(cm_ctx, pdev, filter,
-				    candidate_list, false);
+				    candidate_list, 0);
 
 	qdf_mem_free(filter);
 
@@ -244,10 +249,24 @@ cm_update_per_peer_crypto_params_for_roam(struct wlan_objmgr_vdev *vdev,
 {
 	struct security_info *neg_sec_info;
 	uint16_t rsn_caps;
+	int32_t auth_mode;
 
-	/* Do only for WPA/WPA2/WPA3 */
-	if (!roam_req->req.crypto.wpa_versions)
+	/*
+	 * Read auth mode directly from vdev crypto params instead of
+	 * roam_req->req.crypto.wpa_versions, which may not be populated
+	 * when the roam request is created via the roam-invoke path
+	 * (e.g., host-triggered roaming from WPA2 to WPA3 AP).
+	 * Do only for WPA/WPA2/WPA3/WAPI connections.
+	 */
+	auth_mode = wlan_crypto_get_param(vdev, WLAN_CRYPTO_PARAM_AUTH_MODE);
+	if (auth_mode < 0 ||
+	    (!QDF_HAS_PARAM(auth_mode, WLAN_CRYPTO_AUTH_WPA) &&
+	     !QDF_HAS_PARAM(auth_mode, WLAN_CRYPTO_AUTH_RSNA) &&
+	     !QDF_HAS_PARAM(auth_mode, WLAN_CRYPTO_AUTH_WAPI))) {
+		mlme_debug("vdev auth_mode 0x%x, skip per-peer crypto update",
+			   auth_mode);
 		return;
+	}
 
 	/*
 	 * Some non PMF AP misbehave if in assoc req RSN IE contain PMF capable
@@ -262,6 +281,12 @@ cm_update_per_peer_crypto_params_for_roam(struct wlan_objmgr_vdev *vdev,
 		rsn_caps &= ~WLAN_CRYPTO_RSN_CAP_MFP_ENABLED;
 		rsn_caps &= ~WLAN_CRYPTO_RSN_CAP_MFP_REQUIRED;
 		rsn_caps &= ~WLAN_CRYPTO_RSN_CAP_OCV_SUPPORTED;
+	}
+
+	if (WLAN_CRYPTO_IS_AKM_SAE(neg_sec_info->key_mgmt) &&
+	    (neg_sec_info->rsn_caps & WLAN_CRYPTO_RSN_CAP_MFP_REQUIRED)) {
+		rsn_caps |= WLAN_CRYPTO_RSN_CAP_MFP_REQUIRED;
+		rsn_caps |= WLAN_CRYPTO_RSN_CAP_MFP_ENABLED;
 	}
 
 	/* Update the new rsn caps */
@@ -488,77 +513,6 @@ static QDF_STATUS cm_reassoc_cmd_timeout(struct cnx_mgr *cm_ctx,
 	return status;
 }
 
-#ifdef WLAN_CM_USE_SPINLOCK
-static QDF_STATUS cm_activate_reassoc_req_sched_cb(struct scheduler_msg *msg)
-{
-	struct wlan_serialization_command *cmd = msg->bodyptr;
-	struct wlan_objmgr_vdev *vdev;
-	struct cnx_mgr *cm_ctx;
-	QDF_STATUS ret = QDF_STATUS_E_FAILURE;
-
-	if (!cmd || !cmd->vdev) {
-		mlme_err("Invalid Input");
-		return QDF_STATUS_E_INVAL;
-	}
-
-	vdev = cmd->vdev;
-	cm_ctx = cm_get_cm_ctx(vdev);
-	if (!cm_ctx)
-		return QDF_STATUS_E_INVAL;
-
-	ret = cm_sm_deliver_event(vdev,
-				  WLAN_CM_SM_EV_REASSOC_ACTIVE,
-				  sizeof(wlan_cm_id),
-				  &cmd->cmd_id);
-	/*
-	 * Called from scheduler context hence posting failure
-	 */
-	if (QDF_IS_STATUS_ERROR(ret))
-		cm_reassoc_handle_event_post_fail(cm_ctx, cmd->cmd_id);
-
-	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_CM_ID);
-	return ret;
-}
-
-static QDF_STATUS
-cm_activate_reassoc_req(struct wlan_serialization_command *cmd)
-{
-	struct wlan_objmgr_vdev *vdev = cmd->vdev;
-	struct scheduler_msg msg = {0};
-	QDF_STATUS ret;
-
-	msg.bodyptr = cmd;
-	msg.callback = cm_activate_reassoc_req_sched_cb;
-	msg.flush_callback = cm_activate_cmd_req_flush_cb;
-
-	ret = wlan_objmgr_vdev_try_get_ref(vdev, WLAN_MLME_CM_ID);
-	if (QDF_IS_STATUS_ERROR(ret))
-		return ret;
-
-	ret = scheduler_post_message(QDF_MODULE_ID_MLME,
-				     QDF_MODULE_ID_MLME,
-				     QDF_MODULE_ID_MLME, &msg);
-
-	if (QDF_IS_STATUS_ERROR(ret)) {
-		mlme_err(CM_PREFIX_FMT "Failed to post scheduler_msg",
-			 CM_PREFIX_REF(wlan_vdev_get_id(vdev), cmd->cmd_id));
-		wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_CM_ID);
-		return ret;
-	}
-
-	return ret;
-}
-#else
-static QDF_STATUS
-cm_activate_reassoc_req(struct wlan_serialization_command *cmd)
-{
-	return cm_sm_deliver_event(cmd->vdev,
-				   WLAN_CM_SM_EV_REASSOC_ACTIVE,
-				   sizeof(wlan_cm_id),
-				   &cmd->cmd_id);
-}
-#endif
-
 static QDF_STATUS
 cm_ser_reassoc_cb(struct wlan_serialization_command *cmd,
 		  enum wlan_serialization_cb_reason reason)
@@ -588,7 +542,10 @@ cm_ser_reassoc_cb(struct wlan_serialization_command *cmd,
 		 * as lock is already acquired by the requester.
 		 */
 		if (cmd->activation_reason == SER_PENDING_TO_ACTIVE)
-			status = cm_activate_reassoc_req(cmd);
+			status = cm_sm_deliver_event(cmd->vdev,
+						WLAN_CM_SM_EV_REASSOC_ACTIVE,
+						sizeof(wlan_cm_id),
+						&cmd->cmd_id);
 		else
 			status = cm_sm_deliver_event_sync(
 					cm_ctx, WLAN_CM_SM_EV_REASSOC_ACTIVE,

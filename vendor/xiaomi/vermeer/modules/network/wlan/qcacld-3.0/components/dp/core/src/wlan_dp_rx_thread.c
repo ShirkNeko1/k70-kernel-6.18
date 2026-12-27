@@ -34,6 +34,9 @@
 #include "qdf_nbuf.h"
 #include "qdf_threads.h"
 #include "qdf_net_if.h"
+#ifdef FEATURE_DAL_DP_SUPPORT
+#include "dp_dal.h"
+#endif
 
 /* Timeout in ms to wait for a DP rx thread */
 #ifdef HAL_CONFIG_SLUB_DEBUG_ON
@@ -233,6 +236,7 @@ QDF_STATUS dp_check_and_update_pending(struct dp_rx_tm_handle_cmn
 	uint32_t nbuf_dequeued_total = 0;
 	uint32_t rx_flushed_total = 0;
 	uint32_t pending = 0;
+	uint64_t dequeued_flushed;
 	int i;
 
 	txrx_handle_cmn =
@@ -267,9 +271,9 @@ QDF_STATUS dp_check_and_update_pending(struct dp_rx_tm_handle_cmn
 		}
 	}
 
-	if (nbuf_queued_total > (nbuf_dequeued_total + rx_flushed_total))
-		pending = nbuf_queued_total - (nbuf_dequeued_total +
-					       rx_flushed_total);
+	dequeued_flushed = (uint64_t)nbuf_dequeued_total + rx_flushed_total;
+	if (nbuf_queued_total > dequeued_flushed)
+		pending = (uint32_t)(nbuf_queued_total - dequeued_flushed);
 
 	if (unlikely(pending > rx_pending_hl_threshold))
 		qdf_atomic_set(&rx_tm_hdl->allow_dropping, 1);
@@ -872,11 +876,24 @@ dp_rx_thread_get_dummy_netdev_ptr(struct dp_rx_thread *rx_thread)
 {
 	return rx_thread->netdev;
 }
+
+static inline void
+dp_rx_thread_set_dummy_netdev_ptr(struct dp_rx_thread *rx_thread,
+				  struct net_device *nd)
+{
+	rx_thread->netdev = nd;
+}
 #else
 static inline struct net_device *
 dp_rx_thread_get_dummy_netdev_ptr(struct dp_rx_thread *rx_thread)
 {
 	return &rx_thread->netdev;
+}
+
+static inline void
+dp_rx_thread_set_dummy_netdev_ptr(struct dp_rx_thread *rx_thread,
+				  struct net_device *nd)
+{
 }
 #endif
 
@@ -884,25 +901,19 @@ dp_rx_thread_get_dummy_netdev_ptr(struct dp_rx_thread *rx_thread)
  * dp_rx_tm_thread_napi_init() - Initialize dummy rx_thread NAPI
  * @rx_thread: dp_rx_thread structure containing dummy napi and netdev
  *
- * Return: status of dummy netdev allocation
+ * Return: None
  */
-static QDF_STATUS dp_rx_tm_thread_napi_init(struct dp_rx_thread *rx_thread)
+static void dp_rx_tm_thread_napi_init(struct dp_rx_thread *rx_thread)
 {
 	struct net_device *dummy_nd;
-	QDF_STATUS status;
 
 	dummy_nd = dp_rx_thread_get_dummy_netdev_ptr(rx_thread);
 	/* Todo - optimize to use only one dummy netdev for all thread napis */
-	status = qdf_net_if_create_dummy_if((struct qdf_net_if **)&dummy_nd);
-	if (!QDF_IS_STATUS_SUCCESS(status))
-		return status;
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0))
-	rx_thread->netdev = dummy_nd;
-#endif
+	qdf_net_if_create_dummy_if((struct qdf_net_if **)&dummy_nd);
+	dp_rx_thread_set_dummy_netdev_ptr(rx_thread, dummy_nd);
 	qdf_netif_napi_add(dummy_nd, &rx_thread->napi,
 			   dp_rx_tm_thread_napi_poll, 64);
 	qdf_napi_enable(&rx_thread->napi);
-	return QDF_STATUS_SUCCESS;
 }
 
 /**
@@ -916,15 +927,10 @@ static void dp_rx_tm_thread_napi_deinit(struct dp_rx_thread *rx_thread)
 	struct net_device *dummy_nd;
 
 	dummy_nd = dp_rx_thread_get_dummy_netdev_ptr(rx_thread);
-	if (!dummy_nd)
-		return;
-
 	qdf_napi_disable(&rx_thread->napi);
 	qdf_netif_napi_del(&rx_thread->napi);
 	qdf_net_if_destroy_dummy_if((struct qdf_net_if *)dummy_nd);
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0))
-	rx_thread->netdev = NULL;
-#endif
+	dp_rx_thread_set_dummy_netdev_ptr(rx_thread, NULL);
 }
 
 /*
@@ -965,11 +971,8 @@ static QDF_STATUS dp_rx_tm_thread_init(struct dp_rx_thread *rx_thread,
 	dp_info("%s %u", thread_name, id);
 
 	if (cdp_cfg_get(dp_rx_tm_get_soc_handle(rx_thread->rtm_handle_cmn),
-			cfg_dp_gro_enable)) {
-		qdf_status = dp_rx_tm_thread_napi_init(rx_thread);
-		if (!QDF_IS_STATUS_SUCCESS(qdf_status))
-			return qdf_status;
-	}
+			cfg_dp_gro_enable))
+		dp_rx_tm_thread_napi_init(rx_thread);
 
 	rx_thread->task = qdf_create_thread(dp_rx_thread_loop,
 					    rx_thread, thread_name);
@@ -1411,7 +1414,7 @@ QDF_STATUS dp_rx_tm_resume(struct dp_rx_tm_handle *rx_tm_hdl)
 			continue;
 		dp_debug("calling thread %d to resume", i);
 
-		/* postively reset event_flag for DP_RX_THREADS_SUSPENDING
+		/* positively reset event_flag for DP_RX_THREADS_SUSPENDING
 		 * state
 		 */
 		qdf_clear_bit(RX_SUSPEND_EVENT,
@@ -1441,7 +1444,7 @@ QDF_STATUS dp_rx_refill_thread_resume(struct dp_rx_refill_thread *refill_thread)
 		return QDF_STATUS_E_INVAL;
 	}
 
-	/* postively reset event_flag for DP_RX_REFILL_THREAD_SUSPENDING
+	/* positively reset event_flag for DP_RX_REFILL_THREAD_SUSPENDING
 	 * state
 	 */
 	qdf_clear_bit(RX_REFILL_SUSPEND_EVENT,
@@ -1465,7 +1468,7 @@ static QDF_STATUS dp_rx_tm_shutdown(struct dp_rx_tm_handle *rx_tm_hdl)
 
 	for (i = 0; i < rx_tm_hdl->num_dp_rx_threads; i++) {
 		if (!rx_tm_hdl->rx_thread[i] ||
-		    !rx_tm_hdl->rx_thread[i]->task)
+		    rx_tm_hdl->state == DP_RX_THREADS_INVALID)
 			continue;
 		qdf_set_bit(RX_SHUTDOWN_EVENT,
 			    &rx_tm_hdl->rx_thread[i]->event_flag);
@@ -1476,7 +1479,7 @@ static QDF_STATUS dp_rx_tm_shutdown(struct dp_rx_tm_handle *rx_tm_hdl)
 
 	for (i = 0; i < rx_tm_hdl->num_dp_rx_threads; i++) {
 		if (!rx_tm_hdl->rx_thread[i] ||
-		    !rx_tm_hdl->rx_thread[i]->task)
+		    rx_tm_hdl->state == DP_RX_THREADS_INVALID)
 			continue;
 		dp_debug("waiting for shutdown of thread %d", i);
 		qdf_wait_single_event(&rx_tm_hdl->rx_thread[i]->shutdown_event,
@@ -1543,10 +1546,176 @@ static uint8_t dp_rx_tm_select_thread(struct dp_rx_tm_handle *rx_tm_hdl,
 	return selected_rx_thread;
 }
 
+#ifdef FEATURE_DAL_DP_SUPPORT
+void dp_rx_tm_gro_flush_dal_threads(struct dp_rx_tm_handle *rx_tm_hdl,
+				    enum dp_rx_gro_flush_code flush_code)
+{
+	int i;
+	uint8_t id;
+
+	if (!rx_tm_hdl->dal_dp_enabled)
+		return;
+
+	for (i = 0; i < DAL_DP_RX_THREADS; i++) {
+		id = rx_tm_hdl->dal_dp_rx_thread_start_id + i;
+		if (id >= rx_tm_hdl->num_dp_rx_threads) {
+			dp_err("Invalid DAL thread id %u, max %u",
+			       id, rx_tm_hdl->num_dp_rx_threads);
+			break;
+		}
+
+		dp_rx_tm_thread_gro_flush_ind(rx_tm_hdl->rx_thread[id],
+					      flush_code);
+	}
+}
+
+static inline void dp_dal_update_dal_config(ol_txrx_soc_handle soc,
+					    struct dp_rx_tm_handle *rx_tm_hdl)
+{
+	if (!soc || !rx_tm_hdl)
+		return;
+
+	rx_tm_hdl->dal_dp_enabled = cdp_is_dal_dp_enabled(soc);
+}
+
+static void
+dp_rx_tm_enqueue_pkt_dal_threads(struct dp_rx_tm_handle *rx_tm_hdl,
+				 qdf_nbuf_t nbuf_list)
+{
+	qdf_nbuf_t list_head[DAL_DP_RX_THREADS] = {NULL};
+	qdf_nbuf_t list_tail[DAL_DP_RX_THREADS] = {NULL};
+	qdf_nbuf_t head_ptr;
+	qdf_nbuf_t next;
+	uint32_t hash;
+	uint8_t id;
+	uint8_t start_id;
+
+	start_id = rx_tm_hdl->dal_dp_rx_thread_start_id;
+	if (start_id + DAL_DP_RX_THREADS > rx_tm_hdl->num_dp_rx_threads) {
+		dp_err("Invalid DAL thread start %d dal_threads %d total %d",
+		       start_id, DAL_DP_RX_THREADS,
+		       rx_tm_hdl->num_dp_rx_threads);
+		qdf_nbuf_list_free(nbuf_list);
+		return;
+	}
+
+	head_ptr = nbuf_list;
+	while (head_ptr) {
+		next = qdf_nbuf_next(head_ptr);
+		hash = QDF_NBUF_CB_RX_FLOW_ID(head_ptr);
+		id = hash % DAL_DP_RX_THREADS;
+
+		if (!list_head[id]) {
+			list_head[id] = head_ptr;
+			QDF_NBUF_CB_RX_NUM_ELEMENTS_IN_LIST(list_head[id]) = 1;
+		} else {
+			qdf_nbuf_set_next(list_tail[id], head_ptr);
+			QDF_NBUF_CB_RX_NUM_ELEMENTS_IN_LIST(list_head[id])++;
+		}
+
+		list_tail[id] = head_ptr;
+		qdf_nbuf_set_next(list_tail[id], NULL);
+		head_ptr = next;
+	}
+
+	for (id = 0; id < DAL_DP_RX_THREADS; id++) {
+		if (!list_head[id])
+			continue;
+
+		dp_rx_tm_thread_enqueue(rx_tm_hdl->rx_thread[id + start_id],
+					list_head[id]);
+	}
+}
+
+static inline bool
+dp_rx_tm_check_dal_owned_pkt(struct dp_rx_tm_handle *rx_tm_hdl,
+			     qdf_nbuf_t nbuf_list)
+{
+	if (!rx_tm_hdl->dal_dp_enabled || !qdf_nbuf_dal_owned_get(nbuf_list))
+		return false;
+
+	dp_rx_tm_enqueue_pkt_dal_threads(rx_tm_hdl, nbuf_list);
+	return true;
+}
+
+static inline bool
+dp_rx_tm_gro_flush_ind_dal_threads(struct dp_rx_tm_handle *rx_tm_hdl,
+				   int rx_ctx_id,
+				   enum dp_rx_gro_flush_code flush_code)
+{
+	int i;
+	uint8_t id;
+
+	if (!rx_tm_hdl->dal_dp_enabled ||
+	    !(BIT(rx_ctx_id) & DAL_DP_REO_RING_MASK))
+		return false;
+
+	/* flush all dal dp rx threads if flush is for dal rings */
+	for (i = 0; i < DAL_DP_RX_THREADS; i++) {
+		id = rx_tm_hdl->dal_dp_rx_thread_start_id + i;
+		dp_rx_tm_thread_gro_flush_ind(rx_tm_hdl->rx_thread[id],
+					      flush_code);
+	}
+
+	return true;
+}
+
+static inline uint8_t
+dp_rx_tm_select_dal_thread(struct dp_rx_tm_handle *rx_tm_hdl,
+			   qdf_nbuf_t nbuf)
+{
+	uint32_t hash = QDF_NBUF_CB_RX_FLOW_ID(nbuf);
+
+	return (hash % DAL_DP_RX_THREADS) +
+		rx_tm_hdl->dal_dp_rx_thread_start_id;
+}
+
+static inline uint8_t
+dp_rx_tm_select_thread_wrapper(struct dp_rx_tm_handle *rx_tm_hdl,
+			       qdf_nbuf_t nbuf)
+{
+	if (rx_tm_hdl->dal_dp_enabled && qdf_nbuf_dal_owned_get(nbuf))
+		return dp_rx_tm_select_dal_thread(rx_tm_hdl, nbuf);
+	else
+		return dp_rx_tm_select_thread(rx_tm_hdl,
+					      QDF_NBUF_CB_RX_CTX_ID(nbuf));
+}
+#else
+static inline void dp_dal_update_dal_config(ol_txrx_soc_handle soc,
+					    struct dp_rx_tm_handle *rx_tm_hdl)
+{
+}
+
+static inline bool
+dp_rx_tm_check_dal_owned_pkt(struct dp_rx_tm_handle *rx_tm_hdl,
+			     qdf_nbuf_t nbuf_list)
+{
+	return false;
+}
+
+static inline bool
+dp_rx_tm_gro_flush_ind_dal_threads(struct dp_rx_tm_handle *rx_tm_hdl,
+				   int rx_ctx_id,
+				   enum dp_rx_gro_flush_code flush_code)
+{
+	return false;
+}
+
+static inline uint8_t
+dp_rx_tm_select_thread_wrapper(struct dp_rx_tm_handle *rx_tm_hdl,
+			       qdf_nbuf_t nbuf)
+{
+	return dp_rx_tm_select_thread(rx_tm_hdl, QDF_NBUF_CB_RX_CTX_ID(nbuf));
+}
+#endif
+
 QDF_STATUS dp_rx_tm_enqueue_pkt(struct dp_rx_tm_handle *rx_tm_hdl,
 				qdf_nbuf_t nbuf_list)
 {
 	uint8_t selected_thread_id;
+
+	if (dp_rx_tm_check_dal_owned_pkt(rx_tm_hdl, nbuf_list))
+		return QDF_STATUS_SUCCESS;
 
 	selected_thread_id =
 		dp_rx_tm_select_thread(rx_tm_hdl,
@@ -1562,6 +1731,10 @@ dp_rx_tm_gro_flush_ind(struct dp_rx_tm_handle *rx_tm_hdl, int rx_ctx_id,
 {
 	uint8_t selected_thread_id;
 
+	if (dp_rx_tm_gro_flush_ind_dal_threads(rx_tm_hdl,
+					       rx_ctx_id, flush_code))
+		return QDF_STATUS_SUCCESS;
+
 	selected_thread_id = dp_rx_tm_select_thread(rx_tm_hdl, rx_ctx_id);
 	dp_rx_tm_thread_gro_flush_ind(rx_tm_hdl->rx_thread[selected_thread_id],
 				      flush_code);
@@ -1570,11 +1743,11 @@ dp_rx_tm_gro_flush_ind(struct dp_rx_tm_handle *rx_tm_hdl, int rx_ctx_id,
 }
 
 qdf_napi_struct *dp_rx_tm_get_napi_context(struct dp_rx_tm_handle *rx_tm_hdl,
-					   uint8_t rx_ctx_id)
+					   qdf_nbuf_t nbuf)
 {
 	uint8_t selected_thread_id;
 
-	selected_thread_id = dp_rx_tm_select_thread(rx_tm_hdl, rx_ctx_id);
+	selected_thread_id = dp_rx_tm_select_thread_wrapper(rx_tm_hdl, nbuf);
 
 	return &rx_tm_hdl->rx_thread[selected_thread_id]->napi;
 }
@@ -1678,11 +1851,18 @@ QDF_STATUS dp_txrx_init(ol_txrx_soc_handle soc, uint8_t pdev_id,
 	dp_ext_hdl->refill_thread.enabled = true;
 	cdp_register_rx_refill_thread_sched_handler(soc,
 						    dp_rx_refill_thread_schedule);
+	dp_dal_update_dal_config(soc, &dp_ext_hdl->rx_tm_hdl);
 
 	num_dp_rx_threads = dp_get_rx_threads_num(soc);
-	dp_info("%d RX threads in use", num_dp_rx_threads);
+	dp_info("%d RX threads in use",
+		num_dp_rx_threads +
+		dp_get_dal_rx_threads_num(&dp_ext_hdl->rx_tm_hdl));
 
 	if (dp_ext_hdl->config.enable_rx_threads) {
+		dp_rx_tm_set_dal_start_id(&dp_ext_hdl->rx_tm_hdl,
+					  num_dp_rx_threads);
+		num_dp_rx_threads +=
+			dp_get_dal_rx_threads_num(&dp_ext_hdl->rx_tm_hdl);
 		qdf_status = dp_rx_tm_init(&dp_ext_hdl->rx_tm_hdl,
 					   num_dp_rx_threads);
 	}

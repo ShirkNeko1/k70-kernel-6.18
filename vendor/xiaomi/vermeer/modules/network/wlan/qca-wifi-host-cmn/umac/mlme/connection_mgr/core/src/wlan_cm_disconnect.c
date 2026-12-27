@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2015,2020-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -32,6 +32,8 @@
 #endif
 #include <wlan_mlo_mgr_link_switch.h>
 #include <wlan_mlo_link_recfg.h>
+#include "wlan_mlo_mgr_roam.h"
+#include <wlan_smd_roam.h>
 
 void cm_send_disconnect_resp(struct cnx_mgr *cm_ctx, wlan_cm_id cm_id)
 {
@@ -44,93 +46,6 @@ void cm_send_disconnect_resp(struct cnx_mgr *cm_ctx, wlan_cm_id cm_id)
 		cm_disconnect_complete(cm_ctx, &resp);
 }
 
-#ifdef WLAN_CM_USE_SPINLOCK
-static QDF_STATUS cm_activate_disconnect_req_sched_cb(struct scheduler_msg *msg)
-{
-	struct wlan_serialization_command *cmd = msg->bodyptr;
-	struct wlan_objmgr_vdev *vdev;
-	struct cnx_mgr *cm_ctx;
-	QDF_STATUS ret = QDF_STATUS_E_FAILURE;
-
-	if (!cmd) {
-		mlme_err("cmd is null");
-		return QDF_STATUS_E_INVAL;
-	}
-
-	vdev = cmd->vdev;
-	if (!vdev) {
-		mlme_err("vdev is null");
-		return QDF_STATUS_E_INVAL;
-	}
-
-	cm_ctx = cm_get_cm_ctx(vdev);
-	if (!cm_ctx)
-		return QDF_STATUS_E_INVAL;
-
-	ret = cm_sm_deliver_event(
-			cm_ctx->vdev,
-			WLAN_CM_SM_EV_DISCONNECT_ACTIVE,
-			sizeof(wlan_cm_id),
-			&cmd->cmd_id);
-
-	/*
-	 * Called from scheduler context hence
-	 * handle failure if posting fails
-	 */
-	if (QDF_IS_STATUS_ERROR(ret)) {
-		mlme_err(CM_PREFIX_FMT "Activation failed for cmd:%d",
-			 CM_PREFIX_REF(wlan_vdev_get_id(vdev), cmd->cmd_id),
-			 cmd->cmd_type);
-		cm_send_disconnect_resp(cm_ctx, cmd->cmd_id);
-	}
-
-	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_CM_ID);
-	return ret;
-}
-
-static QDF_STATUS
-cm_activate_disconnect_req(struct wlan_serialization_command *cmd)
-{
-	struct wlan_objmgr_vdev *vdev = cmd->vdev;
-	struct scheduler_msg msg = {0};
-	QDF_STATUS ret;
-
-	msg.bodyptr = cmd;
-	msg.callback = cm_activate_disconnect_req_sched_cb;
-	msg.flush_callback = cm_activate_cmd_req_flush_cb;
-
-	ret = wlan_objmgr_vdev_try_get_ref(vdev, WLAN_MLME_CM_ID);
-	if (QDF_IS_STATUS_ERROR(ret))
-		return ret;
-
-	ret = scheduler_post_message(QDF_MODULE_ID_MLME,
-				     QDF_MODULE_ID_MLME,
-				     QDF_MODULE_ID_MLME, &msg);
-
-	if (QDF_IS_STATUS_ERROR(ret)) {
-		mlme_err(CM_PREFIX_FMT "Failed to post scheduler_msg",
-			 CM_PREFIX_REF(wlan_vdev_get_id(vdev), cmd->cmd_id));
-		wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_CM_ID);
-		return ret;
-	}
-	mlme_debug(CM_PREFIX_FMT "Cmd act in sched cmd type:%d",
-		   CM_PREFIX_REF(wlan_vdev_get_id(vdev), cmd->cmd_id),
-		   cmd->cmd_type);
-
-	return ret;
-}
-#else
-static QDF_STATUS
-cm_activate_disconnect_req(struct wlan_serialization_command *cmd)
-{
-	return cm_sm_deliver_event(
-			cmd->vdev,
-			WLAN_CM_SM_EV_DISCONNECT_ACTIVE,
-			sizeof(wlan_cm_id),
-			&cmd->cmd_id);
-}
-#endif
-
 static QDF_STATUS
 cm_sm_deliver_disconnect_event(struct cnx_mgr *cm_ctx,
 			       struct wlan_serialization_command *cmd)
@@ -141,7 +56,9 @@ cm_sm_deliver_disconnect_event(struct cnx_mgr *cm_ctx,
 	 * acquired.
 	 */
 	if (cmd->activation_reason == SER_PENDING_TO_ACTIVE)
-		return cm_activate_disconnect_req(cmd);
+		return cm_sm_deliver_event(cmd->vdev,
+					   WLAN_CM_SM_EV_DISCONNECT_ACTIVE,
+					   sizeof(wlan_cm_id), &cmd->cmd_id);
 	else
 		return cm_sm_deliver_event_sync(
 					cm_ctx,
@@ -181,7 +98,7 @@ cm_ser_disconnect_cb(struct wlan_serialization_command *cmd,
 		 * Handle failure if posting fails, i.e. the SM state has
 		 * changes. Disconnect should be handled in JOIN_PENDING,
 		 * JOIN-SCAN state as well apart from DISCONNECTING.
-		 * Also no need to check for head list as diconnect needs to be
+		 * Also no need to check for head list as disconnect needs to be
 		 * completed always once active.
 		 */
 
@@ -462,6 +379,11 @@ cm_disconnect_continue_after_rso_stop(struct wlan_objmgr_vdev *vdev,
 	struct qdf_mac_addr bssid = QDF_MAC_ADDR_ZERO_INIT;
 	struct cnx_mgr *cm_ctx = cm_get_cm_ctx(vdev);
 
+	if (wlan_vdev_mlme_get_opmode(vdev) == QDF_STA_MODE &&
+	    req->req.source != CM_MLO_ROAM_INTERNAL_DISCONNECT &&
+	    req->req.source != CM_MLO_LINK_SWITCH_DISCONNECT)
+		cm_delete_crypto_keys_for_all_links(vdev);
+
 	if (!cm_ctx)
 		return QDF_STATUS_E_INVAL;
 
@@ -676,10 +598,11 @@ cm_handle_discon_req_in_non_connected_state(struct cnx_mgr *cm_ctx,
 	/* Reject any link switch disconnect request
 	 * while in disconnecting state
 	 */
-	if (cm_is_link_switch_disconnect_req(cm_req)) {
-		mlme_info(CM_PREFIX_FMT "Ignore disconnect req from source %d state %d",
-			  CM_PREFIX_REF(vdev_id, cm_req->cm_id),
-			  cm_req->req.source, cm_state_substate);
+	if (cm_is_link_switch_disconnect_req(cm_req) &&
+	    !smd_is_roaming_in_progress(cm_ctx->vdev)) {
+		mlme_err(CM_PREFIX_FMT "Ignore disconnect req from source %d state %d",
+			 CM_PREFIX_REF(vdev_id, cm_req->cm_id),
+			 cm_req->req.source, cm_state_substate);
 		return QDF_STATUS_E_INVAL;
 	}
 
@@ -711,6 +634,13 @@ cm_handle_discon_req_in_non_connected_state(struct cnx_mgr *cm_ctx,
 						 true);
 		break;
 	case WLAN_CM_S_ROAMING:
+		if (cm_is_link_switch_disconnect_req(cm_req) &&
+		    smd_is_roaming_in_progress(cm_ctx->vdev)) {
+			mlme_debug(CM_PREFIX_FMT "SMD link switch disconnect req from source %d state %d",
+				   CM_PREFIX_REF(vdev_id, cm_req->cm_id),
+				   cm_req->req.source, cm_state_substate);
+			break;
+		}
 		/* for FW roam/LFR3 remove the req from the list */
 		if (cm_roam_offload_enabled(wlan_vdev_get_psoc(cm_ctx->vdev)))
 			cm_flush_pending_request(cm_ctx, ROAM_REQ_PREFIX,

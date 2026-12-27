@@ -1,5 +1,6 @@
 /*
  * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -210,4 +211,55 @@ void target_if_mlo_unregister_vdev_tid_to_link_map_event(
 {
 }
 #endif
+
+#ifdef WLAN_FEATURE_MLO_SAP_LINK_REMOVAL
+/**
+ * target_if_mlo_sap_link_removal_offload_support() - link removal offload
+ * service bit support
+ * @psoc: PSOC object
+ *
+ * API to get service bit of link removal offload support
+ *
+ * Return: true if support, false if not support
+ */
+bool
+target_if_mlo_sap_link_removal_offload_support(struct wlan_objmgr_psoc *psoc);
+#endif
+
+/**
+ * target_if_is_unified_connect_disconnect_enabled() - handler to check whether
+ * unified_connect_disconnect FW service cap is enabled or not.
+ * @psoc: psoc pointer
+ *
+ * Return: True if service capabilities are present, false otherwise.
+ */
+bool
+target_if_is_unified_connect_disconnect_enabled(struct wlan_objmgr_psoc *psoc);
+
+#ifdef WLAN_FEATURE_11BE_MLO_ADV_FEATURE
+/**
+ * target_if_mlo_populate_unified_connect_params() - Populate unified connect
+ * parameters from cached MLO context
+ * @vdev: pointer to vdev object
+ * @unified_connect_param: pointer to unified connect parameters to populate
+ *
+ * This API populates unified connect parameters by getting cached parameters
+ * from MLO manager and copying them to the WMI unified connect structure.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+target_if_mlo_populate_unified_connect_params(
+		struct wlan_objmgr_vdev *vdev,
+		struct vdev_unified_connect_param *unified_connect_param);
+#else
+static inline QDF_STATUS
+target_if_mlo_populate_unified_connect_params(
+		struct wlan_objmgr_vdev *vdev,
+		struct vdev_unified_connect_param *unified_connect_param)
+{
+	return QDF_STATUS_SUCCESS;
+}
+#endif
+
 #endif /* __TARGET_IF_MLO_MGR_H__ */

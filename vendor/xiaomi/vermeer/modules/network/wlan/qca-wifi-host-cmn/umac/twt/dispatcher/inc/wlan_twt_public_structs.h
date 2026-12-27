@@ -153,6 +153,8 @@ enum TWT_OPERATION {
  * @b_twt_legacy_mbss_enable: Enable or disable legacy MBSSID TWT.
  * @b_twt_ax_mbss_enable: Enable or disable 11AX MBSSID TWT.
  * @r_twt_enable: Restricted TWT enable or disable.
+ * @voip_pkt_ul_delay_ms: UPO - delay (ms) from VOIP RTP packet queued until
+ * received by the WLAN target (STA only).
  */
 struct twt_enable_param {
 	uint32_t pdev_id;
@@ -179,6 +181,7 @@ struct twt_enable_param {
 		 b_twt_legacy_mbss_enable:1,
 		 b_twt_ax_mbss_enable:1;
 	bool r_twt_enable;
+	uint32_t voip_pkt_ul_delay_ms;
 };
 
 /**
@@ -465,6 +468,7 @@ enum HOST_TWT_COMMAND {
  * @flag_reserved: unused bits
  * @b_twt_recommendation: defines types of frames tx during bTWT SP
  * @b_twt_persistence: Countdown VAL frames to param update/teardown
+ * @responder_pm_mode: Responder power management mode
  * @wake_time_tsf: Absolute TSF value to start first TWT service period
  * @announce_timeout_us: Timeout value before sending QoS NULL frame.
  * @link_id_bitmap: MLD links to which R-TWT element applies
@@ -492,7 +496,8 @@ struct twt_add_dialog_param {
 		flag_b_twt_id0:1,
 		flag_reserved:11,
 		b_twt_persistence:8,
-		b_twt_recommendation:3;
+		b_twt_recommendation:3,
+		responder_pm_mode:1;
 	uint64_t wake_time_tsf;
 	uint32_t announce_timeout_us;
 	uint32_t link_id_bitmap;
@@ -1089,6 +1094,37 @@ enum twt_traffic_ac {
  */
 enum twt_disable_reason {
 	REASON_PMO_SUSPEND  = 0x1,
+};
+
+/**
+ * struct twt_p2p_chan_usage_unavail_params - P2P channel usage unavailability
+ * parameters
+ * @vdev_id: VDEV identifier
+ * @peer_macaddr: Peer MAC address
+ * @responder_pm_mode: Responder PM mode (0 or 1)
+ * @req_type: TWT request type (negotiation_type in WMI)
+ * @twt_request: TWT request flag (1 = request, 0 = response)
+ * @twt_setup_cmd: TWT setup command type from enum HOST_TWT_COMMAND
+ * @is_trigger_enabled: TWT with trigger support
+ * @flow_type: Flow type (0: Announced, 1: Unannounced)
+ * @wake_intvl_exp: Wake interval exponent
+ * @is_protection_enabled: Protection required
+ * @wake_duration: Wake duration in microseconds
+ * @wake_intvl_mantissa: Wake interval mantissa in microseconds
+ */
+struct twt_p2p_chan_usage_unavail_params {
+	uint32_t vdev_id;
+	struct qdf_mac_addr peer_macaddr;
+	uint8_t responder_pm_mode;
+	uint8_t req_type;
+	uint8_t twt_request;
+	enum HOST_TWT_COMMAND twt_setup_cmd;
+	bool is_trigger_enabled;
+	uint8_t flow_type;
+	uint8_t wake_intvl_exp;
+	bool is_protection_enabled;
+	uint32_t wake_duration;
+	uint32_t wake_intvl_mantissa;
 };
 
 #endif /* _WLAN_TWT_PUBLIC_STRUCTS_H_ */

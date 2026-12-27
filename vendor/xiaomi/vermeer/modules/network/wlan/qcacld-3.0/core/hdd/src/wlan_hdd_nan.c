@@ -76,6 +76,8 @@ static int __wlan_hdd_cfg80211_nan_ext_request(struct wiphy *wiphy,
 	struct hdd_context *hdd_ctx = wiphy_priv(wiphy);
 	struct net_device *dev = wdev->netdev;
 	struct hdd_adapter *adapter = WLAN_HDD_GET_PRIV_PTR(dev);
+	enum scan_reject_states out_reason = SCAN_REJECT_DEFAULT;
+	uint8_t conc_vdev_id;
 
 	hdd_enter_dev(wdev->netdev);
 
@@ -93,9 +95,11 @@ static int __wlan_hdd_cfg80211_nan_ext_request(struct wiphy *wiphy,
 		return -EPERM;
 	}
 
-	if (hdd_is_connection_in_progress(NULL, NULL)) {
-		hdd_err("Connection refused: conn in progress");
-		return -EAGAIN;
+	if (hdd_is_connection_in_progress(&conc_vdev_id, &out_reason)) {
+		if (out_reason != EAPOL_IN_PROGRESS) {
+			hdd_err("NAN command refused, reason %d", out_reason);
+			return -EAGAIN;
+		}
 	}
 
 	return os_if_process_nan_req(hdd_ctx->pdev, adapter->deflink->vdev_id,
@@ -136,6 +140,39 @@ void hdd_nan_concurrency_update(void)
 	wlan_twt_concurrency_update(hdd_ctx);
 	hdd_exit();
 }
+
+#if defined(WLAN_FEATURE_NAN) && defined(FEATURE_WLAN_SUPPORT_NAN_STANDARD_MODE)
+void hdd_nan_vdev_destroy(struct wlan_objmgr_psoc *psoc)
+{
+	struct wlan_objmgr_vdev *vdev;
+	struct wlan_hdd_link_info *link_info;
+	struct hdd_context *hdd_ctx;
+
+	vdev = wlan_objmgr_get_vdev_by_opmode_from_psoc(
+			psoc, QDF_NAN_DISC_MODE, WLAN_NAN_ID);
+	if (!vdev) {
+		hdd_err("NAN vdev not found");
+		return;
+	}
+
+	hdd_ctx = cds_get_context(QDF_MODULE_ID_HDD);
+	if (!hdd_ctx) {
+		hdd_err("hdd_ctx is NULL");
+		wlan_objmgr_vdev_release_ref(vdev, WLAN_NAN_ID);
+		return;
+	}
+
+	link_info = hdd_get_link_info_by_vdev(hdd_ctx, wlan_vdev_get_id(vdev));
+	if (!link_info) {
+		hdd_err("Failed to find link_info");
+		wlan_objmgr_vdev_release_ref(vdev, WLAN_NAN_ID);
+		return;
+	}
+
+	wlan_objmgr_vdev_release_ref(vdev, WLAN_NAN_ID);
+	hdd_vdev_destroy(link_info);
+}
+#endif
 
 #ifdef WLAN_FEATURE_NAN
 #ifdef WLAN_FEATURE_SR

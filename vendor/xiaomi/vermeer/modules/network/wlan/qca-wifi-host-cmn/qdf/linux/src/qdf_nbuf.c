@@ -61,6 +61,7 @@
 #include <i_qdf_ipa_wdi3.h>
 #endif /* IPA_OFFLOAD */
 #include "qdf_ssr_driver_dump.h"
+#include "linux/ieee80211.h"
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 13, 0)
 
@@ -656,8 +657,8 @@ struct sk_buff *__qdf_nbuf_alloc(qdf_device_t osdev, size_t size, int reserve,
 	skb = pld_nbuf_pre_alloc(size);
 
 	if (!skb) {
-		qdf_rl_nofl_err("NBUF alloc failed %zuB @ %s:%d",
-				size, func, line);
+		qdf_rl_nofl_err("NBUF alloc failed %zuB flags:%#x(%pGg) @ %s:%d",
+				size, flags, &flags, func, line);
 		__qdf_nbuf_start_replenish_timer();
 		return NULL;
 	}
@@ -856,10 +857,9 @@ qdf_export_symbol(__qdf_nbuf_page_frag_alloc);
 struct sk_buff *
 __qdf_nbuf_page_pool_alloc(qdf_device_t osdev, size_t size, int reserve,
 			   int align, __qdf_page_pool_t pp, uint32_t *offset,
-			   const char *func, uint32_t line)
+			   struct page **page, const char *func, uint32_t line)
 {
 	struct sk_buff *skb;
-	struct page *page;
 
 	if (align)
 		size += (align - 1);
@@ -869,16 +869,16 @@ __qdf_nbuf_page_pool_alloc(qdf_device_t osdev, size_t size, int reserve,
 
 	*offset = 0;
 
-	page = qdf_page_pool_alloc_frag(pp, offset, size);
-	if (!page) {
+	*page = qdf_page_pool_alloc_frag(pp, offset, size);
+	if (!(*page)) {
 		qdf_rl_nofl_err("failed to alloc page pool buffer %zuB @ %s:%d",
 				size, func, line);
 		return NULL;
 	}
 
-	skb = napi_build_skb(page_address(page) + *offset, size);
+	skb = napi_build_skb(page_address(*page) + *offset, size);
 	if (!skb) {
-		qdf_page_pool_put_page(pp, page, false);
+		qdf_page_pool_put_page(pp, *page, false);
 		qdf_rl_nofl_err("failed to build skb %zuB @ %s:%d",
 				size, func, line);
 		return NULL;
@@ -893,7 +893,7 @@ __qdf_nbuf_page_pool_alloc(qdf_device_t osdev, size_t size, int reserve,
 struct sk_buff *
 __qdf_nbuf_page_pool_alloc(qdf_device_t osdev, size_t size, int reserve,
 			   int align, __qdf_page_pool_t pp, uint32_t *offset,
-			   const char *func, uint32_t line)
+			   struct page **page, const char *func, uint32_t line)
 {
 	return NULL;
 }
@@ -1385,14 +1385,17 @@ void qdf_nbuf_unmap_nbytes_single_paddr_debug(qdf_device_t osdev,
 					      const char *func, uint32_t line)
 {
 	qdf_nbuf_untrack_map(buf, func, line);
-	__qdf_record_nbuf_nbytes(__qdf_nbuf_get_end_offset(buf), dir, false);
 
-	if (qdf_skip_dma_map_unmap(osdev, buf, dir))
+	if (qdf_skip_dma_map_unmap(osdev, buf, dir)) {
 		dma_sync_single_for_cpu(osdev->dev, phy_addr,
 					nbytes, __qdf_dma_dir_to_os(dir));
-	else
+		if (QDF_DMA_FROM_DEVICE == dir || QDF_DMA_BIDIRECTIONAL == dir)
+			qdf_page_pool_dec_buf_count(buf);
+	} else {
+		__qdf_record_nbuf_nbytes(__qdf_nbuf_get_end_offset(buf),
+					 dir, false);
 		__qdf_mem_unmap_nbytes_single(osdev, phy_addr, dir, nbytes);
-
+	}
 	qdf_net_buf_debug_update_unmap_node(buf, func, line);
 }
 
@@ -1497,6 +1500,9 @@ __qdf_nbuf_map_single(qdf_device_t osdev, qdf_nbuf_t buf, qdf_dma_dir_t dir)
 		dma_sync_single_for_device(osdev->dev, QDF_NBUF_CB_PADDR(buf),
 					   skb_end_pointer(buf) - buf->data,
 					   __qdf_dma_dir_to_os(dir));
+
+		if (QDF_DMA_FROM_DEVICE == dir || QDF_DMA_BIDIRECTIONAL == dir)
+			qdf_page_pool_inc_buf_count(buf);
 		return QDF_STATUS_SUCCESS;
 	}
 
@@ -1526,11 +1532,15 @@ void __qdf_nbuf_unmap_single(qdf_device_t osdev, qdf_nbuf_t buf,
 void __qdf_nbuf_unmap_single(qdf_device_t osdev, qdf_nbuf_t buf,
 					qdf_dma_dir_t dir)
 {
-	if (qdf_skip_dma_map_unmap(osdev, buf, dir))
-		return dma_sync_single_for_cpu(osdev->dev,
-					       QDF_NBUF_CB_PADDR(buf),
-					       skb_end_pointer(buf) - buf->data,
-					       __qdf_dma_dir_to_os(dir));
+	if (qdf_skip_dma_map_unmap(osdev, buf, dir)) {
+		dma_sync_single_for_cpu(osdev->dev,
+					QDF_NBUF_CB_PADDR(buf),
+					skb_end_pointer(buf) - buf->data,
+					__qdf_dma_dir_to_os(dir));
+		if (QDF_DMA_FROM_DEVICE == dir || QDF_DMA_BIDIRECTIONAL == dir)
+			qdf_page_pool_dec_buf_count(buf);
+		return;
+	}
 
 	if (QDF_NBUF_CB_PADDR(buf)) {
 		__qdf_record_nbuf_nbytes(
@@ -1660,7 +1670,7 @@ qdf_export_symbol(__qdf_nbuf_data_get_dhcp_subtype);
  * @data: Pointer to EAPOL packet data buffer
  *
  * We can distinguish M1/M3 from M2/M4 by the ack bit in the keyinfo field
- * The ralationship between the ack bit and EAPOL type is as follows:
+ * The relationship between the ack bit and EAPOL type is as follows:
  *
  *  EAPOL type  |   M1    M2   M3  M4
  * --------------------------------------
@@ -4502,16 +4512,16 @@ qdf_export_symbol(qdf_nbuf_dev_kfree_list_debug);
 qdf_nbuf_t
 qdf_nbuf_page_pool_alloc_debug(qdf_device_t osdev, qdf_size_t size, int reserve,
 			       int align, qdf_page_pool_t pp, uint32_t *offset,
-			       const char *func, uint32_t line)
+			       qdf_page_t *page, const char *func, uint32_t line)
 {
 	qdf_nbuf_t nbuf;
 
 	if (is_initial_mem_debug_disabled)
 		return __qdf_nbuf_page_pool_alloc(osdev, size, reserve, align,
-						  pp, offset, func, line);
+						  pp, offset, page, func, line);
 
 	nbuf = __qdf_nbuf_page_pool_alloc(osdev, size, reserve, align,
-					  pp, offset, func, line);
+					  pp, offset, page, func, line);
 
 	/* Store SKB in internal QDF tracking table */
 	if (qdf_likely(nbuf)) {
@@ -4602,31 +4612,39 @@ qdf_export_symbol(__qdf_nbuf_alloc_ppe_ds);
  *
  * @ethproto: ethernet type of the msdu
  * @ip_tcp_hdr_len: ip + tcp length for the msdu
+ * @ip_udp_hdr_len: ip + udp length for the msdu
  * @l2_len: L2 length for the msdu
  * @eit_hdr: pointer to EIT header
  * @eit_hdr_len: EIT header length for the msdu
  * @eit_hdr_dma_map_addr: dma addr for EIT header
  * @tcphdr: pointer to tcp header
+ * @udphdr: pointer to udp header
  * @ipv4_csum_en: ipv4 checksum enable
  * @tcp_ipv4_csum_en: TCP ipv4 checksum enable
  * @tcp_ipv6_csum_en: TCP ipv6 checksum enable
+ * @udp_ipv4_csum_en: UDP ipv4 checksum enable
+ * @udp_ipv6_csum_en: UDP ipv6 checksum enable
  * @ip_id: IP id
  * @tcp_seq_num: TCP sequence number
  *
  * This structure holds the TSO common info that is common
- * across all the TCP segments of the jumbo packet.
+ * across all the TCP/UDP segments of the jumbo packet.
  */
 struct qdf_tso_cmn_seg_info_t {
 	uint16_t ethproto;
 	uint16_t ip_tcp_hdr_len;
+	uint16_t ip_udp_hdr_len;
 	uint16_t l2_len;
 	uint8_t *eit_hdr;
 	uint32_t eit_hdr_len;
 	qdf_dma_addr_t eit_hdr_dma_map_addr;
 	struct tcphdr *tcphdr;
+	struct udphdr *udphdr;
 	uint16_t ipv4_csum_en;
 	uint16_t tcp_ipv4_csum_en;
 	uint16_t tcp_ipv6_csum_en;
+	uint16_t udp_ipv4_csum_en;
+	uint16_t udp_ipv6_csum_en;
 	uint16_t ip_id;
 	uint32_t tcp_seq_num;
 };
@@ -4811,6 +4829,119 @@ static uint8_t __qdf_nbuf_get_tso_cmn_seg_info(qdf_device_t osdev,
 	return 0;
 }
 
+/**
+ * __qdf_nbuf_get_uso_cmn_seg_info() - get USO common
+ * information
+ * @osdev: qdf device handle
+ * @skb: skb buffer
+ * @tso_info: Parameters common to all segments
+ *
+ * Get the USO information that is common across all the UDP
+ * segments of the jumbo packet
+ *
+ * Return: 0 - success 1 - failure
+ */
+static uint8_t __qdf_nbuf_get_uso_cmn_seg_info(
+			qdf_device_t osdev,
+			struct sk_buff *skb,
+			struct qdf_tso_cmn_seg_info_t *tso_info)
+{
+	/* Get ethernet type and ethernet header length */
+	tso_info->ethproto = vlan_get_protocol(skb);
+
+	/* Determine whether this is an IPv4 or IPv6 packet */
+	if (tso_info->ethproto == htons(ETH_P_IP)) { /* IPv4 */
+		/* for IPv4, get the IP ID and enable UDP and IP csum */
+		struct iphdr *ipv4_hdr = ip_hdr(skb);
+
+		tso_info->ip_id = ntohs(ipv4_hdr->id);
+		tso_info->ipv4_csum_en = 1;
+		tso_info->udp_ipv4_csum_en = 1;
+	} else if (tso_info->ethproto == htons(ETH_P_IPV6)) { /* IPv6 */
+		/* for IPv6, enable UDP csum. No IP ID or IP csum */
+		tso_info->udp_ipv6_csum_en = 1;
+	} else {
+		qdf_err("USO: ethertype 0x%x is not supported!",
+			tso_info->ethproto);
+		return 1;
+	}
+	tso_info->l2_len = (skb_network_header(skb) - skb_mac_header(skb));
+	/* get pointer to the ethernet + IP + UDP header and their length */
+	tso_info->eit_hdr = skb->data;
+	tso_info->udphdr = udp_hdr(skb);
+	tso_info->eit_hdr_len = (skb_transport_header(skb)
+			 - skb_mac_header(skb)) + sizeof(struct udphdr);
+	tso_info->eit_hdr_dma_map_addr = qdf_nbuf_tso_map_frag(
+						osdev, tso_info->eit_hdr,
+						tso_info->eit_hdr_len,
+						QDF_DMA_TO_DEVICE);
+	if (qdf_unlikely(!tso_info->eit_hdr_dma_map_addr))
+		return 1;
+
+	if (tso_info->ethproto == htons(ETH_P_IP)) {
+		/* include IPv4 header length for IPV4 (total length) */
+		tso_info->ip_udp_hdr_len =
+			tso_info->eit_hdr_len - tso_info->l2_len;
+	} else if (tso_info->ethproto == htons(ETH_P_IPV6)) {
+		/* exclude IPv6 header length for IPv6 (payload length) */
+		tso_info->ip_udp_hdr_len = sizeof(struct udphdr);
+	}
+
+	TSO_DEBUG("%s eit hdr len %u l2 len %u  skb len %u\n", __func__,
+		  tso_info->eit_hdr_len,
+		  tso_info->l2_len,
+		  skb->len);
+	return 0;
+}
+
+/**
+ * __qdf_nbuf_fill_uso_cmn_seg_info - Init function for each USO nbuf segment
+ *
+ * @curr_seg: Segment whose contents are initialized
+ * @tso_cmn_info: Parameters common to all segments
+ *
+ * Return: None
+ */
+static inline void __qdf_nbuf_fill_uso_cmn_seg_info(
+				struct qdf_tso_seg_elem_t *curr_seg,
+				struct qdf_tso_cmn_seg_info_t *tso_cmn_info)
+{
+	/* Initialize the flags to 0 */
+	memset(&curr_seg->seg, 0x0, sizeof(curr_seg->seg));
+
+	/*
+	 * The following fields remain the same across all segments of
+	 * a jumbo packet
+	 */
+	curr_seg->seg.tso_flags.tso_enable = 1;
+	curr_seg->seg.tso_flags.is_udp = 1;
+	curr_seg->seg.tso_flags.eit_hdr_len =
+						tso_cmn_info->eit_hdr_len;
+	curr_seg->seg.tso_flags.ipv4_checksum_en =
+		tso_cmn_info->ipv4_csum_en;
+	curr_seg->seg.tso_flags.udp_ipv6_checksum_en =
+		tso_cmn_info->udp_ipv6_csum_en;
+	curr_seg->seg.tso_flags.udp_ipv4_checksum_en =
+		tso_cmn_info->udp_ipv4_csum_en;
+
+	curr_seg->seg.tso_flags.ip_id = tso_cmn_info->ip_id;
+	tso_cmn_info->ip_id++;
+
+	/*
+	 * First fragment for each segment always contains the ethernet,
+	 * IP and TCP header
+	 */
+	curr_seg->seg.tso_frags[0].vaddr = tso_cmn_info->eit_hdr;
+	curr_seg->seg.tso_frags[0].length = tso_cmn_info->eit_hdr_len;
+	curr_seg->seg.total_len = curr_seg->seg.tso_frags[0].length;
+	curr_seg->seg.tso_frags[0].paddr = tso_cmn_info->eit_hdr_dma_map_addr;
+
+	TSO_DEBUG("%s %d eit hdr %pK eit_hdr_len %d tso_info->total_len %u\n",
+		  __func__, __LINE__, tso_cmn_info->eit_hdr,
+		  tso_cmn_info->eit_hdr_len,
+		  curr_seg->seg.total_len);
+	qdf_tso_seg_dbg_record(curr_seg, TSOSEG_LOC_FILLCMNSEG);
+}
 
 /**
  * __qdf_nbuf_fill_tso_cmn_seg_info() - Init function for each TSO nbuf segment
@@ -4871,241 +5002,29 @@ static inline void __qdf_nbuf_fill_tso_cmn_seg_info(
 }
 
 #ifdef DP_FEATURE_TX_PAGE_POOL
-static struct sk_buff*
+qdf_nbuf_t
 qdf_tx_page_pool_nbuf_alloc_map(qdf_device_t osdev, qdf_page_pool_t tx_pp,
 				qdf_size_t size)
 {
 	struct sk_buff *skb;
-	qdf_page_t page;
+	qdf_page_t page = NULL;
 	uint32_t offset;
 
 	if (!(tx_pp && !qdf_page_pool_empty(tx_pp)))
 		return NULL;
 
 	skb = qdf_nbuf_page_pool_alloc(osdev, size,
-				       0, 0, tx_pp, &offset);
+				       0, 0, tx_pp, &offset, &page);
 	if (!skb)
 		return skb;
 
-	page = qdf_virt_to_head_page(skb->data);
 	QDF_NBUF_CB_PADDR(skb) = qdf_page_pool_get_dma_addr(page) + offset +
 				 qdf_nbuf_headroom(skb);
 
 	return skb;
 }
-#else
-static inline struct sk_buff*
-qdf_tx_page_pool_nbuf_alloc_map(qdf_device_t osdev, qdf_page_pool_t tx_pp,
-				uint32_t size)
-{
-	return NULL;
-}
-#endif
 
-#ifdef WLAN_DP_ENABLE_SW_TSO
-/**
- * __qdf_nbuf_sw_tso_prepare_nbuf_list () - prepare nbuf list from the given TCP
- * jumbo packet.
- *
- * This API prepares the nbuf list by splitting the given TCP jumbo packet into
- * multiple segments of gso size and attach EIT header for each segment. update
- * the skb header and TCP headers as the nbus in the formed list are going to
- * transmitted as a normal packet instead of tso packet.
- *
- * @osdev: qdf device handle
- * @skb: TCP jumbo packet
- * @head_skb: formed skb list
- * @tx_pp: TX page pool reference
- *
- * Return: QDF_STATUS
- */
-QDF_STATUS __qdf_nbuf_sw_tso_prepare_nbuf_list(qdf_device_t osdev,
-					       struct sk_buff *skb,
-					       struct sk_buff **head_skb,
-					       qdf_page_pool_t tx_pp)
-{
-	qdf_nbuf_t tail_skb = NULL;
-	qdf_nbuf_t new_skb;
-	skb_frag_t *frag = NULL;
-	void *frag_vaddr;
-	uint32_t ori_gso_size = skb_shinfo(skb)->gso_size;
-	int num_seg = qdf_nbuf_get_tso_num_seg(skb);
-	uint32_t skb_proc = skb->len;
-	uint32_t skb_frag_len = 0;
-	uint32_t gso_size = ori_gso_size;
-	uint32_t frag_len;
-	uint32_t tcp_seq_num;
-	int i = 0;
-	int eit_hdr_len;
-	uint16_t ethproto = vlan_get_protocol(skb);
-	uint16_t ip_id = 0;
-	uint16_t copied_len;
-	uint8_t more_frags;
-	uint8_t pack_more_data = 0;
-	qdf_dma_addr_t paddr;
-
-	*head_skb = NULL;
-
-	if (num_seg == 0) {
-		qdf_err("sw tso: failed to prepare skb list for tso packet");
-		return QDF_STATUS_E_FAILURE;
-	}
-
-	eit_hdr_len = (skb_transport_header(skb) -
-		       skb_mac_header(skb)) + tcp_hdrlen(skb);
-
-	skb_frag_len = skb_headlen(skb);
-	skb_frag_len -= eit_hdr_len;
-	skb_proc -= eit_hdr_len;
-
-	frag_vaddr = skb->data + eit_hdr_len;
-	frag_len = min(skb_frag_len, gso_size);
-
-	if (ethproto == htons(ETH_P_IP))
-		ip_id = ntohs(ip_hdr(skb)->id);
-
-	tcp_seq_num = ntohl(tcp_hdr(skb)->seq);
-
-	while (num_seg) {
-		more_frags = 1;
-		copied_len = 0;
-		new_skb = qdf_tx_page_pool_nbuf_alloc_map(osdev, tx_pp,
-							  ori_gso_size + eit_hdr_len);
-		if (!new_skb)
-			new_skb = qdf_nbuf_alloc_simple(osdev,
-							ori_gso_size + eit_hdr_len,
-							0, 0, FALSE);
-
-		if (qdf_unlikely(!new_skb)) {
-			qdf_err("sw tso: failed to allocate buffer");
-			qdf_nbuf_list_free(*head_skb);
-			return QDF_STATUS_E_NOMEM;
-		}
-
-		/* Set magic value to identify the packet is a SW TSO packet */
-		qdf_nbuf_set_dev_scratch(new_skb,
-					 QDF_NBUF_SW_TSO_DEV_SCRATCH_VAL);
-		paddr = QDF_NBUF_CB_PADDR(new_skb);
-		memcpy(new_skb->cb, skb->cb, sizeof(skb->cb));
-		QDF_NBUF_CB_PADDR(new_skb) = paddr;
-
-		if (!(*head_skb)) {
-			*head_skb = new_skb;
-			tail_skb = new_skb;
-			qdf_nbuf_set_next(new_skb, NULL);
-		} else {
-			qdf_nbuf_set_next(tail_skb, new_skb);
-			qdf_nbuf_set_next(new_skb, NULL);
-			tail_skb = new_skb;
-		}
-
-		/* copy EIT header */
-		memcpy(new_skb->data, skb->data, eit_hdr_len);
-		/* copy data */
-		memcpy(new_skb->data + eit_hdr_len, frag_vaddr, frag_len);
-
-		skb_put(new_skb, eit_hdr_len + frag_len);
-		copied_len = eit_hdr_len + frag_len;
-		skb_proc -= frag_len;
-
-		skb_set_transport_header(new_skb,
-					 (skb_transport_header(skb) -
-					  skb_mac_header(skb)));
-		skb_set_network_header(new_skb,
-				       (skb_network_header(skb) -
-					skb_mac_header(skb)));
-		skb_set_mac_header(new_skb, 0);
-
-		tcp_hdr(new_skb)->seq = htonl(tcp_seq_num);
-		tcp_seq_num += frag_len;
-		new_skb->protocol = skb->protocol;
-		new_skb->ip_summed = CHECKSUM_PARTIAL;
-		tcp_hdr(new_skb)->psh = 0;
-		tcp_hdr(new_skb)->fin = 0;
-
-		if (ethproto == htons(ETH_P_IP)) {
-			ip_hdr(new_skb)->id = htons(ip_id);
-			ip_hdr(new_skb)->tot_len = htons(copied_len -
-						 skb_mac_header_len(new_skb));
-			ip_id++;
-		} else if (ethproto == htons(ETH_P_IPV6)) {
-			ipv6_hdr(new_skb)->payload_len =
-				htons(copied_len -
-				      (skb_mac_header_len(new_skb) +
-				       skb_network_header_len(new_skb)));
-		}
-
-		/* if PSH and FIN flags are set in jumbo packet, set them for
-		 * the last segment.
-		 */
-		if (num_seg == 1) {
-			tcp_hdr(new_skb)->psh = tcp_hdr(skb)->psh;
-			tcp_hdr(new_skb)->fin = tcp_hdr(skb)->fin;
-		}
-
-		while (more_frags) {
-			if (unlikely(skb_proc == 0))
-				return QDF_STATUS_SUCCESS;
-
-			if (frag_len < gso_size) {
-				pack_more_data = 1;
-				gso_size = gso_size - frag_len;
-			} else {
-				more_frags = 0;
-				gso_size = ori_gso_size;
-			}
-
-			/* if the next fragment is contiguous */
-			if ((frag_len != 0) && (frag_len < skb_frag_len)) {
-				frag_vaddr = frag_vaddr + frag_len;
-				skb_frag_len = skb_frag_len - frag_len;
-				frag_len = min(skb_frag_len, gso_size);
-			} else {
-				if (skb_shinfo(skb)->nr_frags == 0) {
-					qdf_assert(0);
-					qdf_nbuf_list_free(*head_skb);
-					return QDF_STATUS_E_FAILURE;
-				}
-
-				if (i >= skb_shinfo(skb)->nr_frags) {
-					qdf_assert(0);
-					qdf_nbuf_list_free(*head_skb);
-					return QDF_STATUS_E_FAILURE;
-				}
-
-				frag = &skb_shinfo(skb)->frags[i];
-				skb_frag_len = skb_frag_size(frag);
-				frag_len = min(skb_frag_len, gso_size);
-				frag_vaddr = skb_frag_address_safe(frag);
-				i++;
-			}
-			if (pack_more_data) {
-				memcpy(new_skb->data + copied_len,
-				       frag_vaddr, frag_len);
-				copied_len += frag_len;
-				skb_put(new_skb, frag_len);
-				skb_proc -= frag_len;
-				pack_more_data = 0;
-				tcp_seq_num += frag_len;
-				if (ethproto == htons(ETH_P_IP))
-					ip_hdr(new_skb)->tot_len =
-					htons(copied_len -
-					      skb_mac_header_len(new_skb));
-				else if (ethproto == htons(ETH_P_IPV6))
-					ipv6_hdr(new_skb)->payload_len =
-					htons(copied_len -
-					      (skb_mac_header_len(new_skb) +
-					       skb_network_header_len(new_skb)));
-			}
-		}
-
-		num_seg--;
-	}
-
-	return QDF_STATUS_SUCCESS;
-}
-
-qdf_export_symbol(__qdf_nbuf_sw_tso_prepare_nbuf_list);
+qdf_export_symbol(qdf_tx_page_pool_nbuf_alloc_map);
 #endif
 
 uint32_t __qdf_nbuf_get_tso_info(qdf_device_t osdev, struct sk_buff *skb,
@@ -5126,18 +5045,33 @@ uint32_t __qdf_nbuf_get_tso_info(qdf_device_t osdev, struct sk_buff *skb,
 	uint32_t tso_seg_size = skb_shinfo(skb)->gso_size;
 	int j = 0; /* skb fragment index */
 	uint8_t byte_8_align_offset;
+	bool is_uso = false;
 
 	memset(&tso_cmn_info, 0x0, sizeof(tso_cmn_info));
 	total_num_seg = tso_info->tso_num_seg_list;
 	curr_seg = tso_info->tso_seg_list;
 	total_num_seg->num_seg.tso_cmn_num_seg = 0;
 
+	/* Check if this is UDP GSO */
+	is_uso = skb_shinfo(skb)->gso_type & SKB_GSO_UDP_L4;
+
 	byte_8_align_offset = qdf_nbuf_adj_tso_frag(skb);
 
-	if (qdf_unlikely(__qdf_nbuf_get_tso_cmn_seg_info(osdev,
-						skb, &tso_cmn_info))) {
-		qdf_warn("TSO: error getting common segment info");
-		return 0;
+	if (is_uso) {
+		if (qdf_unlikely(__qdf_nbuf_get_uso_cmn_seg_info(
+					osdev, skb, &tso_cmn_info))) {
+			qdf_warn("USO: error getting common segment info");
+			return 0;
+		}
+		/* Update IP ID for UDP IPv4 GSO packets */
+		__qdf_nbuf_update_uso_ip_id(skb, &tso_cmn_info.ip_id,
+					    tso_info->num_segs);
+	} else {
+		if (qdf_unlikely(__qdf_nbuf_get_tso_cmn_seg_info(
+					osdev, skb, &tso_cmn_info))) {
+			qdf_warn("TSO: error getting common segment info");
+			return 0;
+		}
 	}
 
 	/* length of the first chunk of data in the skb */
@@ -5177,17 +5111,23 @@ uint32_t __qdf_nbuf_get_tso_info(qdf_device_t osdev, struct sk_buff *skb,
 		tso_info->num_segs++;
 		total_num_seg->num_seg.tso_cmn_num_seg++;
 
-		__qdf_nbuf_fill_tso_cmn_seg_info(curr_seg,
-						 &tso_cmn_info);
+		if (is_uso)
+			__qdf_nbuf_fill_uso_cmn_seg_info(curr_seg,
+							 &tso_cmn_info);
+		else
+			__qdf_nbuf_fill_tso_cmn_seg_info(curr_seg,
+							 &tso_cmn_info);
 
 		/* If TCP PSH flag is set, set it in the last or only segment */
-		if (num_seg == 1)
+		if (!is_uso && num_seg == 1)
 			curr_seg->seg.tso_flags.psh = tso_cmn_info.tcphdr->psh;
 
 		if (unlikely(skb_proc == 0))
 			return tso_info->num_segs;
 
-		curr_seg->seg.tso_flags.ip_len = tso_cmn_info.ip_tcp_hdr_len;
+		curr_seg->seg.tso_flags.ip_len =
+				is_uso ? tso_cmn_info.ip_udp_hdr_len :
+					 tso_cmn_info.ip_tcp_hdr_len;
 		curr_seg->seg.tso_flags.l2_len = tso_cmn_info.l2_len;
 		/* frag len is added to ip_len in while loop below*/
 
@@ -5204,9 +5144,10 @@ uint32_t __qdf_nbuf_get_tso_info(qdf_device_t osdev, struct sk_buff *skb,
 				curr_seg->seg.num_frags++;
 				skb_proc = skb_proc - tso_frag_len;
 
-				/* increment the TCP sequence number */
+				if (!is_uso)
+					tso_cmn_info.tcp_seq_num +=
+								tso_frag_len;
 
-				tso_cmn_info.tcp_seq_num += tso_frag_len;
 				curr_seg->seg.tso_frags[i].paddr =
 					tso_frag_paddr;
 
@@ -5298,7 +5239,7 @@ uint32_t __qdf_nbuf_get_tso_info(qdf_device_t osdev, struct sk_buff *skb,
 				curr_seg->seg.tso_flags.tcp_seq_num);
 		num_seg--;
 		/* if TCP FIN flag was set, set it in the last segment */
-		if (!num_seg)
+		if (!is_uso && !num_seg)
 			curr_seg->seg.tso_flags.fin = tso_cmn_info.tcphdr->fin;
 
 		qdf_tso_seg_dbg_record(curr_seg, TSOSEG_LOC_GETINFO);
@@ -5390,11 +5331,17 @@ uint32_t __qdf_nbuf_get_tso_num_seg(struct sk_buff *skb)
 	uint8_t skb_nr_frags = skb_shinfo(skb)->nr_frags;
 	uint8_t frags_per_tso = 0;
 	uint32_t skb_frag_len = 0;
-	uint32_t eit_hdr_len = (skb_transport_header(skb)
-			 - skb_mac_header(skb)) + tcp_hdrlen(skb);
+	uint32_t eit_hdr_len = 0;
+	uint16_t l4_hdr_len = 0;
 	skb_frag_t *frag = NULL;
 	int j = 0;
 	uint32_t temp_num_seg = 0;
+
+	/* Check if this is UDP or TCP packet */
+	l4_hdr_len = skb_shinfo(skb)->gso_type & SKB_GSO_UDP_L4 ?
+			sizeof(struct udphdr) : tcp_hdrlen(skb);
+	eit_hdr_len = (skb_transport_header(skb) - skb_mac_header(skb))
+			+ l4_hdr_len;
 
 	/* length of the first chunk of data in the skb minus eit header*/
 	skb_frag_len = skb_headlen(skb) - eit_hdr_len;
@@ -5479,6 +5426,7 @@ uint32_t __qdf_nbuf_get_tso_num_seg(struct sk_buff *skb)
 {
 	uint32_t i, gso_size, tmp_len, num_segs = 0;
 	skb_frag_t *frag = NULL;
+	uint16_t l4_hdr_len = 0;
 
 	/*
 	 * Check if the head SKB or any of frags are allocated in < 0x50000000
@@ -5502,10 +5450,12 @@ uint32_t __qdf_nbuf_get_tso_num_seg(struct sk_buff *skb)
 			goto fail;
 	}
 
-
+	/* Check if this is UDP or TCP packet */
+	l4_hdr_len = skb_shinfo(skb)->gso_type & SKB_GSO_UDP_L4 ?
+			sizeof(struct udphdr) : tcp_hdrlen(skb);
 	gso_size = skb_shinfo(skb)->gso_size;
 	tmp_len = skb->len - ((skb_transport_header(skb) - skb_mac_header(skb))
-			+ tcp_hdrlen(skb));
+			+ l4_hdr_len);
 	while (tmp_len) {
 		num_segs++;
 		if (tmp_len > gso_size)
@@ -5531,6 +5481,7 @@ uint32_t __qdf_nbuf_get_tso_num_seg(struct sk_buff *skb)
 {
 	uint32_t i, gso_size, tmp_len, num_segs = 0;
 	skb_frag_t *frag = NULL;
+	uint16_t l4_hdr_len = 0;
 
 	for (i = 0; i < skb_shinfo(skb)->nr_frags; i++) {
 		frag = &skb_shinfo(skb)->frags[i];
@@ -5539,9 +5490,13 @@ uint32_t __qdf_nbuf_get_tso_num_seg(struct sk_buff *skb)
 			goto fail;
 	}
 
+	/* Check if this is UDP or TCP packet */
+	l4_hdr_len = skb_shinfo(skb)->gso_type & SKB_GSO_UDP_L4 ?
+			sizeof(struct udphdr) : tcp_hdrlen(skb);
+
 	gso_size = skb_shinfo(skb)->gso_size;
 	tmp_len = skb->len - ((skb_transport_header(skb) - skb_mac_header(skb))
-			+ tcp_hdrlen(skb));
+			+ l4_hdr_len);
 	while (tmp_len) {
 		num_segs++;
 		if (tmp_len > gso_size)
@@ -6428,7 +6383,8 @@ unsigned int qdf_nbuf_update_radiotap(struct mon_rx_status *rx_status,
 
 	/* IEEE80211_RADIOTAP_RATE  u8           500kb/s */
 	if (!rx_status->ht_flags && !rx_status->vht_flags &&
-	    !rx_status->he_flags && !rx_status->eht_flags) {
+	    !rx_status->he_flags && !rx_status->eht_flags &&
+	    rx_status->rate) {
 		it_present_val |= (1 << IEEE80211_RADIOTAP_RATE);
 		rtap_buf[rtap_len] = rx_status->rate;
 	} else
@@ -6692,6 +6648,16 @@ unsigned int qdf_nbuf_update_radiotap(struct mon_rx_status *rx_status,
 	qdf_nbuf_push_head(nbuf, rtap_len);
 	qdf_mem_copy(qdf_nbuf_data(nbuf), rtap_buf, rtap_len);
 	return rtap_len;
+}
+
+uint16_t qdf_nbuf_get_radiotap_len(qdf_nbuf_t nbuf)
+{
+	return ieee80211_get_radiotap_len(qdf_nbuf_data(nbuf));
+}
+
+uint8_t *qdf_nbuf_ieee80211_get_dest_mac(qdf_nbuf_t nbuf)
+{
+	return ieee80211_get_DA((struct ieee80211_hdr *)qdf_nbuf_data(nbuf));
 }
 #else
 static unsigned int qdf_nbuf_update_radiotap_vht_flags(

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2019-2020 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -35,6 +35,8 @@
 #include <include/wlan_mlme_cmn.h>
 #include <wlan_vdev_mgr_utils_api.h>
 #include "wlan_policy_mgr_api.h"
+#include <target_if_psoc_timer_tx_ops.h>
+#include <target_if_psoc_wake_lock.h>
 
 void
 tgt_vdev_mgr_reset_response_timer_info(struct wlan_objmgr_psoc *psoc)
@@ -210,6 +212,66 @@ tgt_vdev_mgr_peer_delete_all_response_handler_end:
 	return status;
 }
 
+static QDF_STATUS tgt_vdev_mgr_unified_connect_response_handler(
+				struct wlan_objmgr_psoc *psoc,
+				struct vdev_unified_connect_response *rsp)
+{
+	QDF_STATUS status = QDF_STATUS_SUCCESS;
+	QDF_STATUS evt_status = QDF_STATUS_SUCCESS;
+	struct wlan_objmgr_vdev *vdev = NULL;
+	struct vdev_mlme_obj *vdev_mlme = NULL;
+	uint8_t vdev_id;
+
+	if (!rsp || !psoc) {
+		mlme_err("Invalid input");
+		return QDF_STATUS_E_INVAL;
+	}
+
+	vdev_id = rsp->vdev_id;
+
+	/* Get VDEV object and hold reference throughout the operation */
+	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, vdev_id,
+						    WLAN_VDEV_TARGET_IF_ID);
+	if (!vdev) {
+		mlme_err("vdev:%d Failed to get vdev object", vdev_id);
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	vdev_mlme = wlan_vdev_mlme_get_cmpt_obj(vdev);
+	if (!vdev_mlme) {
+		mlme_err("vdev:%d Failed to get VDEV MLME object", vdev_id);
+		status = QDF_STATUS_E_FAILURE;
+		goto end;
+	}
+
+	target_if_wake_lock_timeout_release(psoc, START_WAKELOCK);
+	target_if_release_vdev_cmd_rt_lock(psoc, vdev_id);
+
+	if (rsp->status == HOST_VDEV_UNIFIED_CONNECT_EVENT_SUCCESS)
+		evt_status = QDF_STATUS_SUCCESS;
+	else if (rsp->status == HOST_VDEV_UNIFIED_CONNECT_EVENT_TIMEOUT)
+		evt_status = QDF_STATUS_E_TIMEOUT;
+	else
+		evt_status = QDF_STATUS_E_FAILURE;
+
+	if ((vdev_mlme->ops) &&
+	    vdev_mlme->ops->mlme_vdev_ext_unified_connect_rsp) {
+		status = vdev_mlme->ops->mlme_vdev_ext_unified_connect_rsp(
+						vdev, rsp, evt_status);
+		if (QDF_IS_STATUS_ERROR(status)) {
+			mlme_err("vdev:%d Component-specific operations failed: %d",
+				 vdev_id, status);
+			goto end;
+		}
+	}
+end:
+	/* Clean up references */
+	if (vdev)
+		wlan_objmgr_vdev_release_ref(vdev, WLAN_VDEV_TARGET_IF_ID);
+
+	return status;
+}
+
 static QDF_STATUS
 tgt_vdev_mgr_offload_bcn_tx_status_event_handler(uint32_t vdev_id,
 						 uint32_t tx_status)
@@ -370,12 +432,76 @@ static inline void tgt_vdev_mgr_reg_quiet_offload(
 	mlme_rx_ops->vdev_mgr_quiet_offload =
 				tgt_vdev_mgr_quiet_offload_handler;
 }
+
+static QDF_STATUS
+tgt_vdev_mgr_unified_disconnect_response(struct wlan_objmgr_psoc *psoc,
+					 struct vdev_unified_disconnect_response *rsp)
+{
+	QDF_STATUS status = QDF_STATUS_E_FAILURE;
+	struct vdev_mlme_obj *vdev_mlme;
+	struct wlan_objmgr_vdev *vdev;
+
+	if (!rsp || !psoc) {
+		mlme_err("Invalid input");
+		return QDF_STATUS_E_INVAL;
+	}
+
+	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, rsp->vdev_id,
+						    WLAN_VDEV_TARGET_IF_ID);
+	if (!vdev) {
+		mlme_err("VDEV is NULL");
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	vdev_mlme = wlan_vdev_mlme_get_cmpt_obj(vdev);
+	if (!vdev_mlme) {
+		mlme_err("VDEV_%d: PSOC_%d VDEV_MLME is NULL", rsp->vdev_id,
+			 wlan_psoc_get_id(psoc));
+		goto tgt_vdev_mgr_unified_disconnect_response_handler_end;
+	}
+
+	if (vdev_mlme->ops && vdev_mlme->ops->mlme_vdev_ext_unified_disconnect_rsp)
+		status = vdev_mlme->ops->mlme_vdev_ext_unified_disconnect_rsp(
+								vdev_mlme,
+								rsp);
+
+tgt_vdev_mgr_unified_disconnect_response_handler_end:
+	wlan_objmgr_vdev_release_ref(vdev, WLAN_VDEV_TARGET_IF_ID);
+	return status;
+}
 #else
 static inline void tgt_vdev_mgr_reg_quiet_offload(
 				struct wlan_lmac_if_mlme_rx_ops *mlme_rx_ops)
 {
 }
+
+static inline QDF_STATUS
+tgt_vdev_mgr_unified_disconnect_response(struct wlan_objmgr_psoc *psoc,
+					 struct vdev_unified_disconnect_response *rsp)
+{
+	return QDF_STATUS_SUCCESS;
+}
 #endif
+
+static inline QDF_STATUS
+tgt_vdev_mgr_oper_res_change_evt_handler(struct wlan_objmgr_vdev *vdev,
+					 struct wlan_bss_op_res *params)
+{
+	QDF_STATUS status = QDF_STATUS_E_FAILURE;
+	struct vdev_mlme_obj *vdev_mlme;
+
+	vdev_mlme = wlan_vdev_mlme_get_cmpt_obj(vdev);
+	if (!vdev_mlme) {
+		mlme_err("VDEV_%d: VDEV_MLME is NULL", wlan_vdev_get_id(vdev));
+		return status;
+	}
+
+	if (vdev_mlme->ops && vdev_mlme->ops->mlme_vdev_op_res_chg_evt)
+		status = vdev_mlme->ops->mlme_vdev_op_res_chg_evt(vdev_mlme,
+								  params);
+
+	return status;
+}
 
 void tgt_vdev_mgr_register_rx_ops(struct wlan_lmac_if_rx_ops *rx_ops)
 {
@@ -393,6 +519,8 @@ void tgt_vdev_mgr_register_rx_ops(struct wlan_lmac_if_rx_ops *rx_ops)
 		tgt_vdev_mgr_delete_response_handler;
 	mlme_rx_ops->vdev_mgr_peer_delete_all_response =
 		tgt_vdev_mgr_peer_delete_all_response_handler;
+	mlme_rx_ops->vdev_mgr_unified_connect_response =
+		tgt_vdev_mgr_unified_connect_response_handler;
 	mlme_rx_ops->psoc_get_vdev_response_timer_info =
 		tgt_vdev_mgr_get_response_timer_info;
 	mlme_rx_ops->vdev_mgr_multi_vdev_restart_resp =
@@ -404,4 +532,8 @@ void tgt_vdev_mgr_register_rx_ops(struct wlan_lmac_if_rx_ops *rx_ops)
 	tgt_psoc_reg_wakelock_info_rx_op(&rx_ops->mops);
 	tgt_vdev_mgr_reg_set_mac_address_response(mlme_rx_ops);
 	tgt_vdev_mgr_reg_quiet_offload(mlme_rx_ops);
+	mlme_rx_ops->vdev_mgr_unified_disconnect_rsp =
+		tgt_vdev_mgr_unified_disconnect_response;
+	mlme_rx_ops->vdev_mgr_oper_res_change_event =
+		tgt_vdev_mgr_oper_res_change_evt_handler;
 }

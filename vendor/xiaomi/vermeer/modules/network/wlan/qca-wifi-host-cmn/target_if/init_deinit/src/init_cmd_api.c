@@ -1,6 +1,7 @@
 /*
  * Copyright (c) 2018-2021 The Linux Foundation. All rights reserved.
  * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -35,6 +36,8 @@
 #include <target_if_reg.h>
 #include <target_if_twt.h>
 #include <cdp_txrx_ctrl.h>
+#include <wlan_nan_api.h>
+#include <wmi_unified_api.h>
 
 /**
  *  init_deinit_alloc_host_mem_chunk() - allocates chunk of memory requested
@@ -478,6 +481,28 @@ init_deinit_set_tdls_mlo_vdev(struct wmi_init_cmd_param *init_param,
 {}
 #endif
 
+#if defined(WLAN_FEATURE_NAN) && defined(FEATURE_WLAN_SUPPORT_NAN_STANDARD_MODE)
+/**
+ * init_deinit_nan_config() - Derive NAN init config
+ *
+ * @psoc: PSOC object
+ * @init_param: Pointer to init param
+ *
+ * Return: void
+ */
+static void
+init_deinit_nan_config(struct wlan_objmgr_psoc *psoc,
+		       struct wmi_init_cmd_param *init_param)
+{
+	init_param->res_cfg->dw_lead_time = wlan_get_nan_init_dw_time(psoc);
+}
+#else
+static inline void
+init_deinit_nan_config(struct wlan_objmgr_psoc *psoc,
+		       struct wmi_init_cmd_param *init_param)
+{}
+#endif
+
 /**
  * init_deinit_set_dp_rx_peer_metadata_ver() - update RX peer metadata
  *                                             version to DP
@@ -509,6 +534,7 @@ void init_deinit_prepare_send_init_cmd(
 	struct wmi_unified *wmi_handle;
 	QDF_STATUS ret_val;
 	uint32_t fw_build_vers_ext;
+	uint8_t peer_metadata_ver = 0;
 
 	if (!tgt_hdl) {
 		target_if_err("target_psoc_info is null");
@@ -582,12 +608,26 @@ void init_deinit_prepare_send_init_cmd(
 	if (wmi_service_enabled(wmi_handle, wmi_service_ext2_msg))
 		init_deinit_derive_afc_dev_type_param(psoc, &init_param);
 
-	if (wmi_service_enabled(wmi_handle, wmi_service_v1a_v1b_supported))
+	if (wmi_service_enabled(wmi_handle,
+				wmi_service_peer_metadata_v2_support)) {
+		peer_metadata_ver =
+			target_psoc_get_target_dp_peer_meta_data_ext_ver(
+								tgt_hdl);
+		info->wlan_res_cfg.dp_peer_meta_data_ext_ver =
+						peer_metadata_ver;
+		target_if_debug("peer_meta_data extended version 0x%x",
+				peer_metadata_ver);
+	} else if (wmi_service_enabled(wmi_handle,
+				       wmi_service_v1a_v1b_supported)) {
+		peer_metadata_ver = CDP_RX_PEER_METADATA_V1_A_B;
 		info->wlan_res_cfg.dp_peer_meta_data_ver =
 					CDP_RX_PEER_METADATA_V1_A_B;
-	else
-		info->wlan_res_cfg.dp_peer_meta_data_ver =
+	} else {
+		peer_metadata_ver =
 			target_psoc_get_target_dp_peer_meta_data_ver(tgt_hdl);
+		info->wlan_res_cfg.dp_peer_meta_data_ver =
+						peer_metadata_ver;
+	}
 
 	if (!wmi_service_enabled(wmi_handle,
 				 wmi_service_apf_data_offload_support_enabled))
@@ -595,7 +635,9 @@ void init_deinit_prepare_send_init_cmd(
 
 	/* notify DP rx peer metadata version */
 	init_deinit_set_dp_rx_peer_metadata_ver(
-			psoc, info->wlan_res_cfg.dp_peer_meta_data_ver);
+				psoc, peer_metadata_ver);
+
+	init_deinit_nan_config(psoc, &init_param);
 
 	init_deinit_set_tdls_mlo_vdev(&init_param, wmi_handle);
 
@@ -605,7 +647,21 @@ void init_deinit_prepare_send_init_cmd(
 
 	target_if_set_num_max_mlo_link(psoc, info);
 
-	wmi_unified_init_cmd_send(wmi_handle, &init_param);
+	if (wmi_service_enabled(wmi_handle,
+				wmi_service_conc_2vdev_dcs_stats_support)) {
+		info->wlan_res_cfg.conc_2vdev_dcs_stats_support = true;
+		target_if_debug("Two vdev DCS stats enabled");
+	}
+
+	if (wmi_service_enabled(wmi_handle,
+				wmi_service_smd_bss_transition_support)) {
+		info->wlan_res_cfg.smd_bss_transition_support = true;
+		target_if_debug("SMD BSS transition is supported");
+	}
+
+	ret_val = wmi_unified_init_cmd_send(wmi_handle, &init_param);
+	if (QDF_IS_STATUS_SUCCESS(ret_val))
+		wmi_set_init_cmd_sent(wmi_handle);
 
 	/* Set Max scans allowed */
 	target_if_scan_set_max_active_scans(psoc,

@@ -169,6 +169,90 @@ struct wlan_dp_intf*
 dp_get_intf_by_macaddr(struct wlan_dp_psoc_context *dp_ctx,
 		       struct qdf_mac_addr *addr);
 
+#ifdef WLAN_DP_AFFINITY_OVERRIDE_FEATURE
+
+/*
+ * +----------------+----------------+----------------+-------------+----------+
+ * | Bit Range      |  31 ... 24     |  23 ... 16     |  15 ... 8   |  7 ... 0 |
+ * +----------------+----------------+----------------+-------------+----------+
+ * | Affinity Type  | NAPI Thread    | DP Rx Thread   | TX Compl IRQ| RX IRQ   |
+ * +----------------+----------------+----------------+-------------+----------+
+ * | Field bits     | [0-7]          | [0-7]          | [0-7]       | [0-7]    |
+ * | Cluster Config | [2:0]          | [2:0]          | [2:0]       | [2:0]    |
+ * | CPU Mask       | [7:3]          | [7:3]          | [7:3]       | [7:3]    |
+ * +----------------+----------------+----------------+-------------+----------+
+ *
+ * Legend:
+ * - Each 8-bit field encodes affinity.
+ * - Bits [2:0] (3 bits): Cluster config (values 0–7).
+ * - Bits [7:3] (5 bits): CPU mask within selected cluster (values 0–31).
+ */
+
+/* Macros for extracting affinity fields from 32 bit affinity mask*/
+#define AFFINITY_BIT_MASK	 0xFF
+#define CLUSTER_CONFIG_SHIFT     0
+#define CLUSTER_CONFIG_MASK      0x07
+#define CPU_CONFIG_SHIFT         3
+#define CPU_CONFIG_MASK          0x1F
+
+#define GET_AFFINITY(mask, shift) \
+	(((mask) >> (shift)) & AFFINITY_BIT_MASK)
+#define GET_CLUSTER_CONFIG(affinity) \
+	(((affinity) >> CLUSTER_CONFIG_SHIFT) & CLUSTER_CONFIG_MASK)
+#define GET_CPU_CONFIG(affinity) \
+	(((affinity) >> CPU_CONFIG_SHIFT) & CPU_CONFIG_MASK)
+
+/**
+ * wlan_dp_affn_override_handler() - Function to set affinities according to
+ * DP affinity override threshold levels
+ * @dp_ctx: handle to DP context
+ * @total_packets: Total Tx and Rx packets
+ *
+ * The function sets the affinities according to throughput level
+ * and next vote level.
+ *
+ * Return: None
+ */
+void wlan_dp_affn_override_handler(
+	struct wlan_dp_psoc_context *dp_ctx,
+	uint64_t total_packets);
+
+/**
+ * wlan_dp_cfg_is_affn_override_enabled() - Get DP affn override enabled flag
+ * @dp_cfg: soc configuration context
+ *
+ * Return: true if enabled, false otherwise.
+ */
+static inline
+bool wlan_dp_cfg_is_affn_override_enabled(struct wlan_dp_psoc_cfg *dp_cfg)
+{
+	return dp_cfg->dp_affn_override_enabled;
+}
+
+/**
+ * dp_affn_override_init() - Function to initialize dp affinity override
+ * parameters based on ini for various thresholds
+ * @psoc: psoc context
+ *
+ * Return: None
+ */
+void dp_affn_override_init(struct wlan_objmgr_psoc *psoc);
+#else
+static inline
+bool wlan_dp_cfg_is_affn_override_enabled(struct wlan_dp_psoc_cfg *dp_cfg)
+{
+	return false;
+}
+
+static inline void wlan_dp_affn_override_handler(
+	struct wlan_dp_psoc_context *dp_ctx,
+	uint64_t total_packets)
+{}
+
+static inline void dp_affn_override_init(struct wlan_objmgr_psoc *psoc)
+{}
+#endif /*WLAN_DP_AFFINITY_OVERRIDE_FEATURE*/
+
 #ifdef WLAN_FEATURE_FILS_SK_SAP
 /**
  * dp_get_hlp_by_peeraddr() - API to Get HLP node from MAC address
@@ -196,12 +280,13 @@ QDF_STATUS dp_get_hlp_peer_state(struct wlan_dp_intf *dp_intf,
  * dp_softap_handle_hlp() - API to handle HLP msg received from upper layer
  * @dp_intf: DP interface
  * @addr: MAC address of Peer
+ * @nbuf: nbuf pointer
  *
  * Return: QDF_STATUS status in case of success else return error
  */
 
 QDF_STATUS dp_softap_handle_hlp(struct wlan_dp_intf *dp_intf,
-				struct qdf_mac_addr *addr);
+				struct qdf_mac_addr *addr, qdf_nbuf_t nbuf);
 
 /**
  * dp_softap_hlp_init() - API to initialise context for hlp
@@ -232,7 +317,9 @@ dp_get_hlp_peer_state(struct wlan_dp_intf *dp_intf, struct qdf_mac_addr *addr)
 }
 
 static inline QDF_STATUS
-dp_softap_handle_hlp(struct wlan_dp_intf *dp_intf, struct qdf_mac_addr *addr)
+dp_softap_handle_hlp(struct wlan_dp_intf *dp_intf,
+		     struct qdf_mac_addr *addr,
+		     qdf_nbuf_t nbuf)
 {
 	return QDF_STATUS_E_FAILURE;
 }
@@ -385,6 +472,15 @@ QDF_STATUS __wlan_dp_runtime_resume(ol_txrx_soc_handle soc, uint8_t pdev_id);
  * Return: QDF_STATUS
  */
 QDF_STATUS __wlan_dp_bus_suspend(ol_txrx_soc_handle soc, uint8_t pdev_id);
+
+/**
+ * __wlan_dp_fisa_suspend() - FISA suspend DP handler
+ * @soc: CDP SoC handle
+ * @pdev_id: DP PDEV ID
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS __wlan_dp_fisa_suspend(ol_txrx_soc_handle soc, uint8_t pdev_id);
 
 /**
  * __wlan_dp_bus_resume() - BUS resume DP handler
@@ -903,15 +999,6 @@ QDF_STATUS dp_get_arp_stats_event_handler(struct wlan_objmgr_psoc *psoc,
 
 void dp_trace_init(struct wlan_objmgr_psoc *psoc);
 
-/**
- * dp_set_dump_dp_trace() - set DP trace dump level
- * @cmd_type : command type
- * @count: count
- *
- * Return: None
- */
-void dp_set_dump_dp_trace(uint16_t cmd_type, uint16_t count);
-
 #ifdef WLAN_FEATURE_DP_BUS_BANDWIDTH
 #define DP_BUS_BW_CFG(bus_bw_cfg)	bus_bw_cfg
 #define DP_BUS_BW_GET_RX_LVL(dp_ctx)	(dp_ctx)->cur_rx_level
@@ -1229,6 +1316,19 @@ wlan_dp_rx_aggr_dis_req(struct wlan_dp_intf *dp_intf,
 }
 #endif
 
+#ifdef WLAN_FEATURE_TSF_UPLINK_DELAY
+/**
+ * wlan_dp_dump_periodic_custom_stats_enable_req() - Enable/disable dump
+ *						     periodic custom stats
+ * @dp_link: DP link handle
+ * @enable: Enable/disable dump periodic custom stats
+ *
+ * Return: None
+ */
+void wlan_dp_dump_periodic_custom_stats_enable_req(struct wlan_dp_link *dp_link,
+						   bool enable);
+#endif
+
 #ifdef IPA_OFFLOAD
 static inline bool
 wlan_dp_check_is_ring_ipa_rx(ol_txrx_soc_handle soc, uint8_t ring_id)
@@ -1371,6 +1471,23 @@ wlan_dp_find_dl_flow(struct wlan_dp_psoc_context *dp_ctx,
 		     uint32_t flow_tuple_hash)
 {
 	return NULL;
+}
+#endif
+
+#ifdef DP_FEATURE_DIRECT_REFILL
+static inline bool dp_direct_refill_adjust_dyn_rsc_mgmt(qdf_device_t qdf_ctx,
+							bool dyn_rx_buf_alloc)
+{
+	if (dyn_rx_buf_alloc && pld_is_direct_refill_supported(qdf_ctx->dev))
+		return true;
+
+	return false;
+}
+#else
+static inline bool dp_direct_refill_adjust_dyn_rsc_mgmt(qdf_device_t qdf_ctx,
+							bool dyn_rx_buf_alloc)
+{
+	return dyn_rx_buf_alloc;
 }
 #endif
 

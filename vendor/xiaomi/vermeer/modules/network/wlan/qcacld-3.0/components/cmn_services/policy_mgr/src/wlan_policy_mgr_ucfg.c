@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2018-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -120,8 +120,6 @@ static QDF_STATUS policy_mgr_init_cfg(struct wlan_objmgr_psoc *psoc)
 		cfg_get(psoc, CFG_FORCE_1X1_FEATURE);
 	cfg->sta_sap_scc_on_dfs_chnl =
 		cfg_get(psoc, CFG_STA_SAP_SCC_ON_DFS_CHAN);
-	cfg->sap_only_allow_sta_dfs_indoor_chan =
-		cfg_get(psoc, CFG_SAP_ONLY_ALLOW_STA_DFS_INDOOR_CHAN);
 
 	/*
 	 * Override concurrency sta+sap indoor flag to true if global indoor
@@ -140,6 +138,8 @@ static QDF_STATUS policy_mgr_init_cfg(struct wlan_objmgr_psoc *psoc)
 		cfg_get(psoc, CFG_STA_SAP_SCC_ON_LTE_COEX_CHAN);
 	cfg->sap_mandatory_chnl_enable =
 		cfg_get(psoc, CFG_ENABLE_SAP_MANDATORY_CHAN_LIST);
+	cfg->force_sap_20mhz_cc_id =
+		cfg_get(psoc, CFG_FORCE_SAP_20MHZ_CC_ID_ENABLE);
 	cfg->mark_indoor_chnl_disable =
 		cfg_get(psoc, CFG_MARK_INDOOR_AS_DISABLE_FEATURE);
 	cfg->go_force_scc = cfg_get(psoc, CFG_P2P_GO_ENABLE_FORCE_SCC);
@@ -150,6 +150,8 @@ static QDF_STATUS policy_mgr_init_cfg(struct wlan_objmgr_psoc *psoc)
 		cfg_get(psoc, CFG_SAP_DEFAULT_BW_FOR_RESTART);
 	cfg->move_sap_go_1st_on_dfs_sta_csa =
 		cfg_get(psoc, CFG_MOVE_SAP_GO_1ST_ON_DFS_STA_CSA);
+	cfg->cfg_sta_indoor_ch_peer_scc = 0;
+	cfg->cfg_sta_dfs_ch_peer_scc = false;
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -331,6 +333,14 @@ QDF_STATUS ucfg_policy_mgr_get_sap_mandt_chnl(struct wlan_objmgr_psoc *psoc,
 					      uint8_t *sap_mandt_chnl)
 {
 	return policy_mgr_get_sap_mandt_chnl(psoc, sap_mandt_chnl);
+}
+
+bool ucfg_policy_mgr_get_sap_force_20mhz_for_country_id(
+						struct wlan_objmgr_psoc *psoc,
+						struct wlan_objmgr_vdev *vdev,
+						qdf_freq_t freq)
+{
+	return policy_mgr_get_sap_force_20mhz_for_country_id(psoc, vdev, freq);
 }
 
 QDF_STATUS

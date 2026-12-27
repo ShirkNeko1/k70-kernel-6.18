@@ -30,6 +30,8 @@
 #include "wlan_mlme_api.h"
 #include "wlan_wfa_tgt_if_tx_api.h"
 #include "wlan_action_oui_main.h"
+#include "wlan_action_oui_api.h"
+#include "wlan_action_oui_ucfg_api.h"
 #include "wlan_t2lm_api.h"
 #include "wlan_cm_main_api.h"
 #include "wlan_cm_public_struct.h"
@@ -105,6 +107,8 @@
 #define CM_DBS_SBS_ACTIVE_PERCENTAGE 10
 #define CM_EMLSR_ACTIVE_PERCENTAGE 5
 #define CM_MAX_ACTIVE_LINK_CONSIDER_IN_MLO_SCORE 6
+#define CM_UHR_CAP_WEIGHTAGE 2
+
 /*
  * This macro give percentage value of security_weightage to be used as per
  * security Eg if AP security is WPA 10% will be given for AP.
@@ -122,7 +126,8 @@
 
 #define CM_BEST_CANDIDATE_MAX_BSS_SCORE (CM_BEST_CANDIDATE_MAX_WEIGHT * 100)
 #define CM_AVOID_CANDIDATE_NON_ML_MIN_SCORE 1
-#define CM_AVOID_CANDIDATE_ML_MIN_SCORE 2
+#define CM_AVOID_CANDIDATE_NON_ML_EHT_MIN_SCORE 2
+#define CM_AVOID_CANDIDATE_ML_MIN_SCORE 3
 
 #define CM_GET_SCORE_PERCENTAGE(value32, bw_index) \
 	QDF_GET_BITS(value32, (8 * (bw_index)), 8)
@@ -152,32 +157,49 @@ SNR_DB_TO_BIT_PER_TONE_LUT[DB_NUM] = {0, 171, 212, 262, 323, 396, 484,
 
 #ifdef WLAN_FEATURE_11BE_MLO
 static bool
-cm_is_mlo_entry(struct scan_cache_entry *bss1, struct scan_cache_entry *bss2)
+cm_phy_mode_better(struct scan_cache_entry *bss1, struct scan_cache_entry *bss2)
 {
-	if (bss1->ie_list.multi_link_bv &&
-	    !bss2->ie_list.multi_link_bv)
+	/* Check if bss1 has MLO IE and greater number of links */
+	if (bss1->ie_list.multi_link_bv && !bss2->ie_list.multi_link_bv) {
 		return true;
-	else
+	} else if (!bss1->ie_list.multi_link_bv &&
+		   bss2->ie_list.multi_link_bv) {
 		return false;
+	} else if (bss1->ie_list.multi_link_bv &&
+		   bss2->ie_list.multi_link_bv) {
+		if (bss1->ml_info.num_links > bss2->ml_info.num_links)
+			return true;
+		return false;
+	}
+
+	/* Check if bss1 has better phy mode */
+	if (bss1->phy_mode > bss2->phy_mode)
+		return true;
+
+	return false;
 }
 #else
 static inline bool
-cm_is_mlo_entry(struct scan_cache_entry *bss1, struct scan_cache_entry *bss2)
+cm_phy_mode_better(struct scan_cache_entry *bss1, struct scan_cache_entry *bss2)
 {
+	if (bss1->phy_mode > bss2->phy_mode)
+		return true;
+
 	return false;
 }
 #endif
 
-static bool cm_is_better_bss(struct scan_cache_entry *bss1,
-			     struct scan_cache_entry *bss2)
+bool cm_is_better_bss(struct scan_cache_entry *bss1,
+		      struct scan_cache_entry *bss2)
 {
-	if (bss1->bss_score > bss2->bss_score)
+	if (bss1->entry_scores.bss_score > bss2->entry_scores.bss_score)
 		return true;
-	else if (bss1->bss_score == bss2->bss_score) {
+	else if (bss1->entry_scores.bss_score == bss2->entry_scores.bss_score) {
 		if (bss1->rssi_raw > bss2->rssi_raw)
 			return true;
+		/* If same bssid check for MLO links and phymode */
 		if (qdf_is_macaddr_equal(&bss1->bssid, &bss2->bssid))
-			return cm_is_mlo_entry(bss1, bss2);
+			return cm_phy_mode_better(bss1, bss2);
 	}
 
 	return false;
@@ -616,7 +638,11 @@ static uint32_t cm_get_sta_nss(struct wlan_objmgr_psoc *psoc,
 #ifdef WLAN_FEATURE_11BE_MLO_ADV_FEATURE
 static uint32_t wlan_cm_get_min_score(struct scan_cache_entry *entry)
 {
-	if (!entry->ie_list.multi_link_bv)
+	/* Add more score for EHT without ml IE than HE or lower phy_mode */
+	if (IS_WLAN_PHYMODE_EHT(entry->phy_mode) &&
+	    !entry->ie_list.multi_link_bv)
+		return CM_AVOID_CANDIDATE_NON_ML_EHT_MIN_SCORE;
+	else if (!entry->ie_list.multi_link_bv)
 		return CM_AVOID_CANDIDATE_NON_ML_MIN_SCORE;
 	/* Add more weigh for candidate with partner link */
 	return CM_AVOID_CANDIDATE_ML_MIN_SCORE +
@@ -1318,6 +1344,27 @@ cm_calculate_etp(struct wlan_objmgr_psoc *psoc,
 	return estimated_throughput_mbps;
 }
 
+static void cm_adjust_nss_for_ht_only_mode(struct wlan_objmgr_psoc *psoc,
+					   bool is_ht_intersect,
+					   bool is_vht_intersect,
+					   bool is_he_intersect,
+					   uint8_t *vdev_2g_nss,
+					   uint8_t *vdev_5g_nss)
+{
+	QDF_STATUS status;
+	uint8_t tx_nss, rx_nss;
+
+	if (!is_ht_intersect || is_vht_intersect || is_he_intersect)
+		return;
+
+	status = policy_mgr_fetch_min_nss_across_hw_modes(psoc,
+							  &tx_nss, &rx_nss);
+	if (QDF_IS_STATUS_SUCCESS(status)) {
+		*vdev_2g_nss = QDF_MIN(*vdev_2g_nss, tx_nss);
+		*vdev_5g_nss = QDF_MIN(*vdev_5g_nss, tx_nss);
+	}
+}
+
 static uint32_t
 cm_calculate_etp_score(struct wlan_objmgr_psoc *psoc,
 		       struct scan_cache_entry *entry,
@@ -1325,7 +1372,7 @@ cm_calculate_etp_score(struct wlan_objmgr_psoc *psoc,
 		       enum MLO_TYPE bss_mlo_type, uint8_t ml_flag)
 {
 	enum phy_ch_width ch_width;
-	uint32_t nss;
+	uint8_t nss, vdev_2g_nss, vdev_5g_nss, ap_nss;
 	bool is_he_intersect = false;
 	bool is_vht_intersect = false;
 	bool is_ht_intersect = false;
@@ -1344,10 +1391,20 @@ cm_calculate_etp_score(struct wlan_objmgr_psoc *psoc,
 		is_vht_intersect = true;
 	if (phy_config->ht_cap && entry->ie_list.htcap)
 		is_ht_intersect = true;
+
+	vdev_2g_nss = phy_config->vdev_nss_24g;
+	vdev_5g_nss = phy_config->vdev_nss_5g;
+	cm_adjust_nss_for_ht_only_mode(psoc, is_ht_intersect,
+				       is_vht_intersect, is_he_intersect,
+				       &vdev_2g_nss, &vdev_5g_nss);
+
 	nss = cm_get_sta_nss(psoc, entry->channel.chan_freq,
-			     phy_config->vdev_nss_24g,
-			     phy_config->vdev_nss_5g);
-	nss = QDF_MIN(nss, entry->nss);
+			     vdev_2g_nss, vdev_5g_nss);
+	ap_nss = QDF_MIN(nss, entry->nss);
+
+	if (entry->score_arbitrators.valid_flag &
+	    BIT(WLAN_BSS_SCORE_ARBITRATOR_NSS_BITPOS))
+		ap_nss = QDF_MIN(ap_nss, entry->score_arbitrators.nss);
 	ch_width = cm_calculate_bandwidth(entry, phy_config);
 
 	/* Initialize default ETP params */
@@ -1382,7 +1439,7 @@ cm_calculate_etp_score(struct wlan_objmgr_psoc *psoc,
 	 */
 	score = cm_calculate_etp(psoc, entry,
 				 &etp_param,
-				 nss,
+				 ap_nss,
 				 ch_width,
 				 is_ht_intersect,
 				 is_vht_intersect,
@@ -1449,7 +1506,6 @@ bool wlan_cm_is_eht_allowed_for_current_security(struct wlan_objmgr_psoc *psoc,
 	QDF_STATUS status;
 	struct security_info *neg_sec_info;
 	uint32_t oem_eht_cfg = 0x0;
-	uint32_t eht_open_crypto_cfg = 0x0;
 	bool mlie_present;
 
 	status = wlan_mlme_is_rf_test_mode_enabled(psoc, &rf_test_mode);
@@ -1462,23 +1518,6 @@ bool wlan_cm_is_eht_allowed_for_current_security(struct wlan_objmgr_psoc *psoc,
 		return true;
 	}
 
-	status = wlan_mlme_get_eht_mlo_crypto_config(psoc, &eht_open_crypto_cfg);
-	if (QDF_IS_STATUS_ERROR(status)) {
-		mlme_rl_nofl_err("EHT mlo crypto cfg get failed");
-		return false;
-	}
-	neg_sec_info = &entry->neg_sec_info;
-	if (!entry->ie_list.rsn) {
-		mlme_debug(QDF_MAC_ADDR_FMT ": RSN IE not present",
-			   QDF_MAC_ADDR_REF(entry->bssid.bytes));
-		if (WLAN_CRYPTO_IS_OPEN(neg_sec_info->authmodeset) && eht_open_crypto_cfg) {
-			mlme_debug("AP crypto allow %d, ini config %d",
-					neg_sec_info->authmodeset, eht_open_crypto_cfg);
-			return true;
-		}
-		return false;
-	}
-
 	/* Get the OEM EHT configuration. */
 	status = wlan_mlme_get_oem_eht_mlo_config(psoc, &oem_eht_cfg);
 	if (QDF_IS_STATUS_ERROR(status)) {
@@ -1486,12 +1525,22 @@ bool wlan_cm_is_eht_allowed_for_current_security(struct wlan_objmgr_psoc *psoc,
 		return false;
 	}
 
+	//#ifdef OPLUS_BUG_STABILITY
+	if (!entry->ie_list.rsn) {
+		mlme_debug(QDF_MAC_ADDR_FMT ": RSN IE not present, is allowed: %d",
+			   QDF_MAC_ADDR_REF(entry->bssid.bytes), WLAN_CRYPTO_NONE_OEM_EHT_CFG_ALLOWED(oem_eht_cfg));
+		return WLAN_CRYPTO_NONE_OEM_EHT_CFG_ALLOWED(oem_eht_cfg);
+	}
+	//#endif /* OPLUS_BUG_STABILITY */
+
 	/* Check if the AP is ML capable or not */
 	mlie_present = entry->ie_list.multi_link_bv ? true : false;
 
 	/* Fail if ML IE not present and requests for mlo connection */
 	if (!mlie_present && is_mlo_connect)
 		return false;
+
+	neg_sec_info = &entry->neg_sec_info;
 
 	if (neg_sec_info->rsn_gen_selected == RSNO_GEN_WIFI6) {
 		mlme_debug(QDF_MAC_ADDR_FMT ":MLO is not allowed for RSNO1 connection",
@@ -1676,6 +1725,59 @@ static uint16_t cm_get_puncture_bw(struct scan_cache_entry *entry)
 static bool cm_get_su_beam_former(struct scan_cache_entry *entry)
 {
 	return false;
+}
+#endif
+
+#ifdef WLAN_FEATURE_11BN
+static void cm_set_default_uhr_weights(struct scoring_cfg *score_cfg)
+{
+	score_cfg->weight_config.uhr_caps_weightage = CM_UHR_CAP_WEIGHTAGE;
+}
+
+static void cm_init_uhr_score_config(struct wlan_objmgr_psoc *psoc,
+				     struct scoring_cfg *score_cfg,
+				     uint32_t *total_weight)
+{
+	score_cfg->weight_config.uhr_caps_weightage =
+				cfg_get(psoc, CFG_SCORING_UHR_CAPS_WEIGHTAGE);
+	*total_weight += score_cfg->weight_config.uhr_caps_weightage;
+}
+
+static int cm_calculate_uhr_score(struct wlan_objmgr_psoc *psoc,
+				  struct scan_cache_entry *entry,
+				  struct scoring_cfg *score_config,
+				  struct psoc_phy_config *phy_config,
+				  uint8_t prorated_pcnt)
+{
+	int32_t uhr_caps_score;
+	struct weight_cfg *weight_config;
+
+	if (!phy_config->uhr_cap || !entry->ie_list.uhrcap)
+		return 0;
+
+	weight_config = &score_config->weight_config;
+	uhr_caps_score = prorated_pcnt * weight_config->uhr_caps_weightage;
+
+	return uhr_caps_score;
+}
+#else
+static void cm_set_default_uhr_weights(struct scoring_cfg *score_cfg)
+{
+}
+
+static void cm_init_uhr_score_config(struct wlan_objmgr_psoc *psoc,
+				     struct scoring_cfg *score_cfg,
+				     uint32_t *total_weight)
+{}
+
+static inline
+int cm_calculate_uhr_score(struct wlan_objmgr_psoc *psoc,
+			   struct scan_cache_entry *entry,
+			   struct scoring_cfg *score_config,
+			   struct psoc_phy_config *phy_config,
+			   uint8_t prorated_pcnt)
+{
+	return 0;
 }
 #endif
 
@@ -2071,7 +2173,7 @@ static int cm_calculate_mlo_bss_score(struct wlan_objmgr_psoc *psoc,
 	assoc_score =
 		cm_calculate_bss_score(psoc, pdev, entry, pcl_chan_weight,
 				       NULL, scan_list, LINK_SCORE | ASSOC_LINK);
-	entry->ml_info.link_score = assoc_score;
+	entry->entry_scores.link_score = assoc_score;
 
 	assoc_band_score = cm_get_band_score(entry->channel.chan_freq,
 					     score_params);
@@ -2084,13 +2186,8 @@ static int cm_calculate_mlo_bss_score(struct wlan_objmgr_psoc *psoc,
 						&entry->ml_info.mld_mac_addr);
 		if (entry_partner[i])
 			freq[i] = entry_partner[i]->channel.chan_freq;
-                else
+		else
 			freq[i] = link[i].freq;
-		if (num_partner_links > 1 && mlo_support_link_num < 3 &&
-				!is_freq_dbs_or_sbs(psoc, freq[i], freq_entry)) {
-			mlme_nofl_debug("freq %d %d can't be MLMR", freq[i], freq_entry);
-			continue;
-		}
 
 		if (num_partner_links > 1 &&
 		    mlo_support_link_num < 3 &&
@@ -2104,7 +2201,8 @@ static int cm_calculate_mlo_bss_score(struct wlan_objmgr_psoc *psoc,
 				cm_calculate_bss_score(psoc, pdev, entry_partner[i],
 						       pcl_chan_weight,
 						       NULL, scan_list, LINK_SCORE);
-			entry_partner[i]->ml_info.link_score = link_score[i];
+			entry_partner[i]->entry_scores.link_score =
+								link_score[i];
 
 			rssi[i] = entry_partner[i]->rssi_raw;
 			ch_width[i] = cm_get_ch_width(entry_partner[i],
@@ -2205,7 +2303,7 @@ static int cm_calculate_mlo_bss_score(struct wlan_objmgr_psoc *psoc,
 		best_total_score += CM_ASSOC_INK_BEST_BOOST;
 	}
 
-	entry->ml_info.ml_bss_score = best_total_score;
+	entry->entry_scores.ml_bss_score = best_total_score;
 
 	/*
 	 * Select extra-active partner links if support >2 mlo active links,
@@ -2475,12 +2573,13 @@ cm_check_and_update_bssid_hint_entry_bss_score(struct scan_cache_entry *entry,
 	if (!bssid_hint || !qdf_is_macaddr_equal(bssid_hint, &entry->bssid))
 		return false;
 
-	entry->bss_score = entry->bss_score + CM_BEST_CANDIDATE_MAX_BSS_SCORE;
+	entry->entry_scores.bss_score =
+	     entry->entry_scores.bss_score + CM_BEST_CANDIDATE_MAX_BSS_SCORE;
 	mlme_nofl_debug("%s("QDF_MAC_ADDR_FMT" freq %d): rssi %d BSSID hint given, give max score %d",
 			IS_ASSOC_LINK(ml_flag) ? "Candidate" : "Partner",
 			QDF_MAC_ADDR_REF(entry->bssid.bytes),
 			entry->channel.chan_freq, entry->rssi_raw,
-			entry->bss_score);
+			entry->entry_scores.bss_score);
 	return true;
 }
 
@@ -2501,7 +2600,7 @@ static void cm_vendor_specific_boost(struct wlan_objmgr_psoc *psoc,
 				     enum MLO_TYPE bss_mlo_type)
 {
 	int per_link_boost;
-	int32_t score = entry->bss_score;
+	int32_t score = entry->entry_scores.bss_score;
 
 	if (!entry->ie_list.multi_link_bv) {
 		mlme_debug(QDF_MAC_ADDR_FMT "entry with mlo type %d",
@@ -2530,9 +2629,10 @@ static void cm_vendor_specific_boost(struct wlan_objmgr_psoc *psoc,
 	}
 
 	if (entry->ml_info.num_links >= ONE_LINK)
-		entry->bss_score += per_link_boost * entry->ml_info.num_links;
+		entry->entry_scores.bss_score +=
+			per_link_boost * entry->ml_info.num_links;
 	else
-		entry->bss_score += per_link_boost;
+		entry->entry_scores.bss_score += per_link_boost;
 }
 
 /**
@@ -2559,8 +2659,9 @@ static void cm_mlo_score_boost(struct weight_cfg *weight_config,
 		boost_pct = LINK_BOOST;
 	boost_pct += CM_GET_SCORE_PERCENTAGE(weight_config->mlo_weightage,
 					     mlo_type);
-	entry->bss_score = entry->bss_score * boost_pct / 100 +
-			   entry->bss_score;
+	entry->entry_scores.bss_score =
+		entry->entry_scores.bss_score * boost_pct / 100 +
+		entry->entry_scores.bss_score;
 }
 
 #else
@@ -2661,13 +2762,17 @@ static int cm_calculate_bss_score(struct wlan_objmgr_psoc *psoc,
 	struct wlan_ie_hecaps *he_cap;
 	struct scoring_cfg *score_config;
 	struct weight_cfg *weight_config;
-	uint32_t sta_nss;
+	uint8_t sta_nss, vdev_2g_nss, vdev_5g_nss;
+	uint8_t ap_nss;
 	struct psoc_mlme_obj *mlme_psoc_obj;
 	struct psoc_phy_config *phy_config;
 	uint32_t eht_score;
 	enum MLO_TYPE bss_mlo_type;
 	int ml_score = 0;
 	bool rsno = false;
+	bool is_he_intersect = false, is_vht_intersect = false;
+	bool is_ht_intersect = false;
+	int32_t uhr_score;
 
 	mlme_psoc_obj = wlan_psoc_mlme_get_cmpt_obj(psoc);
 	if (!mlme_psoc_obj)
@@ -2681,7 +2786,7 @@ static int cm_calculate_bss_score(struct wlan_objmgr_psoc *psoc,
 	if (score_config->vendor_roam_score_algorithm) {
 		score = cm_calculate_etp_score(psoc, entry, phy_config,
 					       bss_mlo_type, ml_flag);
-		entry->bss_score = score;
+		entry->entry_scores.bss_score = score;
 		if (bss_mlo_type > SLO && bss_mlo_type < MLO_TYPE_MAX)
 			cm_sort_vendor_algo_mlo_bss_entry(psoc, entry,
 							  phy_config, scan_list,
@@ -2698,7 +2803,7 @@ static int cm_calculate_bss_score(struct wlan_objmgr_psoc *psoc,
 		mlme_nofl_debug("Candidate score("QDF_MAC_ADDR_FMT" freq %d): rssi %d score %d, mlo type %d",
 				QDF_MAC_ADDR_REF(entry->bssid.bytes),
 				entry->channel.chan_freq,
-				entry->rssi_raw, entry->bss_score,
+				entry->rssi_raw, entry->entry_scores.bss_score,
 				bss_mlo_type);
 
 		return score;
@@ -2740,6 +2845,15 @@ static int cm_calculate_bss_score(struct wlan_objmgr_psoc *psoc,
 		score += ml_score;
 	}
 
+	if (phy_config->he_cap && entry->ie_list.hecap)
+		is_he_intersect = true;
+	if ((phy_config->vht_cap || phy_config->vht_24G_cap) &&
+	    (entry->ie_list.vhtcap ||
+	     WLAN_REG_IS_6GHZ_CHAN_FREQ(entry->channel.chan_freq)))
+		is_vht_intersect = true;
+	if (phy_config->ht_cap && entry->ie_list.htcap)
+		is_ht_intersect = true;
+
 	/*
 	 * Check if the given entry matches with the BSSID Hint after
 	 * calculating ML Scores as the cm_calculate_ml_scores() also sorts
@@ -2760,29 +2874,24 @@ static int cm_calculate_bss_score(struct wlan_objmgr_psoc *psoc,
 	 * these weightage to the same by default to match
 	 * with 2.4/5 GHZ APs where HT, VHT is supported
 	 */
-	if (phy_config->ht_cap && (entry->ie_list.htcap ||
-	    WLAN_REG_IS_6GHZ_CHAN_FREQ(entry->channel.chan_freq)))
-		ht_score = prorated_pcnt *
-				weight_config->ht_caps_weightage;
+	if (is_ht_intersect ||
+	    WLAN_REG_IS_6GHZ_CHAN_FREQ(entry->channel.chan_freq))
+		ht_score = prorated_pcnt * weight_config->ht_caps_weightage;
 	score += ht_score;
 
-	if (WLAN_REG_IS_24GHZ_CH_FREQ(entry->channel.chan_freq)) {
-		if (phy_config->vht_24G_cap)
-			is_vht = true;
-	} else if (phy_config->vht_cap) {
+	if (WLAN_REG_IS_24GHZ_CH_FREQ(entry->channel.chan_freq) &&
+	    phy_config->vht_24G_cap)
 		is_vht = true;
-	}
+	else if (phy_config->vht_cap)
+		is_vht = true;
 
 	/* Add VHT score to 6 GHZ AP to match with 2.4/5 GHZ APs */
-	if (is_vht && (entry->ie_list.vhtcap ||
-	    WLAN_REG_IS_6GHZ_CHAN_FREQ(entry->channel.chan_freq)))
-		vht_score = prorated_pcnt *
-				 weight_config->vht_caps_weightage;
+	if (is_vht && is_vht_intersect)
+		vht_score = prorated_pcnt * weight_config->vht_caps_weightage;
 	score += vht_score;
 
-	if (phy_config->he_cap && entry->ie_list.hecap)
-		he_score = prorated_pcnt *
-			   weight_config->he_caps_weightage;
+	if (is_he_intersect)
+		he_score = prorated_pcnt * weight_config->he_caps_weightage;
 	score += he_score;
 
 	good_rssi_threshold =
@@ -2838,16 +2947,26 @@ static int cm_calculate_bss_score(struct wlan_objmgr_psoc *psoc,
 							&sae_pk_cap_present);
 	score += sae_pk_score;
 
+	vdev_2g_nss = phy_config->vdev_nss_24g;
+	vdev_5g_nss = phy_config->vdev_nss_5g;
+	cm_adjust_nss_for_ht_only_mode(psoc, is_ht_intersect,
+				       is_vht_intersect, is_he_intersect,
+				       &vdev_2g_nss, &vdev_5g_nss);
+
 	sta_nss = cm_get_sta_nss(psoc, entry->channel.chan_freq,
-				 phy_config->vdev_nss_24g,
-				 phy_config->vdev_nss_5g);
+				 vdev_2g_nss, vdev_5g_nss);
 
 	/*
 	 * If station support nss as 2*2 but AP support NSS as 1*1,
 	 * this AP will be given half weight compare to AP which are having
 	 * NSS as 2*2.
 	 */
-	nss_score = cm_calculate_nss_score(psoc, score_config, entry->nss,
+	ap_nss = entry->nss;
+	if (entry->score_arbitrators.valid_flag &
+	    BIT(WLAN_BSS_SCORE_ARBITRATOR_NSS_BITPOS))
+		ap_nss = entry->score_arbitrators.nss;
+
+	nss_score = cm_calculate_nss_score(psoc, score_config, ap_nss,
 					   prorated_pcnt, sta_nss);
 	score += nss_score;
 
@@ -2864,10 +2983,15 @@ static int cm_calculate_bss_score(struct wlan_objmgr_psoc *psoc,
 					   prorated_pcnt);
 	score += eht_score;
 
+	uhr_score = cm_calculate_uhr_score(psoc, entry, score_config,
+					   phy_config,
+					   prorated_pcnt);
+	score += uhr_score;
+
 	if (!(IS_LINK_SCORE(ml_flag))) {
-		entry->bss_score = score;
+		entry->entry_scores.bss_score = score;
 		cm_mlo_score_boost(weight_config, entry, bss_mlo_type);
-		score = entry->bss_score;
+		score = entry->entry_scores.bss_score;
 	}
 
 	if (util_scan_entry_wifi6_rsno(entry) ||
@@ -2907,8 +3031,8 @@ static int cm_calculate_bss_score(struct wlan_objmgr_psoc *psoc,
 	return score;
 }
 
-static void cm_list_insert_sorted(qdf_list_t *scan_list,
-				  struct scan_cache_node *scan_entry)
+void cm_list_insert_sorted(qdf_list_t *scan_list,
+			   struct scan_cache_node *scan_entry)
 {
 	qdf_list_node_t *cur_node = NULL, *next_node = NULL;
 	struct scan_cache_node *curr_entry;
@@ -2994,13 +3118,13 @@ cm_update_bss_score_for_mac_addr_matching(struct scan_cache_node *scan_entry,
 				QDF_MAC_ADDR_REF(
 				scan_entry_bssid->bytes),
 				scan_entry->entry->channel.chan_freq);
-		scan_entry->entry->bss_score =
+		scan_entry->entry->entry_scores.bss_score =
 			CM_BEST_CANDIDATE_MAX_BSS_SCORE;
 	}
 }
 
 #ifdef WLAN_FEATURE_11BE_MLO_ADV_FEATURE
-void cm_print_candidate_list(qdf_list_t *candidate_list)
+void cm_print_candidate_list(qdf_list_t *candidate_list, bool print_updated)
 {
 	struct scan_cache_node *scan_entry = NULL;
 	qdf_list_node_t *cur_node = NULL, *next_node = NULL;
@@ -3018,7 +3142,8 @@ void cm_print_candidate_list(qdf_list_t *candidate_list)
 	}
 
 	scan_entry = qdf_container_of(cur_node, struct scan_cache_node, node);
-	mlme_nofl_debug("Sorted candidate list for SSID: "QDF_SSID_FMT,
+	mlme_nofl_debug("%s Sorted candidate list for SSID: "QDF_SSID_FMT,
+			print_updated ? "New updated" : "",
 			QDF_SSID_REF(scan_entry->entry->ssid.length,
 			scan_entry->entry->ssid.ssid));
 	while (cur_node) {
@@ -3037,14 +3162,16 @@ void cm_print_candidate_list(qdf_list_t *candidate_list)
 					     QDF_MAC_ADDR_REF(link[i].link_addr.bytes),
 					     link[i].freq, link[i].link_id,
 					     link[i].is_valid_link);
-		mlme_nofl_debug("Candidate(" QDF_MAC_ADDR_FMT " %s freq %d self_link_id %d): %s bss_score %d ",
+		mlme_nofl_debug("Candidate(" QDF_MAC_ADDR_FMT " %s freq %d phy %d rssi %d self_link_id %d): %s bss_score %d ",
 			       QDF_MAC_ADDR_REF(scan_entry->entry->bssid.bytes),
 			       scan_entry->entry->ie_list.multi_link_bv ? "MLO" :
 			       "NON MLO",
 			       scan_entry->entry->channel.chan_freq,
+			       scan_entry->entry->phy_mode,
+			       scan_entry->entry->rssi_raw,
 			       scan_entry->entry->ml_info.self_link_id,
 			       log_str,
-			       scan_entry->entry->bss_score);
+			       scan_entry->entry->entry_scores.bss_score);
 		cur_node = next_node;
 		next_node = NULL;
 		memset(log_str, 0, sizeof(*log_str));
@@ -3219,13 +3346,14 @@ cm_add_11_ax_candidate(struct wlan_objmgr_pdev *pdev,
 {};
 #endif
 
-static bool cm_is_slo_candidate_allowed(struct wlan_objmgr_psoc *psoc,
-					struct scan_cache_entry *scan_entry)
+bool cm_is_slo_candidate_allowed(struct wlan_objmgr_psoc *psoc,
+				 struct scan_cache_entry *scan_entry)
 {
 	struct action_oui_search_attr attr = {0};
 
 	attr.ie_data = util_scan_entry_ie_data(scan_entry);
 	attr.ie_length = util_scan_entry_ie_len(scan_entry);
+	attr.mac_addr = scan_entry->bssid.bytes;
 
 	if (wlan_action_oui_search(psoc, &attr,
 				   ACTION_OUI_RESTRICT_MAX_MLO_LINKS)) {
@@ -3238,15 +3366,104 @@ static bool cm_is_slo_candidate_allowed(struct wlan_objmgr_psoc *psoc,
 	return true;
 }
 
-static void cm_validate_partner_links(struct wlan_objmgr_psoc *psoc,
-				      struct scoring_cfg *score_config,
-				      struct scan_cache_entry *entry,
-				      qdf_list_t *scan_list, bool allow_scan)
+/**
+ * cm_check_for_partner_link_in_scan_list() - Check if partner link exists in
+ * scan list
+ * @pdev: Pointer to pdev object
+ * @entry: Pointer to scan cache entry
+ * @orig_filter: original scan filter params
+ * @link_info: Pointer to partner link information
+ *
+ * This function checks if a partner link exists in the scan cache by creating
+ * a filter with the link's MAC address and MLD address, then querying the scan
+ * cache. It also checks for common AKM with other links within same MLD.
+ *
+ * Return: true if partner link is found in scan cache, false otherwise
+ */
+static bool
+cm_check_for_partner_link_in_scan_list(struct wlan_objmgr_pdev *pdev,
+				       struct scan_cache_entry *entry,
+				       struct scan_filter *orig_filter,
+				       struct partner_link_info *link_info)
 {
+	struct scan_filter *scan_filter;
+	qdf_list_t *list = NULL;
+	struct scan_cache_node *first_node = NULL;
+	qdf_list_node_t *cur_node = NULL;
+	bool is_present = false;
+
+	scan_filter = qdf_mem_malloc(sizeof(*scan_filter));
+	if (!scan_filter) {
+		mlme_err("Failed to allocate memory for scan filter");
+		return is_present;
+	}
+
+	scan_filter->num_of_bssid = 1;
+	scan_filter->match_mld_addr = true;
+	qdf_copy_macaddr(&scan_filter->mld_addr,
+			 &entry->ml_info.mld_mac_addr);
+	scan_filter->match_link_id = true;
+	scan_filter->link_id = link_info->link_id;
+	qdf_mem_copy(scan_filter->bssid_list[0].bytes,
+		     link_info->link_addr.bytes,
+		     sizeof(struct qdf_mac_addr));
+
+	scan_filter->authmodeset = orig_filter->authmodeset;
+	scan_filter->ucastcipherset = orig_filter->ucastcipherset;
+	scan_filter->key_mgmt = orig_filter->key_mgmt;
+	scan_filter->mcastcipherset = orig_filter->mcastcipherset;
+	scan_filter->mgmtcipherset = orig_filter->mgmtcipherset;
+	scan_filter->pmf_cap = orig_filter->pmf_cap;
+	mlme_debug("Add crypto params to scan filter, auth mode: %d",
+		   scan_filter->authmodeset);
+	list = scm_get_scan_result(pdev, scan_filter);
+	qdf_mem_free(scan_filter);
+	if (!list || (list && !qdf_list_size(list))) {
+		mlme_err("Scan entry for bssid: "QDF_MAC_ADDR_FMT" not found",
+			 QDF_MAC_ADDR_REF(link_info->link_addr.bytes));
+		goto done;
+	}
+
+	if (qdf_list_peek_front(list, &cur_node) != QDF_STATUS_SUCCESS) {
+		mlme_err("Failed to peek front of the list");
+		goto done;
+	}
+
+	first_node = qdf_container_of(cur_node, struct scan_cache_node,
+				      node);
+
+	if (first_node && first_node->entry) {
+		if (wlan_scan_entries_contain_cmn_akm(entry,
+						      first_node->entry)) {
+			is_present = true;
+			mlme_debug("Partner link present in scan list");
+		}
+	}
+
+done:
+	if (list)
+		scm_purge_scan_results(list);
+
+	return is_present;
+}
+
+static void cm_validate_partner_links(struct wlan_objmgr_pdev *pdev,
+				      struct scan_cache_entry *entry,
+				      qdf_list_t *scan_list,
+				      struct scan_filter *filter,
+				      bool allow_mbssid_scan)
+{
+	struct wlan_objmgr_psoc *psoc;
 	uint8_t idx;
 	struct scan_cache_entry *partner_entry;
 	struct partner_link_info *link_info;
 	struct wlan_objmgr_peer *peer;
+
+	psoc = wlan_pdev_get_psoc(pdev);
+	if (!psoc) {
+		mlme_err("psoc NULL");
+		return;
+	}
 
 	for (idx = 0; idx < entry->ml_info.num_links; idx++) {
 		link_info = &entry->ml_info.link_info[idx];
@@ -3275,14 +3492,26 @@ static void cm_validate_partner_links(struct wlan_objmgr_psoc *psoc,
 					     &entry->ml_info.mld_mac_addr);
 		if (!partner_entry) {
 			/**
+			 * If the partner link is present in scan cache, keep
+			 * this link valid.
+			 */
+			if (cm_check_for_partner_link_in_scan_list(pdev, entry,
+								   filter,
+								   link_info))
+				continue;
+
+			/**
 			 * If scan is already done and if the candidate is
 			 * part of MBSSID set's non-Tx BSSID, then clear the
 			 * partner links which don't have any scan entry.
 			 */
+			mlme_debug("Allow scan: %d", allow_mbssid_scan);
 			if (entry->mbssid_info.profile_num &&
-			    !(allow_scan &&
-			      score_config->scan_nontx_search_thresh))
+			    !allow_mbssid_scan) {
+				mlme_debug("Set non-tx BSS link " QDF_MAC_ADDR_FMT " as invalid",
+					   QDF_MAC_ADDR_REF(link_info->link_addr.bytes));
 				link_info->is_valid_link = false;
+			}
 			continue;
 		}
 
@@ -3301,6 +3530,7 @@ static void cm_validate_partner_links(struct wlan_objmgr_psoc *psoc,
  * cm_mlo_generate_candidate_list() - generate candidate list
  * @pdev: pdev object
  * @candidate_list: candidate list
+ * @filter: scan filter params
  * @allow_scan: Is scan allowed for this connect request
  *
  * For any candidate list this api generates all possible unique
@@ -3328,6 +3558,7 @@ static void cm_validate_partner_links(struct wlan_objmgr_psoc *psoc,
  */
 static void cm_mlo_generate_candidate_list(struct wlan_objmgr_pdev *pdev,
 					   qdf_list_t *candidate_list,
+					   struct scan_filter *filter,
 					   bool allow_scan)
 {
 	struct wlan_objmgr_psoc *psoc;
@@ -3338,7 +3569,7 @@ static void cm_mlo_generate_candidate_list(struct wlan_objmgr_pdev *pdev,
 	struct scan_cache_node *tmp_scan_node, *scan_node;
 	struct scan_cache_entry *tmp_scan_entry, *scan_entry;
 	uint8_t max_link_cnt, num_link, cur_valid_partners, cur_valid_bitmap;
-	bool allow_slo_candidate, remove_curr_candidate;
+	bool allow_slo_candidate, remove_curr_candidate, allow_mbssid_scan;
 	uint8_t gen_bmap, i, gen_link_cnt;
 
 	psoc = wlan_pdev_get_psoc(pdev);
@@ -3388,9 +3619,11 @@ static void cm_mlo_generate_candidate_list(struct wlan_objmgr_pdev *pdev,
 			goto add_11ax;
 		}
 
+		allow_mbssid_scan = allow_scan &
+					score_config->scan_nontx_search_thresh;
 		/* Validate the partner links */
-		cm_validate_partner_links(psoc, score_config, scan_entry,
-					  candidate_list, allow_scan);
+		cm_validate_partner_links(pdev, scan_entry, candidate_list,
+					  filter, allow_mbssid_scan);
 
 		if (!allow_slo_candidate)
 			goto next;
@@ -3460,6 +3693,8 @@ static void cm_mlo_generate_candidate_list(struct wlan_objmgr_pdev *pdev,
 
 			tmp_scan_entry->ml_info.num_links = gen_link_cnt;
 			tmp_scan_node->entry = tmp_scan_entry;
+			tmp_scan_entry->score_arbitrators =
+				scan_entry->score_arbitrators;
 			qdf_list_insert_after(candidate_list,
 					      &tmp_scan_node->node,
 					      &scan_node->node);
@@ -3526,6 +3761,7 @@ static void cm_eliminate_invalid_candidate(struct wlan_objmgr_psoc *psoc,
 #else
 static inline void cm_mlo_generate_candidate_list(struct wlan_objmgr_pdev *pdev,
 						  qdf_list_t *candidate_list,
+						  struct scan_filter *filter,
 						  bool allow_scan)
 {
 }
@@ -3535,11 +3771,11 @@ static void cm_eliminate_invalid_candidate(struct wlan_objmgr_psoc *psoc,
 {
 }
 
-static inline void cm_validate_partner_links(struct wlan_objmgr_psoc *psoc,
+static inline void cm_validate_partner_links(struct wlan_objmgr_pdev *pdev,
 					     struct scoring_cfg *score_config,
 					     struct scan_cache_entry *entry,
 					     qdf_list_t *scan_list,
-					     bool allow_scan)
+					     bool allow_mbssid_scan)
 {
 }
 
@@ -3565,23 +3801,94 @@ static void cm_dec_score_for_mcc(struct wlan_objmgr_psoc *psoc,
 		return;
 
 	sta_sap_mcc_score = score_params->weight_config.sta_sap_mcc_weightage;
-	entry->bss_score = entry->bss_score * sta_sap_mcc_score / 100;
+	entry->entry_scores.bss_score =
+		entry->entry_scores.bss_score * sta_sap_mcc_score / 100;
 	min_score = wlan_cm_get_min_score(entry);
 	/* If it less than min score, update it to min score */
-	if (entry->bss_score < min_score)
-		entry->bss_score = min_score;
+	if (entry->entry_scores.bss_score < min_score)
+		entry->entry_scores.bss_score = min_score;
 
 	mlme_nofl_debug("Candidate("QDF_MAC_ADDR_FMT" freq %d): rssi %d, is causing MCC, update score to %d",
 			 QDF_MAC_ADDR_REF(entry->bssid.bytes),
 			 entry->channel.chan_freq,
-			 entry->rssi_raw, entry->bss_score);
+			 entry->rssi_raw, entry->entry_scores.bss_score);
+}
+
+/**
+ * cm_fill_oui_based_nss_arbitrator() - Fill OUI-based NSS arbitrator info
+ * @psoc: psoc object
+ * @scan_list: candidate list
+ *
+ * This function populates the bss_scoring_arbitrators structure in each
+ * scan cache entry with OUI-based NSS control information from action_oui
+ * module. This allows BSS scoring to consider vendor-specific NSS restrictions.
+ *
+ * Return: void
+ */
+static void cm_fill_oui_based_nss_arbitrator(struct wlan_objmgr_psoc *psoc,
+					     qdf_list_t *scan_list)
+{
+	struct scan_cache_node *scan_node;
+	qdf_list_node_t *cur_node = NULL, *next_node = NULL;
+	struct scan_cache_entry *entry;
+	struct action_oui_search_attr attr = {0};
+	uint8_t tx_nss, rx_nss;
+
+	if (!scan_list || qdf_list_empty(scan_list))
+		return;
+
+	if (qdf_list_peek_front(scan_list, &cur_node) != QDF_STATUS_SUCCESS) {
+		mlme_err("Failed to get front of scan list");
+		return;
+	}
+
+	while (cur_node) {
+		qdf_list_peek_next(scan_list, cur_node, &next_node);
+		scan_node = qdf_container_of(cur_node, struct scan_cache_node,
+					     node);
+		entry = scan_node->entry;
+
+		if (!entry) {
+			cur_node = next_node;
+			next_node = NULL;
+			continue;
+		}
+
+		/* Initialize arbitrator structure */
+		qdf_mem_zero(&entry->score_arbitrators,
+			     sizeof(entry->score_arbitrators));
+
+		entry->score_arbitrators.valid_flag |=
+				(1 << WLAN_BSS_SCORE_ARBITRATOR_NSS_BITPOS);
+
+		/* Set up search attributes for action_oui lookup */
+		attr.ie_data = util_scan_entry_vendor(entry);
+		attr.ie_length = attr.ie_data ?
+			(util_scan_entry_ie_len(entry) -
+			 (attr.ie_data - util_scan_entry_ie_data(entry))) : 0;
+		attr.mac_addr = entry->bssid.bytes;
+
+		/* Initialize with AP's NSS */
+		tx_nss = entry->nss;
+		rx_nss = entry->nss;
+
+		wlan_mlme_determine_allowed_nss(psoc, &attr,
+						&tx_nss, &rx_nss);
+
+		/* Store the result */
+		entry->score_arbitrators.nss = QDF_MIN(entry->nss,
+						       tx_nss);
+
+		cur_node = next_node;
+		next_node = NULL;
+	}
 }
 
 void wlan_cm_calculate_bss_score(struct wlan_objmgr_pdev *pdev,
 				 struct pcl_freq_weight_list *pcl_lst,
 				 qdf_list_t *scan_list,
-				 struct qdf_mac_addr *bssid_hint,
-				 struct qdf_mac_addr *self_mac, bool allow_scan)
+				 struct scan_filter *filter,
+				 struct qdf_mac_addr *self_mac, uint32_t flag)
 {
 	struct scan_cache_node *scan_entry;
 	qdf_list_node_t *cur_node = NULL, *next_node = NULL;
@@ -3596,6 +3903,7 @@ void wlan_cm_calculate_bss_score(struct wlan_objmgr_pdev *pdev,
 	struct scan_cache_node *force_connect_candidate = NULL;
 	bool are_all_candidate_denylisted = true;
 	bool is_rssi_bad = false;
+	struct qdf_mac_addr bssid_hint;
 
 	psoc = wlan_pdev_get_psoc(pdev);
 
@@ -3614,7 +3922,7 @@ void wlan_cm_calculate_bss_score(struct wlan_objmgr_pdev *pdev,
 
 	score_config = &mlme_psoc_obj->psoc_cfg.score_config;
 	config = &mlme_psoc_obj->psoc_cfg.phy_config;
-
+	qdf_copy_macaddr(&bssid_hint, &filter->bssid_hint);
 	mlme_nofl_debug("Self caps: HT %d VHT %d HE %d EHT %d VHT_24Ghz %d BF cap %d bw_above_20_24ghz %d bw_above_20_5ghz %d 2.4G NSS %d 5G NSS %d",
 			config->ht_cap, config->vht_cap,
 			config->he_cap, config->eht_cap, config->vht_24G_cap,
@@ -3622,7 +3930,11 @@ void wlan_cm_calculate_bss_score(struct wlan_objmgr_pdev *pdev,
 			config->bw_above_20_5ghz, config->vdev_nss_24g,
 			config->vdev_nss_5g);
 
-	cm_mlo_generate_candidate_list(pdev, scan_list, allow_scan);
+	cm_fill_oui_based_nss_arbitrator(psoc, scan_list);
+
+	cm_mlo_generate_candidate_list(pdev, scan_list, filter,
+				       QDF_HAS_PARAM(flag,
+						     CM_SCAN_SSID_ALLOWED));
 
 	/* calculate score for each AP */
 	if (qdf_list_peek_front(scan_list, &cur_node) != QDF_STATUS_SUCCESS) {
@@ -3637,7 +3949,7 @@ void wlan_cm_calculate_bss_score(struct wlan_objmgr_pdev *pdev,
 					      node);
 
 		is_rssi_bad = cm_is_bad_rssi_entry(scan_entry->entry,
-						   score_config, bssid_hint);
+						   score_config, &bssid_hint);
 
 		assoc_allowed = cm_is_assoc_allowed(mlme_psoc_obj,
 						    scan_entry->entry);
@@ -3670,7 +3982,7 @@ void wlan_cm_calculate_bss_score(struct wlan_objmgr_pdev *pdev,
 		     CM_DLM_REMOVE)) {
 			cm_calculate_bss_score(psoc, pdev, scan_entry->entry,
 					       pcl_chan_weight,
-					       bssid_hint,
+					       &bssid_hint,
 					       scan_list, ASSOC_LINK);
 
 			/* Update MCC score for non DBS HW */
@@ -3679,13 +3991,13 @@ void wlan_cm_calculate_bss_score(struct wlan_objmgr_pdev *pdev,
 						     scan_entry->entry);
 		} else if (denylist_action == CM_DLM_AVOID) {
 			/* add min score so that it is added back in the end */
-			scan_entry->entry->bss_score =
+			scan_entry->entry->entry_scores.bss_score =
 				wlan_cm_get_min_score(scan_entry->entry);
 			mlme_nofl_debug("Candidate("QDF_MAC_ADDR_FMT" freq %d): rssi %d, is in Avoidlist, give min score %d",
 					QDF_MAC_ADDR_REF(scan_entry->entry->bssid.bytes),
 					scan_entry->entry->channel.chan_freq,
 					scan_entry->entry->rssi_raw,
-					scan_entry->entry->bss_score);
+					scan_entry->entry->entry_scores.bss_score);
 		} else {
 			mlme_nofl_debug("Candidate("QDF_MAC_ADDR_FMT" freq %d): denylist_action %d",
 					QDF_MAC_ADDR_REF(scan_entry->entry->bssid.bytes),
@@ -3779,7 +4091,9 @@ void wlan_cm_calculate_bss_score(struct wlan_objmgr_pdev *pdev,
 
 	cm_eliminate_invalid_candidate(psoc, scan_list);
 
-	cm_print_candidate_list(scan_list);
+	/* Print only if fresh candidate is requested */
+	if (!QDF_HAS_PARAM(flag, CM_UPDATE_CANDIDATE_REQ))
+		cm_print_candidate_list(scan_list, false);
 }
 
 #if defined(WLAN_FEATURE_11BE_MLO_ADV_FEATURE) && defined(FEATURE_DENYLIST_MGR)
@@ -3809,15 +4123,15 @@ void cm_update_dlm_mlo_score(struct wlan_objmgr_pdev *pdev,
 						pdev, scan_entry->entry);
 		min_score = wlan_cm_get_min_score(scan_entry->entry);
 		if (denylist_action == CM_DLM_AVOID &&
-		    scan_entry->entry->bss_score != min_score) {
-			scan_entry->entry->bss_score = min_score;
+		    scan_entry->entry->entry_scores.bss_score != min_score) {
+			scan_entry->entry->entry_scores.bss_score = min_score;
 
 			mlme_nofl_debug("Candidate("QDF_MAC_ADDR_FMT" freq %d): rssi %d, is in Avoidlist, give min score %d",
 					QDF_MAC_ADDR_REF(
 						scan_entry->entry->bssid.bytes),
 					scan_entry->entry->channel.chan_freq,
 					scan_entry->entry->rssi_raw,
-					scan_entry->entry->bss_score);
+					scan_entry->entry->entry_scores.bss_score);
 
 			/* Remove node from current location to add node back */
 			status = qdf_list_remove_node(scan_list, cur_node);
@@ -3899,6 +4213,28 @@ wlan_cm_get_mlo_allowed_bss_links(struct wlan_objmgr_psoc *psoc,
 	mlme_debug("number of allowed BSS links: %d", num_links);
 
 	return num_links;
+}
+
+void
+wlan_cm_clear_mlo_allowed_bss_links(struct wlan_objmgr_psoc *psoc)
+{
+	struct psoc_mlme_obj *mlme_psoc_obj;
+	struct psoc_mlo_config *psoc_mlo_cfg = NULL;
+
+	mlme_psoc_obj = wlan_psoc_mlme_get_cmpt_obj(psoc);
+	if (!mlme_psoc_obj)
+		return;
+
+	psoc_mlo_cfg = &mlme_psoc_obj->psoc_cfg.mlo_config;
+	if (!psoc_mlo_cfg) {
+		mlme_debug("psoc mlo config is NULL");
+		return;
+	}
+
+	qdf_mem_set(psoc_mlo_cfg, sizeof(psoc_mlo_cfg), 0);
+
+	mlme_debug("Clear the allowed BSS links: %d",
+		   mlme_psoc_obj->psoc_cfg.mlo_config.num_links);
 }
 #endif
 
@@ -4006,6 +4342,31 @@ bool wlan_cm_get_check_6ghz_security(struct wlan_objmgr_psoc *psoc)
 }
 #endif
 
+void wlan_cm_set_check_6ghz_security_on_connect(struct wlan_objmgr_psoc *psoc,
+						bool value)
+{
+	struct psoc_mlme_obj *mlme_psoc_obj;
+
+	mlme_psoc_obj = wlan_psoc_mlme_get_cmpt_obj(psoc);
+	if (!mlme_psoc_obj)
+		return;
+
+	mlme_psoc_obj->psoc_cfg.score_config.check_6ghz_security_on_connect = value;
+
+	mlme_debug("Set check_6ghz_security_on_connect to %d", value);
+}
+
+bool wlan_cm_get_check_6ghz_security_on_connect(struct wlan_objmgr_psoc *psoc)
+{
+	struct psoc_mlme_obj *mlme_psoc_obj;
+
+	mlme_psoc_obj = wlan_psoc_mlme_get_cmpt_obj(psoc);
+	if (!mlme_psoc_obj)
+		return false;
+
+	return mlme_psoc_obj->psoc_cfg.score_config.check_6ghz_security_on_connect;
+}
+
 void wlan_cm_set_standard_6ghz_conn_policy(struct wlan_objmgr_psoc *psoc,
 					   bool value)
 {
@@ -4083,6 +4444,8 @@ static void cm_fill_6ghz_params(struct wlan_objmgr_psoc *psoc,
 {
 	/* Allow all security in 6Ghz by default */
 	score_cfg->check_6ghz_security = cfg_get(psoc, CFG_CHECK_6GHZ_SECURITY);
+	score_cfg->check_6ghz_security_on_connect =
+			cfg_get(psoc, CFG_CHECK_6GHZ_SECURITY_ON_CONNECT);
 	score_cfg->key_mgmt_mask_6ghz =
 				cfg_get(psoc, CFG_6GHZ_ALLOWED_AKM_MASK);
 }
@@ -4255,6 +4618,24 @@ static void cm_init_nss_weight_per_index(struct wlan_objmgr_psoc *psoc,
 }
 #endif
 
+#ifdef WLAN_FEATURE_11BN_SMD
+static void cm_init_smd_score_config(struct wlan_objmgr_psoc *psoc,
+				     struct scoring_cfg *score_cfg,
+				     uint32_t *total_weight)
+{
+	score_cfg->weight_config.smd_weightage =
+		cfg_get(psoc, CFG_SCORING_SMD_WEIGHTAGE);
+
+	*total_weight += score_cfg->weight_config.smd_weightage;
+}
+#else
+static void cm_init_smd_score_config(struct wlan_objmgr_psoc *psoc,
+				     struct scoring_cfg *score_cfg,
+				     uint32_t *total_weight)
+{
+}
+#endif /* WLAN_FEATURE_11BN_SMD */
+
 #ifdef WLAN_FEATURE_11BE_MLO
 static inline void
 cm_fill_num_nontx_to_scan_from_top(struct scoring_cfg *score_cfg)
@@ -4324,6 +4705,8 @@ void wlan_cm_init_score_config(struct wlan_objmgr_psoc *psoc,
 			score_cfg->weight_config.sta_sap_mcc_weightage;
 
 	cm_init_mlo_score_config(psoc, score_cfg, &total_weight);
+	cm_init_uhr_score_config(psoc, score_cfg, &total_weight);
+	cm_init_smd_score_config(psoc, score_cfg, &total_weight);
 
 	/*
 	 * If configured weights are greater than max weight,
@@ -4360,6 +4743,7 @@ void wlan_cm_init_score_config(struct wlan_objmgr_psoc *psoc,
 		score_cfg->weight_config.sta_sap_mcc_weightage =
 						CM_STA_SAP_MCC_WEIGHTAGE;
 		cm_set_default_mlo_weights(score_cfg);
+		cm_set_default_uhr_weights(score_cfg);
 	}
 
 	score_cfg->rssi_score.best_rssi_threshold =

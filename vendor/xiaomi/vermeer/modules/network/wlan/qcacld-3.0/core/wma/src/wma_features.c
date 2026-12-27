@@ -83,6 +83,13 @@
 #include "wlan_cp_stats_mc_defs.h"
 
 #include "wlan_pmo_wow.h"
+#ifdef OPLUS_FEATURE_CONN_POWER_MONITOR
+//add for  connectivity power monitor
+#include <linux/workqueue.h>
+#include <linux/miscdevice.h>
+#include <linux/fs.h>
+#endif /* OPLUS_FEATURE_CONN_POWER_MONITOR */
+
 /**
  * WMA_SET_VDEV_IE_SOURCE_HOST - Flag to identify the source of VDEV SET IE
  * command. The value is 0x0 for the VDEV SET IE WMI commands from mobile
@@ -98,7 +105,11 @@
 #define ADDBA_TXAGGR_SIZE_512 512
 #define ADDBA_TXAGGR_SIZE_BERYLLIUM 1024
 
+#ifndef OPLUS_FEATURE_CONN_POWER_MONITOR
 static bool is_wakeup_event_console_logs_enabled = false;
+#else
+static bool is_wakeup_event_console_logs_enabled = true;
+#endif /* OPLUS_FEATURE_CONN_POWER_MONITOR */
 
 void wma_set_wakeup_logs_to_console(bool value)
 {
@@ -782,6 +793,43 @@ QDF_STATUS wma_process_dhcp_ind(WMA_HANDLE handle,
 					    &peer_set_param_fp);
 }
 
+#if defined(WLAN_FEATURE_11BN)
+static enum wlan_phymode
+wma_uhr_chan_phy_mode(uint32_t freq, uint8_t dot11_mode, uint16_t bw_val,
+		      enum phy_ch_width chan_width)
+{
+	if (dot11_mode == MLME_DOT11_MODE_11BN ||
+	    dot11_mode == MLME_DOT11_MODE_11BN_ONLY) {
+		if (wlan_reg_is_24ghz_ch_freq(freq)) {
+			if (bw_val == 20)
+				return WLAN_PHYMODE_11BNG_UHR20;
+			else if (bw_val == 40)
+				return WLAN_PHYMODE_11BNG_UHR40;
+		} else {
+			if (bw_val == 20)
+				return WLAN_PHYMODE_11BNA_UHR20;
+			else if (bw_val == 40)
+				return WLAN_PHYMODE_11BNA_UHR40;
+			else if (bw_val == 80)
+				return WLAN_PHYMODE_11BNA_UHR80;
+			else if (chan_width == CH_WIDTH_160MHZ)
+				return WLAN_PHYMODE_11BNA_UHR160;
+			else if (chan_width == CH_WIDTH_320MHZ)
+				return WLAN_PHYMODE_11BNA_UHR320;
+		}
+	}
+
+	return WLAN_PHYMODE_AUTO;
+}
+#else
+static enum wlan_phymode
+wma_uhr_chan_phy_mode(uint32_t freq, uint8_t dot11_mode, uint16_t bw_val,
+		      enum phy_ch_width chan_width)
+{
+	return WLAN_PHYMODE_AUTO;
+}
+#endif
+
 #if defined(WLAN_FEATURE_11BE)
 static enum wlan_phymode
 wma_eht_chan_phy_mode(uint32_t freq, uint8_t dot11_mode, uint16_t bw_val,
@@ -884,12 +932,23 @@ enum wlan_phymode wma_chan_phy_mode(uint32_t freq, enum phy_ch_width chan_width,
 				else if (40 == bw_val)
 					phymode = WLAN_PHYMODE_11AXG_HE40;
 				break;
-			default:
-				phymode = wma_eht_chan_phy_mode(
+			case MLME_DOT11_MODE_11BE:
+			case MLME_DOT11_MODE_11BE_ONLY:
+				phymode = wma_eht_chan_phy_mode(freq,
+								dot11_mode,
+								bw_val,
+								chan_width);
+				break;
+			case MLME_DOT11_MODE_11BN:
+			case MLME_DOT11_MODE_11BN_ONLY:
+				phymode = wma_uhr_chan_phy_mode(
 							freq,
 							dot11_mode,
 							bw_val,
 							chan_width);
+				break;
+			default:
+				phymode = WLAN_PHYMODE_AUTO;
 				break;
 			}
 		}
@@ -944,12 +1003,23 @@ enum wlan_phymode wma_chan_phy_mode(uint32_t freq, enum phy_ch_width chan_width,
 				else if (CH_WIDTH_80P80MHZ == chan_width)
 					phymode = WLAN_PHYMODE_11AXA_HE80_80;
 				break;
-			default:
-				phymode = wma_eht_chan_phy_mode(
+			case MLME_DOT11_MODE_11BE:
+			case MLME_DOT11_MODE_11BE_ONLY:
+				phymode = wma_eht_chan_phy_mode(freq,
+								dot11_mode,
+								bw_val,
+								chan_width);
+				break;
+			case MLME_DOT11_MODE_11BN:
+			case MLME_DOT11_MODE_11BN_ONLY:
+				phymode = wma_uhr_chan_phy_mode(
 							freq,
 							dot11_mode,
 							bw_val,
 							chan_width);
+				break;
+			default:
+				phymode = WLAN_PHYMODE_AUTO;
 				break;
 			}
 		}
@@ -1346,7 +1416,7 @@ static uint8_t *
 wma_parse_ch_switch_wrapper_ie(uint8_t *ch_wr_ie, uint8_t sub_ele_id,
 			       uint8_t ie_extn_id)
 {
-	uint8_t len = 0, sub_ele_len = 0;
+	int16_t len = 0, sub_ele_len = 0;
 	struct ie_header *ele;
 	struct extn_ie_header *extn_ie;
 
@@ -1359,7 +1429,7 @@ wma_parse_ch_switch_wrapper_ie(uint8_t *ch_wr_ie, uint8_t sub_ele_id,
 	len = ele->ie_len;
 	ele = (struct ie_header *)(ch_wr_ie + sizeof(struct ie_header));
 
-	while (len > 0) {
+	while (len >= sizeof(struct ie_header)) {
 		sub_ele_len = sizeof(struct ie_header) + ele->ie_len;
 		if (sub_ele_len > len) {
 			wma_debug("invalid sub element len :%d id:%d ie len:%d",
@@ -1519,7 +1589,7 @@ static bool handle_csa_standby_link(wmi_csa_event_fixed_param *csa_event,
 				    struct wlan_objmgr_pdev *pdev)
 {
 	struct mlo_link_info *link_info;
-	struct wlan_mlo_dev_context *mldev;
+	struct wlan_mlo_dev_context *mldev = NULL;
 	uint8_t mld_addr[QDF_MAC_ADDR_SIZE];
 	struct csa_offload_params csa_param = {0};
 	struct mlo_link_bss_params params = {0};
@@ -1626,7 +1696,7 @@ static int fill_peer_mac_addr(wmi_csa_event_fixed_param *csa_event,
 	uint8_t link_addr[QDF_MAC_ADDR_SIZE];
 	uint8_t link_id;
 	struct mlo_link_info *link_info;
-	struct wlan_mlo_dev_context *mldev;
+	struct wlan_mlo_dev_context *mldev = NULL;
 
 	WMI_MAC_ADDR_TO_CHAR_ARRAY(&csa_event->mld_mac_address,
 				   &mld_addr[0]);
@@ -1716,8 +1786,7 @@ int wma_csa_offload_handler(void *handle, uint8_t *event, uint32_t len)
 	}
 	csa_event = param_buf->fixed_param;
 
-	if (csa_event->link_id_present &&
-	    csa_event->mld_mac_address_present) {
+	if (csa_event->link_id_present && csa_event->mld_mac_address_present) {
 		status = fill_peer_mac_addr(csa_event, &bssid[0]);
 		if (status)
 			return -EINVAL;
@@ -1725,10 +1794,10 @@ int wma_csa_offload_handler(void *handle, uint8_t *event, uint32_t len)
 		/* check standby link and return */
 		if (handle_csa_standby_link(csa_event, wma->psoc, wma->pdev))
 			return 0;
-		} else {
-			WMI_MAC_ADDR_TO_CHAR_ARRAY(&csa_event->i_addr2,
-						   &bssid[0]);
-		}
+	} else {
+		WMI_MAC_ADDR_TO_CHAR_ARRAY(&csa_event->i_addr2,
+					   &bssid[0]);
+	}
 
 	peer = wlan_objmgr_get_peer_by_mac(wma->psoc,
 					   bssid, WLAN_LEGACY_WMA_ID);
@@ -1849,6 +1918,22 @@ got_chan:
 	if (0 == csa_offload_event->channel) {
 		wma_err("CSA Event with channel %d. Ignore !!",
 			 csa_offload_event->channel);
+		qdf_mem_free(csa_offload_event);
+		goto send_event;
+	}
+
+	/*
+	 * For 2.4GHz 40MHz upgrade operation, cf0 value is required. However,
+	 * the Wideband IE is not mandatory and may not be received, preventing
+	 * host from determining CF0. Consequently, STA must revert to 2.4GHz
+	 * 20MHz, which is redundant, hence reject CSA. Upon receiving beacons
+	 * corresponding to the new CSA, STA can transition to 2.4GHz 40MHz,
+	 * as cf0 info will then be available in the beacon for 40MHz channel.
+	 */
+	if (WLAN_REG_IS_24GHZ_CH_FREQ(csa_offload_event->csa_chan_freq) &&
+	    (csa_offload_event->new_ch_width == CH_WIDTH_40MHZ)) {
+		wma_err("Defer BW upgrade to %d",
+			csa_offload_event->new_ch_width);
 		qdf_mem_free(csa_offload_event);
 		goto send_event;
 	}
@@ -2181,6 +2266,46 @@ static const uint8_t *wma_wow_wake_reason_str(A_INT32 wake_reason)
 		return "PF_BLOCKING_LAST_TIME";
 	case WOW_REASON_VDEV_REPURPOSE:
 		return "VDEV_REPURPOSE";
+	case WOW_REASON_TDLS_PACKET_RX:
+		return "TDLS PKT Rx";
+	case WOW_REASON_MLO_LINK_SWITCH_EVENT:
+		return "MLO_LINK_SWITCH_EVENT";
+	case WOW_REASON_THERMAL_CHANGE:
+		return "THERMAL_CHANGE";
+	case WOW_REASON_OIC_PING_OFFLOAD:
+		return "OIC_PING_OFFLOAD";
+	case WOW_REASON_WLAN_DHCP_RENEW:
+		return "WLAN_DHCP_RENEW";
+	case WOW_REASON_TKIP_MIC_ERR_FRAME_RECVD_DETECT:
+		return "TKIP_MIC_ERR_FRAME_RECVD_DETECT";
+	case WOW_REASON_NTH_BCN_OFLD:
+		return "NTH_BCN_OFLD";
+	case WOW_REASON_PKT_CAPTURE_MODE_WAKE:
+		return "PKT_CAPTURE_MODE_WAKE";
+	case WOW_REASON_RFKILL:
+		return "RFKILL";
+	case WOW_REASON_DFS_CAC:
+		return "DFS_CAC";
+	case WOW_REASON_ERR_PKT_TRIGGERED_WAKEUP:
+		return "ERR_PKT_TRIGGERED_WAKEUP";
+	case WOW_REASON_MDNS_WAKEUP:
+		return "MDNS_WAKEUP";
+	case WOW_REASON_P2P_NOA_UPDATE:
+		return "P2P_NOA_UPDATE";
+	case WOW_REASON_SCHED_PM_TERMINATED:
+		return "SCHED_PM_TERMINATED";
+	case WOW_REASON_COEX_CHAVD:
+		return "COEX_CHAVD";
+	case WOW_REASON_STX_WOW_HIGH_DUTY_CYCLE:
+		return "STX_WOW_HIGH_DUTY_CYCLE";
+	case WOW_REASON_MCC_LITE:
+		return "MCC_LITE";
+	case WOW_REASON_P2P_CLI_DFS_AP_BMISS_DETECTED:
+		return "P2P_CLI_DFS_AP_BMISS_DETECTED";
+	case WOW_REASON_C2C_DETECT_EVENT:
+		return "C2C_DETECT_EVENT";
+	case WOW_REASON_USD:
+		return "USD";
 	default:
 		return "unknown";
 	}
@@ -2687,6 +2812,327 @@ static void wma_log_pkt_icmpv4(uint8_t *data, uint32_t length)
 	wma_debug("Pkt_len: %u, Seq_num: %u",
 		 qdf_cpu_to_be16(pkt_len), qdf_cpu_to_be16(seq_num));
 }
+#ifdef OPLUS_FEATURE_CONN_POWER_MONITOR
+//add for  connectivity power monitor
+#define RET_ERR  1
+#define RET_OK  0
+#define INIT_FINISHED 1
+
+/* Daily wakeup statistics - max 256 wake reasons */
+#define MAX_WOW_WAKE_REASONS 256
+/* 24 hours in microseconds */
+#define WOW_DAILY_REPORT_INTERVAL_US (24ULL * 60 * 60 * 1000 * 1000)
+
+struct wow_daily_wakeup_stats {
+	uint32_t wake_reason_count[MAX_WOW_WAKE_REASONS];
+	uint32_t total_wakeup_count;
+	uint64_t last_report_time_us;  /* Time in microseconds */
+	qdf_spinlock_t lock;
+};
+
+static struct wow_daily_wakeup_stats g_daily_wakeup_stats;
+static bool g_daily_stats_initialized = false;
+
+static struct miscdevice wlan_object;
+static struct work_struct mWork;
+static volatile unsigned char mUeventInit = 0;
+static volatile unsigned char mMiscDevInit = 0;
+static char mUevent[512] = {'\0'};
+#ifdef OPLUS_FEATURE_CONN_POWER_MONITOR
+/* Aggregated wakeup uevent buffers: populated by sub-functions, flushed once at wakeup end.
+ * Three separate keys are sent in a single kobject_uevent_env() call to avoid the
+ * single-buffer overwrite race that occurs when schedule_work() is a no-op for an
+ * already-pending work item.
+ */
+static struct work_struct mWakeupWork;
+static char mWakeupBufMgmt[256] = {'\0'};   /* wakeup_mgmt=<WOW_REASON_xxx> */
+static char mWakeupBufPkg[256] = {'\0'};    /* wakeup_package=<proto_subtype> */
+static char mWakeupBufReason[256] = {'\0'}; /* wakeup_reason=<proto;src;sport;dst;dport> */
+#endif /* OPLUS_FEATURE_CONN_POWER_MONITOR */
+
+/* Forward declarations for daily wakeup statistics functions */
+static void wma_init_daily_wakeup_stats(void);
+static void wma_deinit_daily_wakeup_stats(void);
+static void wma_upload_daily_wakeup_stats(void);
+
+static void oplusWorkHandler(struct work_struct *data)
+{
+	char *envp[2];
+
+	if (mUevent[0] == '\0')
+		return;
+
+	if ((mMiscDevInit == INIT_FINISHED) && (wlan_object.this_device != NULL)) {
+		envp[0] = mUevent;
+		envp[1] = NULL;
+		kobject_uevent_env(
+			&wlan_object.this_device->kobj,
+			KOBJ_CHANGE, envp);
+	}
+}
+
+#ifdef OPLUS_FEATURE_CONN_POWER_MONITOR
+/*
+ * oplusWakeupWorkHandler - send aggregated wakeup uevent with multiple KEY=VALUE entries.
+ *
+ * Assembles up to 3 non-empty buffers (wakeup_mgmt, wakeup_package, wakeup_reason)
+ * into a single kobject_uevent_env() call so the Java layer receives all three keys
+ * from one netlink message and can process them without losing any.
+ */
+static void oplusWakeupWorkHandler(struct work_struct *data)
+{
+	char *envp[5];
+	int n = 0;
+
+	if (!(mMiscDevInit == INIT_FINISHED) || !wlan_object.this_device)
+		return;
+
+	if (mWakeupBufMgmt[0] != '\0')
+		envp[n++] = mWakeupBufMgmt;
+	if (mWakeupBufPkg[0] != '\0')
+		envp[n++] = mWakeupBufPkg;
+	if (mWakeupBufReason[0] != '\0')
+		envp[n++] = mWakeupBufReason;
+
+	if (n == 0)
+		return;
+
+	envp[n] = NULL;
+	kobject_uevent_env(&wlan_object.this_device->kobj, KOBJ_CHANGE, envp);
+}
+
+/* Stage/flush helpers */
+static void wma_oplus_flush_wakeup_uevent(void)
+{
+	if (mUeventInit == INIT_FINISHED)
+		schedule_work(&mWakeupWork);
+}
+#endif /* OPLUS_FEATURE_CONN_POWER_MONITOR */
+
+int oplusLpmUeventInit(void)
+{
+	int ret = RET_OK;
+
+	INIT_WORK(&mWork, oplusWorkHandler);
+#ifdef OPLUS_FEATURE_CONN_POWER_MONITOR
+	INIT_WORK(&mWakeupWork, oplusWakeupWorkHandler);
+#endif /* OPLUS_FEATURE_CONN_POWER_MONITOR */
+	wlan_object.name = "lpm";
+	wlan_object.minor = MISC_DYNAMIC_MINOR;
+	if (misc_register(&wlan_object) != 0) {
+		misc_deregister(&wlan_object);
+		return RET_ERR;
+	}
+	if (wlan_object.this_device != NULL) {
+		ret = kobject_uevent(&wlan_object.this_device->kobj, KOBJ_ADD);
+		if (ret == RET_OK) {
+			mUeventInit = INIT_FINISHED;
+			mMiscDevInit = INIT_FINISHED;
+		}
+	}
+
+	/* Initialize daily wakeup statistics */
+	wma_init_daily_wakeup_stats();
+
+	return RET_OK;
+}
+
+void oplusConnUeventDeinit(void)
+{
+	/* Upload final statistics before deinit */
+	if (g_daily_stats_initialized &&
+		g_daily_wakeup_stats.total_wakeup_count > 0) {
+		wma_upload_daily_wakeup_stats();
+	}
+
+	/* Deinitialize daily wakeup statistics */
+	wma_deinit_daily_wakeup_stats();
+
+	if (mUeventInit == INIT_FINISHED) {
+		cancel_work_sync(&mWork);
+#ifdef OPLUS_FEATURE_CONN_POWER_MONITOR
+		cancel_work_sync(&mWakeupWork);
+#endif /* OPLUS_FEATURE_CONN_POWER_MONITOR */
+	}
+	if ((mMiscDevInit == INIT_FINISHED) && (wlan_object.this_device != NULL)) {
+		misc_deregister(&wlan_object);
+	}
+	mUeventInit = 0;
+}
+
+int oplusLpmSendUevent(const char *src)
+{
+	if (src == NULL) {
+		return RET_ERR;
+	}
+
+	if (mUeventInit == INIT_FINISHED) {
+		strscpy(mUevent, src, sizeof(mUevent));
+		schedule_work(&mWork);
+	}
+
+	return RET_OK;
+}
+
+/**
+ * wma_init_daily_wakeup_stats() - Initialize daily wakeup statistics
+ *
+ * Initialize the daily wakeup statistics data structure
+ *
+ * Return: void
+ */
+static void wma_init_daily_wakeup_stats(void)
+{
+	if (g_daily_stats_initialized)
+		return;
+
+	qdf_mem_zero(&g_daily_wakeup_stats, sizeof(g_daily_wakeup_stats));
+	qdf_spinlock_create(&g_daily_wakeup_stats.lock);
+	g_daily_wakeup_stats.last_report_time_us =
+		qdf_log_timestamp_to_usecs(qdf_get_log_timestamp());
+	g_daily_stats_initialized = true;
+
+	wma_nofl_info("Daily wakeup stats initialized");
+}
+
+/**
+ * wma_deinit_daily_wakeup_stats() - Deinitialize daily wakeup statistics
+ *
+ * Cleanup the daily wakeup statistics data structure
+ *
+ * Return: void
+ */
+static void wma_deinit_daily_wakeup_stats(void)
+{
+	if (!g_daily_stats_initialized)
+		return;
+
+	qdf_spinlock_destroy(&g_daily_wakeup_stats.lock);
+	g_daily_stats_initialized = false;
+
+	wma_nofl_info("Daily wakeup stats deinitialized");
+}
+
+/**
+ * wma_upload_daily_wakeup_stats() - Upload daily wakeup statistics via uevent
+ *
+ * Format and send daily wakeup statistics through uevent
+ *
+ * Return: void
+ */
+static void wma_upload_daily_wakeup_stats(void)
+{
+	char event_msg[512];
+	uint32_t i;
+	int len = 0;
+	uint32_t reason_count = 0;
+
+	if (!g_daily_stats_initialized)
+		return;
+
+	qdf_mem_zero(event_msg, sizeof(event_msg));
+
+	qdf_spinlock_acquire(&g_daily_wakeup_stats.lock);
+
+	/* Format uevent message with total count */
+	len = snprintf(event_msg, sizeof(event_msg),
+		"daily_wakeup_total=%u;reasons=",
+		g_daily_wakeup_stats.total_wakeup_count);
+
+	/* Add all non-zero wakeup reasons with reason name */
+	for (i = 0; i < MAX_WOW_WAKE_REASONS; i++) {
+		if (g_daily_wakeup_stats.wake_reason_count[i] == 0)
+			continue;
+
+		if (reason_count > 0) {
+			len += snprintf(event_msg + len, sizeof(event_msg) - len, ",");
+		}
+
+		len += snprintf(event_msg + len, sizeof(event_msg) - len,
+			"%s:%u", wma_wow_wake_reason_str(i),
+			g_daily_wakeup_stats.wake_reason_count[i]);
+
+		reason_count++;
+
+		/* Prevent buffer overflow */
+		if (len >= (int)(sizeof(event_msg) - 50))
+			break;
+	}
+
+	wma_nofl_info("Uploading daily wakeup stats: total=%u, reason_types=%u",
+		g_daily_wakeup_stats.total_wakeup_count, reason_count);
+
+	/* Log detailed breakdown with reason names */
+	for (i = 0; i < MAX_WOW_WAKE_REASONS; i++) {
+		if (g_daily_wakeup_stats.wake_reason_count[i] > 0) {
+			wma_nofl_info("  Reason[%s(%u)]: count=%u",
+				wma_wow_wake_reason_str(i), i,
+				g_daily_wakeup_stats.wake_reason_count[i]);
+		}
+	}
+
+	/* Reset statistics after upload */
+	qdf_mem_zero(g_daily_wakeup_stats.wake_reason_count,
+		sizeof(g_daily_wakeup_stats.wake_reason_count));
+	g_daily_wakeup_stats.total_wakeup_count = 0;
+	g_daily_wakeup_stats.last_report_time_us =
+		qdf_log_timestamp_to_usecs(qdf_get_log_timestamp());
+
+	qdf_spinlock_release(&g_daily_wakeup_stats.lock);
+
+	/* Send uevent */
+	oplusLpmSendUevent(event_msg);
+}
+
+/**
+ * wma_record_daily_wakeup() - Record a wakeup event for daily statistics
+ * @wake_reason: The wake reason code
+ *
+ * Record the wakeup event and check if it's time to upload daily stats
+ *
+ * Return: void
+ */
+static void wma_record_daily_wakeup(uint32_t wake_reason)
+{
+	uint64_t current_time_us;
+	uint64_t time_diff_us;
+	bool should_upload = false;
+
+	if (!g_daily_stats_initialized) {
+		wma_init_daily_wakeup_stats();
+		if (!g_daily_stats_initialized)
+			return;
+	}
+
+	qdf_spinlock_acquire(&g_daily_wakeup_stats.lock);
+
+	/* Record the wakeup */
+	if (wake_reason < MAX_WOW_WAKE_REASONS) {
+		g_daily_wakeup_stats.wake_reason_count[wake_reason]++;
+	}
+	g_daily_wakeup_stats.total_wakeup_count++;
+
+	/* Convert log timestamp to microseconds for proper time comparison */
+	current_time_us = qdf_log_timestamp_to_usecs(qdf_get_log_timestamp());
+	time_diff_us = current_time_us - g_daily_wakeup_stats.last_report_time_us;
+
+	/* Check if 24 hours have passed (time is in microseconds) */
+	if (time_diff_us >= WOW_DAILY_REPORT_INTERVAL_US) {
+		/* Update last_report_time immediately to prevent concurrent uploads */
+		g_daily_wakeup_stats.last_report_time_us = current_time_us;
+		should_upload = true;
+	}
+
+	qdf_spinlock_release(&g_daily_wakeup_stats.lock);
+
+	/* Upload statistics outside the lock to avoid long-held lock */
+	if (should_upload) {
+		wma_nofl_info("24 hours elapsed, uploading daily wakeup stats");
+		wma_upload_daily_wakeup_stats();
+	}
+}
+
+#endif /* OPLUS_FEATURE_CONN_POWER_MONITOR */
 
 static void wma_log_pkt_icmpv6(uint8_t *data, uint32_t length)
 {
@@ -2705,54 +3151,115 @@ static void wma_log_pkt_ipv4(uint8_t *data, uint32_t length)
 {
 	uint16_t pkt_len, src_port, dst_port;
 	char *ip_addr;
-
+#ifdef OPLUS_FEATURE_CONN_POWER_MONITOR
+	//add for  connectivity power monitor
+	char event_msg[256] = {'\0'};
+	uint8_t *src_ip;
+	uint8_t *dst_ip;
+	uint8_t poto;
+#endif /* OPLUS_FEATURE_CONN_POWER_MONITOR */
 	if (length < WMA_IPV4_PKT_INFO_GET_MIN_LEN)
 		return;
 
 	pkt_len = *(uint16_t *)(data + IPV4_PKT_LEN_OFFSET);
 	ip_addr = (char *)(data + IPV4_SRC_ADDR_OFFSET);
+#ifndef OPLUS_FEATURE_CONN_POWER_MONITOR
 	wma_nofl_debug("src addr %d:%d:%d:%d", ip_addr[0], ip_addr[1],
 		      ip_addr[2], ip_addr[3]);
+#else
+	wma_nofl_info("src addr %d:%d:%d:%d", ip_addr[0], ip_addr[1],
+		      ip_addr[2], ip_addr[3]);
+#endif /* OPLUS_FEATURE_CONN_POWER_MONITOR */
 	ip_addr = (char *)(data + IPV4_DST_ADDR_OFFSET);
+#ifndef OPLUS_FEATURE_CONN_POWER_MONITOR
 	wma_nofl_debug("dst addr %d:%d:%d:%d", ip_addr[0], ip_addr[1],
 		      ip_addr[2], ip_addr[3]);
+#else
+	wma_nofl_info("dst addr %d:%d:%d:%d", ip_addr[0], ip_addr[1],
+		      ip_addr[2], ip_addr[3]);
+#endif /* OPLUS_FEATURE_CONN_POWER_MONITOR */
 	src_port = *(uint16_t *)(data + IPV4_SRC_PORT_OFFSET);
 	dst_port = *(uint16_t *)(data + IPV4_DST_PORT_OFFSET);
 	wma_debug("Pkt_len: %u, src_port: %u, dst_port: %u",
 		  qdf_cpu_to_be16(pkt_len),
 		  qdf_cpu_to_be16(src_port),
 		  qdf_cpu_to_be16(dst_port));
+#ifdef OPLUS_FEATURE_CONN_POWER_MONITOR
+	//add for  connectivity power monitor
+	src_ip = (char *)(data + IPV4_SRC_ADDR_OFFSET);
+	dst_ip = (char *)(data + IPV4_DST_ADDR_OFFSET);
+	poto = qdf_nbuf_data_get_ipv4_proto(data);
+	snprintf(event_msg, sizeof(event_msg), "wakeup_reason=%d;%d.%d.%d.%d;%u;%d.%d.%d.%d;%u;", poto,
+		src_ip[0], src_ip[1], src_ip[2], src_ip[3], qdf_cpu_to_be16(src_port),
+		dst_ip[0], dst_ip[1], dst_ip[2], dst_ip[3], qdf_cpu_to_be16(dst_port));
+	strscpy(mWakeupBufReason, event_msg, sizeof(mWakeupBufReason));
+#endif /* OPLUS_FEATURE_CONN_POWER_MONITOR */
 }
 
 static void wma_log_pkt_ipv6(uint8_t *data, uint32_t length)
 {
 	uint16_t pkt_len, src_port, dst_port;
 	char *ip_addr;
-
+#ifdef OPLUS_FEATURE_CONN_POWER_MONITOR
+	//add for  connectivity power monitor
+	char event_msg[256] = {'\0'};
+	uint8_t *src_ip;
+	uint8_t *dst_ip;
+	uint8_t poto;
+#endif /* OPLUS_FEATURE_CONN_POWER_MONITOR */
 	if (length < WMA_IPV6_PKT_INFO_GET_MIN_LEN)
 		return;
 
 	pkt_len = *(uint16_t *)(data + IPV6_PKT_LEN_OFFSET);
 	ip_addr = (char *)(data + IPV6_SRC_ADDR_OFFSET);
+#ifndef OPLUS_FEATURE_CONN_POWER_MONITOR
 	wma_nofl_debug("src addr "IPV6_ADDR_STR, ip_addr[0],
 		 ip_addr[1], ip_addr[2], ip_addr[3], ip_addr[4],
 		 ip_addr[5], ip_addr[6], ip_addr[7], ip_addr[8],
 		 ip_addr[9], ip_addr[10], ip_addr[11],
 		 ip_addr[12], ip_addr[13], ip_addr[14],
 		 ip_addr[15]);
+#else
+	wma_nofl_info("src addr "IPV6_ADDR_STR, ip_addr[0],
+		 ip_addr[1], ip_addr[2], ip_addr[3], ip_addr[4],
+		 ip_addr[5], ip_addr[6], ip_addr[7], ip_addr[8],
+		 ip_addr[9], ip_addr[10], ip_addr[11],
+		 ip_addr[12], ip_addr[13], ip_addr[14],
+		 ip_addr[15]);
+#endif /* OPLUS_FEATURE_CONN_POWER_MONITOR */
 	ip_addr = (char *)(data + IPV6_DST_ADDR_OFFSET);
+#ifndef OPLUS_FEATURE_CONN_POWER_MONITOR
 	wma_nofl_debug("dst addr "IPV6_ADDR_STR, ip_addr[0],
 		 ip_addr[1], ip_addr[2], ip_addr[3], ip_addr[4],
 		 ip_addr[5], ip_addr[6], ip_addr[7], ip_addr[8],
 		 ip_addr[9], ip_addr[10], ip_addr[11],
 		 ip_addr[12], ip_addr[13], ip_addr[14],
 		 ip_addr[15]);
+#else
+	wma_nofl_info("dst addr "IPV6_ADDR_STR, ip_addr[0],
+		 ip_addr[1], ip_addr[2], ip_addr[3], ip_addr[4],
+		 ip_addr[5], ip_addr[6], ip_addr[7], ip_addr[8],
+		 ip_addr[9], ip_addr[10], ip_addr[11],
+		 ip_addr[12], ip_addr[13], ip_addr[14],
+		 ip_addr[15]);
+#endif /* OPLUS_FEATURE_CONN_POWER_MONITOR */
 	src_port = *(uint16_t *)(data + IPV6_SRC_PORT_OFFSET);
 	dst_port = *(uint16_t *)(data + IPV6_DST_PORT_OFFSET);
-	wma_info("Pkt_len: %u, src_port: %u, dst_port: %u",
-		 qdf_cpu_to_be16(pkt_len),
-		 qdf_cpu_to_be16(src_port),
-		 qdf_cpu_to_be16(dst_port));
+	wma_conditional_log(is_wakeup_event_console_logs_enabled,
+				"Pkt_len: %u, src_port: %u, dst_port: %u",
+				qdf_cpu_to_be16(pkt_len),
+				qdf_cpu_to_be16(src_port),
+				qdf_cpu_to_be16(dst_port));
+#ifdef OPLUS_FEATURE_CONN_POWER_MONITOR
+	//add for  connectivity power monitor
+	src_ip = (char *)(data + IPV6_SRC_ADDR_OFFSET);
+	dst_ip = (char *)(data + IPV6_DST_ADDR_OFFSET);
+	poto = qdf_nbuf_data_get_ipv6_proto(data);
+	snprintf(event_msg, sizeof(event_msg), "wakeup_reason=%d;%pI6;%u;%pI6;%u;", poto,
+		src_ip, qdf_cpu_to_be16(src_port),
+		dst_ip, qdf_cpu_to_be16(dst_port));
+	strscpy(mWakeupBufReason, event_msg, sizeof(mWakeupBufReason));
+#endif /* OPLUS_FEATURE_CONN_POWER_MONITOR */
 }
 
 static void wma_log_pkt_tcpv4(uint8_t *data, uint32_t length)
@@ -2815,6 +3322,11 @@ static void wma_wow_parse_data_pkt(t_wma_handle *wma,
 	uint8_t *dest_mac;
 	const char *proto_subtype_name;
 	enum qdf_proto_subtype proto_subtype;
+#ifdef OPLUS_FEATURE_CONN_POWER_MONITOR
+	//add for  connectivity power monitor
+	char event_msg[256] = {'\0'};
+#endif /* OPLUS_FEATURE_CONN_POWER_MONITOR */
+
 
 	wma_debug("packet length: %u", length);
 	if (length < QDF_NBUF_TRAC_IPV4_OFFSET)
@@ -2834,6 +3346,14 @@ static void wma_wow_parse_data_pkt(t_wma_handle *wma,
 	if (proto_subtype_name)
 		wma_conditional_log(is_wakeup_event_console_logs_enabled,
 				    "WOW Wakeup: %s rcvd", proto_subtype_name);
+
+#ifdef OPLUS_FEATURE_CONN_POWER_MONITOR
+	//add for  connectivity power monitor
+	if (proto_subtype_name) {
+		snprintf(event_msg, sizeof(event_msg), "wakeup_package=%s", proto_subtype_name);
+		strscpy(mWakeupBufPkg, event_msg, sizeof(mWakeupBufPkg));
+	}
+#endif /* OPLUS_FEATURE_CONN_POWER_MONITOR */
 
 	switch (proto_subtype) {
 	case QDF_PROTO_EAPOL_M1:
@@ -3160,7 +3680,8 @@ static int wma_wake_event_packet(
 	case WOW_REASON_PACKET_FILTER_MATCH:
 	case WOW_REASON_DELAYED_WAKEUP_HOST_CFG_TIMER_ELAPSED:
 	case WOW_REASON_DELAYED_WAKEUP_DATA_STORE_LIST_FULL:
-		wma_info("Wake event packet:");
+		wma_conditional_log(is_wakeup_event_console_logs_enabled,
+				    "Wake event packet:");
 		qdf_trace_hex_dump(QDF_MODULE_ID_WMA, QDF_TRACE_LEVEL_DEBUG,
 				   packet, packet_len);
 
@@ -3175,8 +3696,9 @@ static int wma_wake_event_packet(
 		 * dump event buffer which contains more info regarding
 		 * current page fault.
 		 */
-		wma_info("PF occurs during suspend: packet_len %u",
-			 packet_len);
+		wma_conditional_log(is_wakeup_event_console_logs_enabled,
+				    "PF occurs during suspend: packet_len %u",
+				    packet_len);
 		qdf_trace_hex_dump(QDF_MODULE_ID_WMA, QDF_TRACE_LEVEL_INFO,
 				   packet, packet_len);
 		break;
@@ -3205,6 +3727,7 @@ static int wma_wake_event_no_payload(
 	case WOW_REASON_GENERIC_WAKE:
 	case WOW_REASON_ROAM_STATS:
 	case WOW_REASON_RTT_11AZ:
+	case WOW_REASON_TDLS_PACKET_RX:
 		wma_info("Wake reason %s",
 			 wma_wow_wake_reason_str(wake_info->wake_reason));
 		return 0;
@@ -3410,31 +3933,6 @@ static void wma_debug_assert_page_fault_wakeup(uint32_t reason)
 		QDF_DEBUG_PANIC("Unexpected page fault wake up detected during DRV wow");
 }
 
-static void wma_wake_event_log_reason(t_wma_handle *wma,
-				      WOW_EVENT_INFO_fixed_param *wake_info)
-{
-	struct wma_txrx_node *vdev;
-
-	/* "Unspecified" means APPS triggered wake, else firmware triggered */
-	if (wake_info->wake_reason != WOW_REASON_UNSPECIFIED) {
-		vdev = &wma->interfaces[wake_info->vdev_id];
-		wma_nofl_info("WLAN triggered wakeup: %s (%d), vdev: %d (%s) : (%s)",
-			      wma_wow_wake_reason_str(wake_info->wake_reason),
-			      wake_info->wake_reason,
-			      wake_info->vdev_id,
-			      wma_vdev_type_str(vdev->type),
-			      wma_suspend_type_str(wma));
-		wma_debug_assert_page_fault_wakeup(wake_info->wake_reason);
-	} else if (!wmi_get_runtime_pm_inprogress(wma->wmi_handle)) {
-		wma_nofl_debug("Non-WLAN triggered wakeup: %s (%d) (%s)",
-			       wma_wow_wake_reason_str(wake_info->wake_reason),
-			       wake_info->wake_reason,
-			       wma_suspend_type_str(wma));
-	}
-
-	qdf_wow_wakeup_host_event(wake_info->wake_reason);
-	qdf_wma_wow_wakeup_stats_event(wma);
-}
 
 static QDF_STATUS wma_wow_pagefault_action_cb(void *buf)
 {
@@ -3494,9 +3992,6 @@ wma_wow_pagefault_add_new_sym_from_event(tp_wma_handle wma,
 		new_pf_idx = tbl_idx;
 		new_pf_entry = &pf_sym_hist->wma_pf_sym[tbl_idx];
 		new_idx_cnt = new_pf_entry->pf_sym.count;
-		new_idx_last_ts = new_pf_entry->pf_ev_ts[new_idx_cnt - 1];
-		new_idx_old_ts = new_pf_entry->pf_ev_ts[0];
-
 		for (ev_lst_idx = 0; ev_lst_idx < pf_sym_list->num_pf_syms;
 		     ev_lst_idx++) {
 			if (!pf_sym_list->pf_sym[ev_lst_idx].count)
@@ -3517,6 +4012,9 @@ wma_wow_pagefault_add_new_sym_from_event(tp_wma_handle wma,
 			if (!new_idx_cnt)
 				goto add_sym;
 
+			new_idx_last_ts = new_pf_entry->pf_ev_ts[new_idx_cnt - 1];
+			new_idx_old_ts = new_pf_entry->pf_ev_ts[0];
+
 			/* Replace event if count is equal as current event
 			 * is latest and don't replace symbol from current event
 			 */
@@ -3527,6 +4025,11 @@ wma_wow_pagefault_add_new_sym_from_event(tp_wma_handle wma,
 			for (idx2 = tbl_idx + 1; idx2 < max_sym_count; idx2++) {
 				cur_pf_entry = &pf_sym_hist->wma_pf_sym[idx2];
 				cur_idx_cnt = cur_pf_entry->pf_sym.count;
+				if (!cur_idx_cnt) {
+					new_pf_idx = idx2;
+					goto add_sym;
+				}
+
 				cur_idx_last_ts =
 					cur_pf_entry->pf_ev_ts[cur_idx_cnt - 1];
 				cur_idx_old_ts = cur_pf_entry->pf_ev_ts[0];
@@ -3884,12 +4387,36 @@ int wma_wow_wakeup_host_event(void *handle, uint8_t *event, uint32_t len)
 		return -EINVAL;
 	}
 
-	wma_wake_event_log_reason(wma, wake_info);
+#ifdef OPLUS_FEATURE_CONN_POWER_MONITOR
+	/* Reset aggregation buffers for this new wakeup event */
+	mWakeupBufMgmt[0] = '\0';
+	mWakeupBufPkg[0] = '\0';
+	mWakeupBufReason[0] = '\0';
+#endif /* OPLUS_FEATURE_CONN_POWER_MONITOR */
+
+	/* Cache wakeup info for deferred logging after FW resume */
+	wma->wow_wakeup_reason = wake_info->wake_reason;
+	wma->wow_wakeup_vdev_id = wake_info->vdev_id;
+	wma->wow_wakeup_reason_valid = true;
+	/* Non-logging actions from wma_wake_event_log_reason */
+	wma_debug_assert_page_fault_wakeup(wake_info->wake_reason);
+	qdf_wow_wakeup_host_event(wake_info->wake_reason);
+	qdf_wma_wow_wakeup_stats_event(wma);
 	if (wake_info->wake_reason == WOW_REASON_PAGE_FAULT)
 		wma_wow_wakeup_pagefault_notify(wma, event, len);
 
 	if (wake_info->wake_reason == WOW_REASON_LOCAL_DATA_UC_DROP)
 		hif_rtpm_set_autosuspend_delay(WOW_LARGE_RX_RTPM_DELAY);
+
+#ifdef OPLUS_FEATURE_CONN_POWER_MONITOR
+	if (wake_info->wake_reason != WOW_REASON_UNSPECIFIED) {
+		/* Stage wakeup_mgmt into aggregation buffer; flushed at end of wma_wow_wakeup_host_event */
+		snprintf(mWakeupBufMgmt, sizeof(mWakeupBufMgmt), "wakeup_mgmt=%s",
+			 wma_wow_wake_reason_str(wake_info->wake_reason));
+	}
+	/* Record wakeup for daily statistics */
+	wma_record_daily_wakeup(wake_info->wake_reason);
+#endif /* OPLUS_FEATURE_CONN_POWER_MONITOR */
 
 	ucfg_pmo_psoc_wakeup_host_event_received(wma->psoc);
 
@@ -3906,9 +4433,59 @@ int wma_wow_wakeup_host_event(void *handle, uint8_t *event, uint32_t len)
 	wma_print_wow_stats(wma, wake_info);
 	wma_acquire_wow_wakelock(wma, wake_info->wake_reason);
 
+#ifdef OPLUS_FEATURE_CONN_POWER_MONITOR
+	/* Flush all staged wakeup uevent keys in one kobject_uevent_env() call.
+	 * This avoids the single-buffer overwrite race: previously each sub-function
+	 * called oplusLpmSendUevent() independently, but schedule_work() is a no-op
+	 * when mWork is already pending, so only the last-written buffer was ever sent.
+	 * Now all three keys (wakeup_mgmt / wakeup_package / wakeup_reason) are sent
+	 * together in one netlink message.
+	 */
+	wma_oplus_flush_wakeup_uevent();
+#endif /* OPLUS_FEATURE_CONN_POWER_MONITOR */
+
 	/* Reset the Suspend Type here */
 	pmo_set_wow_suspend_type(wma->psoc, QDF_WOW_UNSUPPORTED_TYPE);
 	return errno;
+}
+
+/**
+ * wma_wow_log_deferred_wakeup() - log cached WOW wakeup reason after resume
+ * @psoc: objmgr psoc handle
+ *
+ * This callback is invoked by PMO after the host wakeup indication has been
+ * sent to FW and the target has resumed.  It emits the WOW wakeup reason that
+ * was cached in the WMA handle during wma_wow_wakeup_host_event() and then
+ * invalidates the cached value so it is only logged once.
+ */
+void wma_wow_log_deferred_wakeup(struct wlan_objmgr_psoc *psoc)
+{
+	struct wma_txrx_node *vdev;
+	tp_wma_handle wma;
+
+	wma = cds_get_context(QDF_MODULE_ID_WMA);
+	if (!wma)
+		return;
+
+	if (!wma->wow_wakeup_reason_valid)
+		return;
+
+	if (wma->wow_wakeup_reason != WOW_REASON_UNSPECIFIED) {
+		vdev = &wma->interfaces[wma->wow_wakeup_vdev_id];
+		wma_nofl_info("WLAN triggered wakeup: %s (%d), vdev: %d (%s) : (%s)",
+			      wma_wow_wake_reason_str(wma->wow_wakeup_reason),
+			      wma->wow_wakeup_reason,
+			      wma->wow_wakeup_vdev_id,
+			      wma_vdev_type_str(vdev->type),
+			      wma_suspend_type_str(wma));
+	} else if (!wmi_get_runtime_pm_inprogress(wma->wmi_handle)) {
+		wma_nofl_debug("Non-WLAN triggered wakeup: %s (%d) (%s)",
+			       wma_wow_wake_reason_str(wma->wow_wakeup_reason),
+			       wma->wow_wakeup_reason,
+			       wma_suspend_type_str(wma));
+	}
+
+	wma->wow_wakeup_reason_valid = false;
 }
 
 #ifdef FEATURE_WLAN_D0WOW
@@ -4264,8 +4841,8 @@ QDF_STATUS wma_process_del_periodic_tx_ptrn_ind(WMA_HANDLE handle,
 static void wma_stats_ext_req_vdev_id_bitmap(struct wlan_objmgr_psoc *psoc,
 					     uint32_t vdev_id, uint32_t *bitmap)
 {
-	struct wlan_objmgr_vdev *vdev, *link_vdev;
-	struct wlan_mlo_dev_context *mlo_dev_ctx;
+	struct wlan_objmgr_vdev *vdev = NULL, *link_vdev = NULL;
+	struct wlan_mlo_dev_context *mlo_dev_ctx = NULL;
 	uint32_t i, connected_links_bitmap = 0;
 	uint8_t connected_vdev_id;
 
@@ -4686,6 +5263,34 @@ int wma_tdls_event_handler(void *handle, uint8_t *event, uint32_t len)
 	return 0;
 }
 
+int wma_update_tdls_off_chan_mode(WMA_HANDLE handle,
+				  struct tdls_channel_switch_params *ch_params)
+{
+	int ret = 0;
+	tp_wma_handle wma_handle = (tp_wma_handle) handle;
+
+	if (wma_validate_handle(wma_handle)) {
+		ret = -EINVAL;
+		goto free_mem;
+	}
+
+	if (wmi_validate_handle(wma_handle->wmi_handle)) {
+		ret = -EINVAL;
+		goto free_mem;
+	}
+
+	if (wmi_unified_set_tdls_offchan_mode_cmd(wma_handle->wmi_handle,
+						  ch_params)) {
+		wma_err("Failed to send tdls offchan mode");
+		goto free_mem;
+	}
+
+free_mem:
+	if (ch_params)
+		qdf_mem_free(ch_params);
+	return ret;
+}
+
 /**
  * wma_update_tdls_peer_state() - update TDLS peer state
  * @handle: wma handle
@@ -4946,7 +5551,7 @@ QDF_STATUS wma_get_apf_capabilities(tp_wma_handle wma)
 		return QDF_STATUS_E_INVAL;
 
 	if (!wmi_service_enabled(wmi_handle, wmi_service_apf_offload)) {
-		wma_err("APF cababilities feature bit not enabled");
+		wma_err("APF capabilities feature bit not enabled");
 		return QDF_STATUS_E_FAILURE;
 	}
 
@@ -5074,7 +5679,7 @@ QDF_STATUS wma_send_apf_enable_cmd(WMA_HANDLE handle, uint8_t vdev_id,
 
 	if (!WMI_SERVICE_IS_ENABLED(wma->wmi_service_bitmap,
 		WMI_SERVICE_BPF_OFFLOAD)) {
-		wma_err("APF cababilities feature bit not enabled");
+		wma_err("APF capabilities feature bit not enabled");
 		return QDF_STATUS_E_FAILURE;
 	}
 
@@ -5111,7 +5716,7 @@ wma_send_apf_write_work_memory_cmd(WMA_HANDLE handle,
 
 	if (!WMI_SERVICE_IS_ENABLED(wma->wmi_service_bitmap,
 		WMI_SERVICE_BPF_OFFLOAD)) {
-		wma_err("APF cababilities feature bit not enabled");
+		wma_err("APF capabilities feature bit not enabled");
 		return QDF_STATUS_E_FAILURE;
 	}
 
@@ -5181,7 +5786,7 @@ QDF_STATUS wma_send_apf_read_work_memory_cmd(WMA_HANDLE handle,
 
 	if (!WMI_SERVICE_IS_ENABLED(wma->wmi_service_bitmap,
 		WMI_SERVICE_BPF_OFFLOAD)) {
-		wma_err("APF cababilities feature bit not enabled");
+		wma_err("APF capabilities feature bit not enabled");
 		return QDF_STATUS_E_FAILURE;
 	}
 
@@ -5252,6 +5857,7 @@ QDF_STATUS wma_set_tx_rx_aggr_size(uint8_t vdev_id,
 	    (tx_size != ADDBA_TXAGGR_SIZE_512) &&
 	    (tx_size != ADDBA_TXAGGR_SIZE_BERYLLIUM)) {
 		wma_err("Invalid AMPDU Size");
+		wmi_buf_free(buf);
 		return QDF_STATUS_E_INVAL;
 	}
 
@@ -6289,6 +6895,76 @@ int wma_wlan_bt_activity_evt_handler(void *handle, uint8_t *event, uint32_t len)
 	return 0;
 }
 
+/**
+ * wma_parse_div_states_report() - Parse diversity states report event
+ * @wma: Pointer to WMA handle
+ * @event: Pointer to PDEV diversity RSSI antenna ID event fixed parameters
+ *         from firmware
+ * @chain_rssi_result: Pointer to chain RSSI result structure to be populated
+ *
+ * This function parses the diversity states report event received from
+ * firmware and populates the chain RSSI result structure with antenna
+ * statistics including antenna count, duration, and RSSI values.
+ *
+ * Return: QDF_STATUS_SUCCESS on success, others on failure
+ */
+static QDF_STATUS
+wma_parse_div_states_report(tp_wma_handle wma,
+			    wmi_pdev_div_rssi_antid_event_fixed_param *event,
+			    struct chain_rssi_result *chain_rssi_result)
+{
+	uint32_t row, col_size;
+
+	if (!wma || !event || !chain_rssi_result)
+		return QDF_STATUS_E_INVAL;
+
+	if (!wmi_service_enabled(wma->wmi_handle,
+				 wmi_service_pdev_div_states_report))
+		return QDF_STATUS_E_NOSUPPORT;
+
+	if (event->num_antennas_valid > ANT_MAX_TYPE ||
+	    event->num_chains_valid > CHAIN_MAX_NUM) {
+		wma_err("Invalid num of chains/antennas: chains=%d, antennas=%d",
+			event->num_chains_valid, event->num_antennas_valid);
+		return QDF_STATUS_E_INVAL;
+	}
+
+	if (sizeof(chain_rssi_result->ant_cnt) < sizeof(event->ant_cnt) ||
+	    sizeof(chain_rssi_result->ant_duration) < sizeof(event->ant_dur) ||
+	    sizeof(chain_rssi_result->ant_rssi) < sizeof(event->ant_rssi)) {
+		wma_err("chain_rssi_result arrays too small to hold event data");
+		return QDF_STATUS_E_RANGE;
+	}
+
+	chain_rssi_result->num_antennas_valid = event->num_antennas_valid;
+	chain_rssi_result->num_chains_valid   = event->num_chains_valid;
+	wma_debug("num_antennas_valid: %d", event->num_antennas_valid);
+	col_size = event->num_antennas_valid *
+		   sizeof(chain_rssi_result->ant_cnt[0][0]);
+	for (row = 0; row < event->num_chains_valid; row++) {
+		qdf_mem_copy(chain_rssi_result->ant_cnt[row],
+			     event->ant_cnt[row], col_size);
+		qdf_mem_copy(chain_rssi_result->ant_duration[row],
+			     event->ant_dur[row], col_size);
+		qdf_mem_copy(chain_rssi_result->ant_rssi[row],
+			     event->ant_rssi[row], col_size);
+
+		wma_debug("chain %d ant_cnt:", row);
+		qdf_trace_hex_dump(QDF_MODULE_ID_WMA, QDF_TRACE_LEVEL_DEBUG,
+				   event->ant_cnt[row], col_size);
+
+		wma_debug("chain %d ant_duration:", row);
+		qdf_trace_hex_dump(QDF_MODULE_ID_WMA, QDF_TRACE_LEVEL_DEBUG,
+				   event->ant_dur[row], col_size);
+
+		wma_debug("chain %d ant_rssi:", row);
+		qdf_trace_hex_dump(QDF_MODULE_ID_WMA, QDF_TRACE_LEVEL_DEBUG,
+				   event->ant_rssi[row], col_size);
+	}
+
+	return QDF_STATUS_SUCCESS;
+}
+
 int wma_pdev_div_info_evt_handler(void *handle, u_int8_t *event_buf,
 	u_int32_t len)
 {
@@ -6361,6 +7037,8 @@ int wma_pdev_div_info_evt_handler(void *handle, u_int8_t *event_buf,
 						WMA_INVALID_PER_CHAIN_RSSI;
 		}
 	}
+
+	wma_parse_div_states_report(wma, event, &chain_rssi_result);
 
 	pmac->sme.get_chain_rssi_cb(pmac->sme.get_chain_rssi_context,
 				&chain_rssi_result);

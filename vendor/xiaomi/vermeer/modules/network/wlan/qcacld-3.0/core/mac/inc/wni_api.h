@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024, Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -184,7 +184,7 @@ enum eWniMsgTypes {
 	eWNI_SME_CSA_RESTART_REQ = SIR_SME_MSG_TYPES_BEGIN + 148,
 	eWNI_SME_CSA_RESTART_RSP = SIR_SME_MSG_TYPES_BEGIN + 149,
 	WNI_SME_CFG_ACTION_FRM_HE_TB_PPDU = SIR_SME_MSG_TYPES_BEGIN + 150,
-	/* To indicate Hidden ssid start complition to upper layer */
+	/* To indicate Hidden ssid start completion to upper layer */
 	eWNI_SME_HIDDEN_SSID_RESTART_RSP = SIR_SME_MSG_TYPES_BEGIN + 151,
 	eWNI_SME_FW_STATUS_IND = SIR_SME_MSG_TYPES_BEGIN + 152,
 	eWNI_SME_STA_CSA_CONTINUE_REQ = SIR_SME_MSG_TYPES_BEGIN + 153,
@@ -218,6 +218,16 @@ enum eWniMsgTypes {
 	WNI_SME_UPDATE_RNR_IES = SIR_SME_MSG_TYPES_BEGIN + 181,
 	WNI_SME_UPDATE_EDCA_PARAMS = SIR_SME_MSG_TYPES_BEGIN + 182,
 	eWNI_SME_MONITOR_MODE_VDEV_STOP = SIR_SME_MSG_TYPES_BEGIN + 183,
+	WNI_SME_LINK_REMOVAL_REQ = SIR_SME_MSG_TYPES_BEGIN + 184,
+	eWNI_SME_DFS_NOL_REMOVE = SIR_SME_MSG_TYPES_BEGIN + 185,
+	WNI_SME_HW_MODE_CHANGE_NOTIF = SIR_SME_MSG_TYPES_BEGIN + 186,
+	eWNI_SME_PASSTHRU_INIT_SESSION = SIR_SME_MSG_TYPES_BEGIN + 187,
+	eWNI_SME_PASSTHRU_DEINIT_SESSION = SIR_SME_MSG_TYPES_BEGIN + 188,
+	eWNI_SME_QOS_NULL_REQ = SIR_SME_MSG_TYPES_BEGIN + 189,
+	WNI_SME_TRIGGER_EXTERNAL_AUTH = SIR_SME_MSG_TYPES_BEGIN + 190,
+	WNI_SME_HLP_RESPONSE = SIR_SME_MSG_TYPES_BEGIN + 191,
+	WNI_SME_PASSTHRU_PEER_SETUP = SIR_SME_MSG_TYPES_BEGIN + 192,
+	WNI_SME_PASSTHRU_PEER_DEL   = SIR_SME_MSG_TYPES_BEGIN + 193,
 };
 
 typedef struct sAniCfgTxRateCtrs {

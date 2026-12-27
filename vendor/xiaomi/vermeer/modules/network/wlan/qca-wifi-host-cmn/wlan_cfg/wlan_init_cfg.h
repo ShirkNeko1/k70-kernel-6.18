@@ -36,7 +36,6 @@
 #define WLAN_CFG_INT_NUM_CONTEXTS 7
 #define WLAN_CFG_INT_NUM_CONTEXTS_MAX 14
 #endif
-#define WLAN_CFG_RXDMA1_ENABLE 1
 /*
  * This mask defines how many transmit frames account for 1 NAPI work unit
  * 0 means each tx completion is 1 unit
@@ -47,7 +46,8 @@
 #define DP_PPDU_TXLITE_STATS_BITMASK_CFG 0x3FFF
 
 #if defined(QCA_WIFI_QCA6750) || defined(QCA_WIFI_WCN6450) || \
-    defined(QCA_WIFI_WCN7750) || defined(QCA_WIFI_QCC2072)
+    defined(QCA_WIFI_WCN7750) || defined(QCA_WIFI_QCC2072) || \
+    defined(QCA_WIFI_WCN8750)
 #define NUM_RXDMA_STATUS_RINGS_PER_PDEV 1
 #else
 #define NUM_RXDMA_STATUS_RINGS_PER_PDEV 2

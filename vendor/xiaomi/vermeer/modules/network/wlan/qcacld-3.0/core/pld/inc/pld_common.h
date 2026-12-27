@@ -115,11 +115,13 @@ enum pld_bus_type {
  * @PLD_BUS_WIDTH_LOW: vote for low bus bandwidth
  * @PLD_BUS_WIDTH_MEDIUM: vote for medium bus bandwidth
  * @PLD_BUS_WIDTH_HIGH: vote for high bus bandwidth
- * @PLD_BUS_WIDTH_MID_HIGH: vote for mid high bus bandwidth
  * @PLD_BUS_WIDTH_VERY_HIGH: vote for very high bus bandwidth
  * @PLD_BUS_WIDTH_ULTRA_HIGH: vote for ultra high bus bandwidth
+ * @PLD_BUS_WIDTH_SUPER_HIGH: vote for super high bus bandwidth
  * @PLD_BUS_WIDTH_LOW_LATENCY: vote for low latency bus bandwidth
- * @PLD_BUS_WIDTH_MAX:
+ * @PLD_BUS_WIDTH_MID_HIGH: vote for mid high bus bandwidth
+ * @PLD_BUS_WIDTH_FAST: vote for fast bus bandwidth
+ * @PLD_BUS_WIDTH_SUPER_FAST: vote for super fast bus bandwidth
  */
 enum pld_bus_width_type {
 	PLD_BUS_WIDTH_NONE,
@@ -129,9 +131,11 @@ enum pld_bus_width_type {
 	PLD_BUS_WIDTH_HIGH,
 	PLD_BUS_WIDTH_VERY_HIGH,
 	PLD_BUS_WIDTH_ULTRA_HIGH,
-	PLD_BUS_WIDTH_MAX,
+	PLD_BUS_WIDTH_SUPER_HIGH,
 	PLD_BUS_WIDTH_LOW_LATENCY,
 	PLD_BUS_WIDTH_MID_HIGH,
+	PLD_BUS_WIDTH_FAST,
+	PLD_BUS_WIDTH_SUPER_FAST,
 };
 
 #define PLD_MAX_FILE_NAME NAME_MAX
@@ -1254,6 +1258,16 @@ int pld_force_wake_request(struct device *dev);
 bool pld_is_direct_link_supported(struct device *dev);
 
 /**
+ * pld_is_direct_refill_supported() - Get whether direct_link is supported
+ *                                    by FW or not
+ * @dev: device
+ *
+ * Return: true if supported
+ *         false on failure or if not supported
+ */
+bool pld_is_direct_refill_supported(struct device *dev);
+
+/**
  * pld_ce_cmn_cfg_supported() - Get whether ce cmn register config is supported
  *                              by FW or not
  * @dev: device
@@ -1520,6 +1534,14 @@ int pld_athdiag_write(struct device *dev, uint32_t offset, uint32_t memtype,
  * Return: Pointer to the domain
  */
 void *pld_smmu_get_domain(struct device *dev);
+
+/**
+ * pld_smmu_s1_enabled() - Check if SMMU s1 is enabled
+ * @dev: device
+ *
+ * Return: true if SMMU s1 is enabled, false otherwise
+ */
+bool pld_smmu_s1_enabled(struct device *dev);
 #else
 /**
  * pld_smmu_get_mapping() - Get SMMU mapping context
@@ -2011,12 +2033,26 @@ int pld_get_thermal_state(struct device *dev, unsigned long *thermal_state,
 void pld_set_tsf_sync_period(struct device *dev, u32 val);
 
 /**
- * pld_get_tsf_gpio() - Get GPIO pin number for GPIO IRQ based TSF sync
+ * pld_register_tsf_sync_qtime() - Register a handler to get host time when
+ *				firmware captures tsf time.
  * @dev: device
+ * @handler: handler to get host time
+ * @context: context
  *
- * Return: GPIO pin number; Negative error code for failure
+ * Return: Zero upon successful registration; Negative error code for failure
  */
-int pld_get_tsf_gpio(struct device *dev);
+int pld_register_tsf_sync_qtime(struct device *dev,
+				void (*handler)(void *, uint64_t),
+				void *context);
+
+/**
+ * pld_unregister_tsf_sync_qtime() - Unregister for tsf captured host time.
+ * @dev: device
+ * @context: context
+ *
+ * Return: Zero upon successful unregistration; Negative error code for failure
+ */
+int pld_unregister_tsf_sync_qtime(struct device *dev, void *context);
 
 /**
  * pld_reset_tsf_sync_period() - Reset TSF sync period
@@ -2276,7 +2312,7 @@ int pld_oem_event_smem_write(struct device *dev, int flags, const __u8 *data,
 
 #endif
 
-#ifdef CONFIG_DT_CPU_MASK_DP_INTR
+#ifdef FEATURE_DT_CPU_MASK_DP_INTR
 void pld_get_cpumask_for_wlan_rx_interrupts(struct device *dev,
 					    unsigned int *cpumask);
 void pld_get_cpumask_for_wlan_tx_comp_interrupts(struct device *dev,
@@ -2295,20 +2331,6 @@ pld_get_cpumask_for_wlan_tx_comp_interrupts(struct device *dev,
 }
 #endif
 
-#ifdef FEATURE_WLAN_DIRECT_CX
-/**
- * pld_set_cxpc()- Set CXPC Status
- * @dev: device
- *
- * Set cxpc status
- *
- * Return: 0 for success. Negative error codes.
- */
-void pld_set_cxpc(struct device *dev);
-#else
-static inline void pld_set_cxpc(struct device *dev) {}
-#endif
-
 #if defined(DP_FEATURE_RX_BUFFER_RECYCLE) && defined(IPA_OFFLOAD)
 int pld_get_iova_info(struct device *dev, uint64_t *addr, uint64_t *size);
 #else
@@ -2316,6 +2338,23 @@ static inline int
 pld_get_iova_info(struct device *dev, uint64_t *addr, uint64_t *size)
 {
 	return -EINVAL;
+}
+#endif
+
+#ifdef DRIVER_PASSTHRU_MODE
+/**
+ * pld_set_vendor_wonder_priv_data()- Set vendor wondertap priv data
+ * @dev: pointer to device
+ * @priv_data: pointer to private data
+ *
+ * Return: 0 on success else failure code
+ */
+int pld_set_vendor_wonder_priv_data(struct device *dev, const void *priv_data);
+#else
+static inline
+int pld_set_vendor_wonder_priv_data(struct device *dev, const void *priv_data)
+{
+	return 0;
 }
 #endif
 #endif

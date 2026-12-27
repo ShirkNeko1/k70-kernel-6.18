@@ -19,11 +19,6 @@
 
 #include "hal_hw_headers.h"
 #include "hal_api.h"
-#ifdef HAL_VERMEER_M0_WRITE
-#include <linux/delay.h>
-#include <linux/ktime.h>
-#include "cnss2.h"
-#endif
 #include "hal_reo.h"
 #include "target_type.h"
 #include "qdf_module.h"
@@ -88,6 +83,9 @@ void hal_fig_attach(struct hal_soc *hal);
 #endif
 #ifdef QCA_WIFI_WCN7750
 void hal_wcn7750_attach(struct hal_soc *hal);
+#endif
+#ifdef QCA_WIFI_WCN8750
+void hal_wcn8750_attach(struct hal_soc *hal);
 #endif
 #ifdef QCA_WIFI_QCC2072
 void hal_qcc2072_attach(struct hal_soc *hal);
@@ -184,15 +182,15 @@ static struct hal_srng *hal_get_srng(struct hal_soc *hal, int ring_id)
 #define OFFSET_FROM_HP_TO_TP 4
 static void hal_update_srng_hp_tp_address(struct hal_soc *hal_soc,
 					  int shadow_config_index,
-					  int ring_type,
-					  int ring_num)
+					  int ring_type, int ring_num,
+					  uint8_t lmac_id)
 {
 	struct hal_srng *srng;
 	int ring_id;
 	struct hal_hw_srng_config *ring_config =
 		HAL_SRNG_CONFIG(hal_soc, ring_type);
 
-	ring_id = hal_get_srng_ring_id(hal_soc, ring_type, ring_num, 0);
+	ring_id = hal_get_srng_ring_id(hal_soc, ring_type, ring_num, lmac_id);
 	if (ring_id < 0)
 		return;
 
@@ -320,7 +318,7 @@ QDF_STATUS hal_set_one_shadow_config(void *hal_soc,
 
 	/* update hp/tp addr in the hal_soc structure*/
 	hal_update_srng_hp_tp_address(hal_soc, shadow_config_index, ring_type,
-				      ring_num);
+				      ring_num, 0);
 
 	hal_debug("target_reg %x, shadow register 0x%x shadow_index 0x%x, ring_type %d, ring num %d",
 		  target_register,
@@ -332,6 +330,92 @@ QDF_STATUS hal_set_one_shadow_config(void *hal_soc,
 }
 
 qdf_export_symbol(hal_set_one_shadow_config);
+
+#ifdef DP_FEATURE_DIRECT_REFILL
+static inline bool hal_srng_is_direct_refill(struct hal_soc *hal_soc,
+					     int ring_type, int ring_num,
+					     uint8_t lmac_id)
+{
+	if (!pld_is_direct_refill_supported(hal_soc->qdf_dev->dev))
+		return false;
+
+	if (ring_type == RXDMA_BUF && ring_num == HAL_DIRECT_REFILL_RING_NUM &&
+	    lmac_id == HAL_DIRECT_REFILL_RING_LMAC_ID)
+		return true;
+
+	return false;
+}
+
+static QDF_STATUS
+hal_set_one_lmac_shadow_config(void *hal_soc_hdl, int ring_type,
+			       int ring_num, uint8_t lmac_id)
+{
+	struct hal_soc *hal_soc = (struct hal_soc *)hal_soc_hdl;
+	struct hal_hw_srng_config *srng_config;
+	uint32_t target_register;
+	int shadow_config_index;
+
+	/* Below is the only LMAC ring for which shadow is configured */
+	if (!hal_srng_is_direct_refill(hal_soc, ring_type, ring_num, lmac_id))
+		return QDF_STATUS_SUCCESS;
+
+	srng_config = HAL_SRNG_CONFIG(hal_soc, ring_type);
+	shadow_config_index = hal_soc->num_shadow_registers_configured;
+	if (shadow_config_index >= MAX_SHADOW_REGISTERS) {
+		QDF_ASSERT(0);
+		return QDF_STATUS_E_RESOURCES;
+	}
+
+	hal_soc->num_shadow_registers_configured++;
+
+	target_register = HAL_PMM_SCRATCH_REG_IX_26;
+
+	hal_soc->shadow_config[shadow_config_index].addr = target_register;
+
+	/* update hp/tp addr in the hal_soc structure*/
+	hal_update_srng_hp_tp_address(hal_soc, shadow_config_index, ring_type,
+				      ring_num, lmac_id);
+
+	hal_debug("target_reg %x, shadow register 0x%x shadow_index 0x%x, ring_type %d, ring num %d lmac_id %u",
+		  target_register,
+		  SHADOW_REGISTER(shadow_config_index),
+		  shadow_config_index,
+		  ring_type, ring_num, lmac_id);
+
+	return QDF_STATUS_SUCCESS;
+}
+
+static inline void hal_assign_lmac_ring_shadow(struct hal_soc *hal_soc,
+					       int ring_type)
+{
+	struct hal_hw_srng_config *srng_config =
+					HAL_SRNG_CONFIG(hal_soc, ring_type);
+	int ring_num;
+	uint8_t lmac_id;
+
+	/* As of now, only RXDMA_BUF type LMAC srng support shadow */
+	if (ring_type != RXDMA_BUF)
+		return;
+
+	for (lmac_id = 0; lmac_id < HAL_MAX_LMACS; lmac_id++)
+		for (ring_num = 0; ring_num < srng_config->max_rings;
+		     ring_num++)
+			hal_set_one_lmac_shadow_config(hal_soc, ring_type,
+						       ring_num, lmac_id);
+}
+#else
+static inline void hal_assign_lmac_ring_shadow(struct hal_soc *hal_soc,
+					       int ring_type)
+{
+}
+
+static inline bool hal_srng_is_direct_refill(struct hal_soc *hal_soc,
+					     int ring_type, int ring_num,
+					     uint8_t lmac_id)
+{
+	return false;
+}
+#endif
 
 QDF_STATUS hal_construct_srng_shadow_regs(void *hal_soc)
 {
@@ -347,8 +431,10 @@ QDF_STATUS hal_construct_srng_shadow_regs(void *hal_soc)
 		    ring_type == CE_DST_STATUS)
 			continue;
 
-		if (srng_config->lmac_ring)
+		if (srng_config->lmac_ring) {
+			hal_assign_lmac_ring_shadow(hal_soc, ring_type);
 			continue;
+		}
 
 		for (ring_num = 0; ring_num < srng_config->max_rings;
 		     ring_num++)
@@ -472,6 +558,13 @@ static void hal_target_based_configure(struct hal_soc *hal)
 			hal->use_register_windowing = true;
 			hal->static_window_map = true;
 			hal_wcn7750_attach(hal);
+		break;
+#endif
+#ifdef QCA_WIFI_WCN8750
+		case TARGET_TYPE_WCN8750:
+			hal->use_register_windowing = true;
+			hal->static_window_map = true;
+			hal_wcn8750_attach(hal);
 		break;
 #endif
 #ifdef QCA_WIFI_QCC2072
@@ -635,7 +728,7 @@ qdf_export_symbol(hal_get_target_type);
  *
  * Return: true if throughput is high, else false.
  */
-static inline __maybe_unused bool hal_is_reg_write_tput_level_high(struct hal_soc *hal)
+static inline bool hal_is_reg_write_tput_level_high(struct hal_soc *hal)
 {
 	int bw_level = hif_get_bandwidth_level(hal->hif_handle);
 
@@ -722,10 +815,7 @@ int hal_get_reg_write_pending_work(void *hal_soc)
 #endif
 
 #ifdef FEATURE_HAL_DELAYED_REG_WRITE
-#if defined(CONFIG_PCIE_QCOM_VERMEER_DRV) && defined(QCA_WIFI_KIWI)
-/* While paused all SRNGs can enqueue, with at most one slot per ring. */
-#define HAL_REG_WRITE_QUEUE_LEN roundup_pow_of_two(HAL_SRNG_ID_MAX + 1)
-#elif defined(MEMORY_DEBUG)
+#ifdef MEMORY_DEBUG
 /*
  * Length of the queue(array) used to hold delayed register writes.
  * Must be a multiple of 2.
@@ -806,53 +896,42 @@ static inline void hal_srng_update_last_hptp(struct hal_srng *srng)
  * @hal: hal_soc pointer
  * @q_elem: pointer to hal register write queue element
  *
- * Return: True if the doorbell was written
+ * Return: The value which was written to the address
  */
-static bool
+static uint32_t
 hal_process_reg_write_q_elem(struct hal_soc *hal,
 			     struct hal_reg_write_q_elem *q_elem)
 {
 	struct hal_srng *srng = q_elem->srng;
-	qdf_iomem_t addr;
+	uint32_t write_val;
 
-#ifdef HAL_VERMEER_M0_WRITE
-	if (!SRNG_TRY_LOCK(&srng->lock))
-		return false;
-	if (!TARGET_ACCESS_ALLOWED(HIF_GET_SOFTC(hal->hif_handle)) ||
-	    !cnss_vermeer_lock_m0(hal->qdf_dev->dev)) {
-		SRNG_UNLOCK(&srng->lock);
-		return false;
-	}
-	/* Pair with producer xchg. A producer using an external DP lock
-	 * either publishes its pointer before this snapshot or reserves
-	 * a new slot. Never clear its new reservation after the write.
-	 */
-	xchg(&srng->reg_write_in_progress, 0);
-#else
 	SRNG_LOCK(&srng->lock);
-	srng->reg_write_in_progress = false;
-#endif
-	if (srng->ring_dir == HAL_SRNG_SRC_RING) {
-		q_elem->dequeue_val = READ_ONCE(srng->u.src_ring.hp);
-		addr = srng->u.src_ring.hp_addr;
-	} else {
-		q_elem->dequeue_val = READ_ONCE(srng->u.dst_ring.tp);
-		addr = srng->u.dst_ring.tp_addr;
-	}
-#ifdef HAL_VERMEER_M0_WRITE
-	hal_write32_awake(hal, addr - hal->dev_base_addr, q_elem->dequeue_val);
-	cnss_vermeer_unlock_m0(hal->qdf_dev->dev);
-#else
-	hal_write_address_32_mb(hal, addr, q_elem->dequeue_val, false);
-#endif
-	srng->wstats.dequeues++;
-	hal_srng_update_last_hptp(srng);
-	hal_srng_reg_his_add(srng, q_elem->dequeue_val);
 
+	srng->reg_write_in_progress = false;
+	srng->wstats.dequeues++;
+
+	if (srng->ring_dir == HAL_SRNG_SRC_RING) {
+		q_elem->dequeue_val = srng->u.src_ring.hp;
+		hal_write_address_32_mb(hal,
+					srng->u.src_ring.hp_addr,
+					srng->u.src_ring.hp, false);
+		write_val = srng->u.src_ring.hp;
+	} else {
+		q_elem->dequeue_val = srng->u.dst_ring.tp;
+		hal_write_address_32_mb(hal,
+					srng->u.dst_ring.tp_addr,
+					srng->u.dst_ring.tp, false);
+		write_val = srng->u.dst_ring.tp;
+	}
+
+	hal_srng_update_last_hptp(srng);
+	hal_srng_reg_his_add(srng, write_val);
+
+	q_elem->valid = 0;
 	srng->last_dequeue_time = q_elem->dequeue_time;
 	SRNG_UNLOCK(&srng->lock);
 
-	return true;
+	return write_val;
 }
 
 /**
@@ -939,80 +1018,13 @@ static inline bool hal_reg_write_need_delay(struct hal_reg_write_q_elem *elem)
 
 #define MAX_DELAYED_REG_WRITE_RETRY 5
 
-#if defined(CONFIG_PCIE_QCOM_VERMEER_DRV) && defined(QCA_WIFI_KIWI)
-/* -1 closes admission. Never wait for a worker while holding an SRNG
- * lock: the worker takes that same lock to read the latest HP/TP.
- */
-static bool hal_reg_writer_get(struct hal_soc *hal)
-{
-	return atomic_add_unless(&hal->vermeer_reg_writers, 1, -1);
-}
-
-static void hal_reg_writer_put(struct hal_soc *hal)
-{
-	(void)atomic_dec_return(&hal->vermeer_reg_writers);
-}
-
-/* Collapse repeated HP/TP notifications before entering queue_work().
- * The exchange also publishes coalesced updates to the ordered worker.
- */
-static void hal_vermeer_schedule_writes(struct hal_soc *hal)
-{
-	if (!atomic_xchg(&hal->vermeer_write_kick, 1))
-		qdf_queue_work(hal->qdf_dev, hal->reg_write_wq, &hal->reg_write_work);
-}
-
-/* Retry a retained queue once per drain attempt, never in a busy loop. */
-void hal_vermeer_kick_writes(void *hal_soc)
-{
-	struct hal_soc *hal = hal_soc;
-
-	if (hal && qdf_atomic_read(&hal->active_work_cnt) &&
-	    !atomic_read(&hal->vermeer_reg_writers))
-		hal_vermeer_schedule_writes(hal);
-}
-
-void hal_vermeer_resume_writes(void *hal_soc)
-{
-	struct hal_soc *hal = hal_soc;
-
-	if (atomic_cmpxchg(&hal->vermeer_reg_writers, -1, 0) != -1)
-		return;
-
-	/* An enqueue racing this kick also schedules the ordered worker. */
-	hal_vermeer_schedule_writes(hal);
-}
-
-bool hal_vermeer_pause_writes(void *hal_soc)
-{
-	struct hal_soc *hal = hal_soc;
-
-	if (atomic_cmpxchg(&hal->vermeer_reg_writers, 0, -1))
-		return false;
-	if (qdf_atomic_read(&hal->active_work_cnt)) {
-		hal_vermeer_resume_writes(hal);
-		return false;
-	}
-	return true;
-}
-#else
-static inline bool hal_reg_writer_get(struct hal_soc *hal)
-{
-	return true;
-}
-
-static inline void hal_reg_writer_put(struct hal_soc *hal)
-{
-}
-#endif
-
 /**
- * hal_drain_reg_writes() - Worker to process delayed writes
+ * hal_reg_write_work() - Worker to process delayed writes
  * @arg: hal_soc pointer
  *
  * Return: None
  */
-static void hal_drain_reg_writes(void *arg)
+static void hal_reg_write_work(void *arg)
 {
 	int32_t q_depth, write_val;
 	struct hal_soc *hal = arg;
@@ -1022,45 +1034,31 @@ static void hal_drain_reg_writes(void *arg)
 	uint32_t *addr;
 	uint32_t num_processed = 0;
 	uint8_t retry_count = 0;
-	int ret;
-#ifdef HAL_VERMEER_M0_WRITE
-	u64 deadline;
-	bool retry = false, more = false;
-#endif
 
-	q_elem = &hal->reg_write_queue[hal->read_idx];
-	if (!smp_load_acquire(&q_elem->valid))
-		return;
+	q_elem = &hal->reg_write_queue[(hal->read_idx)];
 	q_elem->work_scheduled_time = qdf_get_log_timestamp();
 	q_elem->cpu_id = qdf_get_cpu();
+
+	/* Make sure q_elem consistent in the memory for multi-cores */
+	qdf_rmb();
+	if (!q_elem->valid)
+		return;
 
 	q_depth = qdf_atomic_read(&hal->stats.wstats.q_depth);
 	if (q_depth > hal->stats.wstats.max_q_depth)
 		hal->stats.wstats.max_q_depth =  q_depth;
 
-	/* No SRNG lock is held here. A busy host may still be finishing
-	 * resume. A failed acquisition never authorizes a direct write.
-	 */
-	while ((ret = hif_prevent_link_low_power_states(hal->hif_handle))) {
+	if (hif_prevent_link_low_power_states(hal->hif_handle)) {
 		hal->stats.wstats.prevent_l1_fails++;
-#if defined(CONFIG_PCIE_QCOM_VERMEER_DRV) && defined(QCA_WIFI_KIWI)
-		if ((ret == -EBUSY || ret == -EAGAIN) && retry_count++ < 2 &&
-		    pld_is_device_awake(hal->qdf_dev->dev) >= 0) {
-			qdf_sleep(1);
-			continue;
-		}
-#endif
 		return;
 	}
-	retry_count = 0;
-#ifdef HAL_VERMEER_M0_WRITE
-	deadline = ktime_get_ns() + 4 * NSEC_PER_MSEC;
-#endif
 
 	while (true) {
-		if (!smp_load_acquire(&q_elem->valid))
+		qdf_rmb();
+		if (!q_elem->valid)
 			break;
 
+		qdf_rmb();
 		/* buy some more time to make sure all fields
 		 * in q_elem is updated per different CPUs, in
 		 * case wmb/rmb is not taken effect
@@ -1071,43 +1069,29 @@ static void hal_drain_reg_writes(void *arg)
 			hal_err_rl("q_elem fields not up to date 0x%x 0x%x",
 				   q_elem->srng ? q_elem->srng->ring_id : 0xDEAD,
 				   qdf_atomic_read(&q_elem->ring_id));
-#ifndef HAL_VERMEER_M0_WRITE
 			if (retry_count++ < MAX_DELAYED_REG_WRITE_RETRY) {
 				/* Sleep for 1ms before retry */
 				qdf_sleep(1);
 				continue;
 			}
-#endif
-			break;
+			qdf_assert_always(0);
 		}
 
-#if defined(CONFIG_PCIE_QCOM_VERMEER_DRV) && defined(QCA_WIFI_KIWI)
-		/* A link fault can occur after the first vote. */
-		if (pld_is_device_awake(hal->qdf_dev->dev) < 0)
-			break;
-#endif
 		q_elem->dequeue_time = qdf_get_log_timestamp();
 		ring_id = q_elem->srng->ring_id;
 		addr = q_elem->addr;
 		delta_us = qdf_log_timestamp_to_usecs(q_elem->dequeue_time -
 						      q_elem->enqueue_time);
+		hal_reg_write_fill_sched_delay_hist(hal, delta_us);
+
+		hal->stats.wstats.dequeues++;
+		qdf_atomic_dec(&hal->stats.wstats.q_depth);
+
 		if (hal_reg_write_need_delay(q_elem))
 			hal_verbose_debug("Delay reg writer for srng 0x%x, addr 0x%pK",
 					  q_elem->srng->ring_id, q_elem->addr);
 
-		if (!hal_process_reg_write_q_elem(hal, q_elem)) {
-#ifdef HAL_VERMEER_M0_WRITE
-			/* Keep the head intact. Never sleep with a wake vote. */
-			retry = pld_is_device_awake(hal->qdf_dev->dev) >= 0;
-#endif
-			break;
-		}
-		/* A contended head may be visited more than once. */
-		hal_reg_write_fill_sched_delay_hist(hal, delta_us);
-		hal->stats.wstats.dequeues++;
-		qdf_atomic_dec(&hal->stats.wstats.q_depth);
-
-		write_val = q_elem->dequeue_val;
+		write_val = hal_process_reg_write_q_elem(hal, q_elem);
 		hal_verbose_debug("read_idx %u srng 0x%x, addr 0x%pK dequeue_val %u sched delay %llu us",
 				  hal->read_idx, ring_id, addr, write_val, delta_us);
 
@@ -1117,21 +1101,11 @@ static void hal_drain_reg_writes(void *arg)
 					   q_elem->enqueue_time,
 					   q_elem->dequeue_time);
 
-		/* The trace above is the last reader of this slot. */
-		smp_store_release(&q_elem->valid, false);
 		num_processed++;
 		hal->read_idx = (hal->read_idx + 1) &
 					(HAL_REG_WRITE_QUEUE_LEN - 1);
 		q_elem = &hal->reg_write_queue[(hal->read_idx)];
 		retry_count = 0;
-#ifdef HAL_VERMEER_M0_WRITE
-		/* Continuous TX must not monopolize the host wake vote. */
-		if (num_processed == HAL_REG_WRITE_QUEUE_LEN ||
-		    ktime_get_ns() >= deadline) {
-			more = smp_load_acquire(&q_elem->valid);
-			break;
-		}
-#endif
 	}
 
 	hif_allow_link_low_power_states(hal->hif_handle);
@@ -1146,36 +1120,6 @@ static void hal_drain_reg_writes(void *arg)
 	 * The following decrement should be done at the end!
 	 */
 	qdf_atomic_sub(num_processed, &hal->active_work_cnt);
-#ifdef HAL_VERMEER_M0_WRITE
-	if (num_processed)
-		hal->vermeer_write_retries = 0;
-	if (retry && hal->vermeer_write_retries < 2) {
-		hal->vermeer_write_retries++;
-		/* A hot TX ring can be busy for only a few microseconds.
-		 * Back off outside the wake vote, not for a whole tick.
-		 */
-		usleep_range(50, 100);
-		more = true;
-	}
-	if (more)
-		hal_vermeer_schedule_writes(hal);
-#endif
-}
-
-static void hal_reg_write_work(void *arg)
-{
-	struct hal_soc *hal = arg;
-
-#ifdef HAL_VERMEER_M0_WRITE
-	/* Acquire all publications that shared this kick. A subsequent
-	 * producer can queue the next pass even while this one runs.
-	 */
-	atomic_xchg(&hal->vermeer_write_kick, 0);
-#endif
-	if (!hal_reg_writer_get(hal))
-		return;
-	hal_drain_reg_writes(hal);
-	hal_reg_writer_put(hal);
 }
 
 static void __hal_flush_reg_write_work(struct hal_soc *hal)
@@ -1207,20 +1151,11 @@ static void hal_reg_write_enqueue(struct hal_soc *hal_soc,
 	struct hal_reg_write_q_elem *q_elem;
 	uint32_t write_idx;
 
-#ifdef HAL_VERMEER_M0_WRITE
-	if (xchg(&srng->reg_write_in_progress, 1)) {
-#else
 	if (srng->reg_write_in_progress) {
-#endif
 		hal_verbose_debug("Already in progress srng ring id 0x%x addr 0x%pK val %u",
 				  srng->ring_id, addr, value);
 		qdf_atomic_inc(&hal_soc->stats.wstats.coalesces);
 		srng->wstats.coalesces++;
-#if defined(CONFIG_PCIE_QCOM_VERMEER_DRV) && defined(QCA_WIFI_KIWI)
-		/* A prior L1 exit failure may have left this ring queued. */
-		if (atomic_read(&hal_soc->vermeer_reg_writers) > 0)
-			hal_vermeer_schedule_writes(hal_soc);
-#endif
 		return;
 	}
 
@@ -1230,7 +1165,7 @@ static void hal_reg_write_enqueue(struct hal_soc *hal_soc,
 
 	q_elem = &hal_soc->reg_write_queue[write_idx];
 
-	if (smp_load_acquire(&q_elem->valid)) {
+	if (q_elem->valid) {
 		hal_err("queue full");
 		QDF_BUG(0);
 		return;
@@ -1246,23 +1181,35 @@ static void hal_reg_write_enqueue(struct hal_soc *hal_soc,
 	qdf_atomic_set(&q_elem->ring_id, srng->ring_id);
 	q_elem->enqueue_val = value;
 	q_elem->enqueue_time = qdf_get_log_timestamp();
-#ifndef HAL_VERMEER_M0_WRITE
-	srng->reg_write_in_progress = true;
-#endif
+
+	/*
+	 * Before the valid flag is set to true, all the other
+	 * fields in the q_elem needs to be updated in memory.
+	 * Else there is a chance that the dequeuing worker thread
+	 * might read stale entries and process incorrect srng.
+	 */
+	qdf_wmb();
+	q_elem->valid = true;
+
+	/*
+	 * After all other fields in the q_elem has been updated
+	 * in memory successfully, the valid flag needs to be updated
+	 * in memory in time too.
+	 * Else there is a chance that the dequeuing worker thread
+	 * might read stale valid flag and the work will be bypassed
+	 * for this round. And if there is no other work scheduled
+	 * later, this hal register writing won't be updated any more.
+	 */
+	qdf_wmb();
+
+	srng->reg_write_in_progress  = true;
 	qdf_atomic_inc(&hal_soc->active_work_cnt);
 
 	hal_verbose_debug("write_idx %u srng ring id 0x%x addr 0x%pK val %u",
 			  write_idx, srng->ring_id, addr, value);
 
-	/* Publish data and accounting together to the ordered worker. */
-	smp_store_release(&q_elem->valid, true);
-
-#ifdef HAL_VERMEER_M0_WRITE
-	hal_vermeer_schedule_writes(hal_soc);
-#else
 	qdf_queue_work(hal_soc->qdf_dev, hal_soc->reg_write_wq,
 		       &hal_soc->reg_write_work);
-#endif
 }
 
 /**
@@ -1278,23 +1225,15 @@ static QDF_STATUS hal_delayed_reg_write_init(struct hal_soc *hal)
 {
 	hal->reg_write_wq =
 		qdf_alloc_high_prior_ordered_workqueue("hal_register_write_wq");
-	if (!hal->reg_write_wq)
-		return QDF_STATUS_E_NOMEM;
 	qdf_create_work(0, &hal->reg_write_work, hal_reg_write_work, hal);
 	hal->reg_write_queue = qdf_mem_malloc(HAL_REG_WRITE_QUEUE_LEN *
 					      sizeof(*hal->reg_write_queue));
 	if (!hal->reg_write_queue) {
 		hal_err("unable to allocate memory");
-		qdf_destroy_workqueue(0, hal->reg_write_wq);
-		hal->reg_write_wq = NULL;
+		QDF_BUG(0);
 		return QDF_STATUS_E_NOMEM;
 	}
 
-#if defined(CONFIG_PCIE_QCOM_VERMEER_DRV) && defined(QCA_WIFI_KIWI)
-	atomic_set(&hal->vermeer_reg_writers, 0);
-	atomic_set(&hal->vermeer_write_kick, 0);
-	hal->vermeer_write_retries = 0;
-#endif
 	/* Initial value of indices */
 	hal->read_idx = 0;
 	qdf_atomic_set(&hal->write_idx, -1);
@@ -1363,7 +1302,8 @@ void hal_record_suspend_write(uint8_t ring_id, uint32_t value, uint32_t count)
 }
 #endif
 
-#if defined(QCA_WIFI_QCA6750) || defined(QCA_WIFI_WCN7750)
+#if defined(QCA_WIFI_QCA6750) || defined(QCA_WIFI_WCN7750) || \
+	defined(QCA_WIFI_WCN8750)
 void hal_delayed_reg_write(struct hal_soc *hal_soc,
 			   struct hal_srng *srng,
 			   void __iomem *addr,
@@ -1414,27 +1354,9 @@ void hal_delayed_reg_write(struct hal_soc *hal_soc,
 			   void __iomem *addr,
 			   uint32_t value)
 {
-#ifndef HAL_VERMEER_M0_WRITE
-	int awake;
-#endif
-
-	/* Even forced and high-throughput writes must respect M3. The
-	 * coalesced queue re-reads the ring pointer under the SRNG lock.
-	 */
-	if (!hal_reg_writer_get(hal_soc)) {
-		hal_srng_delay_reg_record_direct_write(srng, false);
-		hal_reg_write_enqueue(hal_soc, srng, addr, value);
-		return;
-	}
-#ifdef HAL_VERMEER_M0_WRITE
-	/* A cached M0 cannot authorize a BAR access, even at high throughput. */
-	hal_srng_delay_reg_record_direct_write(srng, false);
-	hal_reg_write_enqueue(hal_soc, srng, addr, value);
-#else
-	awake = pld_is_device_awake(hal_soc->qdf_dev->dev);
-	if (awake >= 0 && !srng->reg_write_in_progress &&
-	    (awake || hal_is_reg_write_tput_level_high(hal_soc) ||
-			   hal_srng_is_delay_reg_force_write(srng))) {
+	if (hal_is_reg_write_tput_level_high(hal_soc) ||
+	    pld_is_device_awake(hal_soc->qdf_dev->dev) ||
+	    hal_srng_is_delay_reg_force_write(srng)) {
 		hal_srng_delay_reg_record_direct_write(srng, true);
 		qdf_atomic_inc(&hal_soc->stats.wstats.direct);
 		srng->wstats.direct++;
@@ -1445,9 +1367,8 @@ void hal_delayed_reg_write(struct hal_soc *hal_soc,
 		hal_srng_delay_reg_record_direct_write(srng, false);
 		hal_reg_write_enqueue(hal_soc, srng, addr, value);
 	}
-#endif
+
 	hal_record_suspend_write(srng->ring_id, value, srng->wstats.direct);
-	hal_reg_writer_put(hal_soc);
 }
 #endif
 #endif
@@ -1754,6 +1675,17 @@ void hal_srng_dst_set_hp_paddr_confirm(struct hal_srng *srng, uint64_t paddr)
 
 qdf_export_symbol(hal_srng_dst_set_hp_paddr_confirm);
 
+void hal_srng_dst_get_hp_paddr(struct hal_srng *srng, uint64_t *headp)
+{
+	uint32_t lsb, msb;
+
+	lsb = SRNG_DST_REG_READ(srng, HP_ADDR_LSB);
+	msb = SRNG_DST_REG_READ(srng, HP_ADDR_MSB);
+	*headp = ((uint64_t)msb) << 32 | lsb;
+}
+
+qdf_export_symbol(hal_srng_dst_get_hp_paddr);
+
 void hal_srng_dst_init_hp(struct hal_soc_handle *hal_soc,
 			  struct hal_srng *srng,
 			  uint32_t *vaddr)
@@ -2038,7 +1970,10 @@ void *hal_srng_setup_idx(void *hal_soc, int ring_type, int ring_num, int mac_id,
 			qdf_mem_zero(srng->u.src_ring.tp_addr,
 				     sizeof(*hal->shadow_rdptr_mem_vaddr));
 
-		if (ring_config->lmac_ring) {
+		if (hal_srng_is_direct_refill(hal_soc, ring_type, ring_num,
+					      mac_id)) {
+			/* Do nothing for the direct refill srng */
+		} else if (ring_config->lmac_ring) {
 			/* For LMAC rings, head pointer updates will be done
 			 * through FW by writing to a shared memory location
 			 */
@@ -2222,14 +2157,6 @@ uint32_t hal_srng_max_entries(void *hal_soc, int ring_type)
 }
 qdf_export_symbol(hal_srng_max_entries);
 
-enum hal_srng_dir hal_srng_get_dir(void *hal_soc, int ring_type)
-{
-	struct hal_soc *hal = (struct hal_soc *)hal_soc;
-	struct hal_hw_srng_config *ring_config =
-		HAL_SRNG_CONFIG(hal, ring_type);
-
-	return ring_config->ring_dir;
-}
 
 void hal_srng_dump(struct hal_srng *srng)
 {
@@ -2260,7 +2187,9 @@ void hal_get_srng_params(hal_soc_handle_t hal_soc_hdl,
 	ring_params->ring_dir = srng->ring_dir;
 	ring_params->entry_size = srng->entry_size;
 
-	ring_params->ring_base_paddr = srng->ring_base_paddr;
+	ring_params->ring_base_paddr =
+		(srng->flags & HAL_SRNG_HOST_MEM_BASE_DISABLE) ?
+				0 : srng->ring_base_paddr;
 	ring_params->ring_base_vaddr = srng->ring_base_vaddr;
 	ring_params->num_entries = srng->num_entries;
 	ring_params->msi_addr = srng->msi_addr;

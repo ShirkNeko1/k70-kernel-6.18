@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2014-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -191,9 +191,9 @@ QDF_STATUS qdf_thread_join(qdf_thread_t *thread)
 	QDF_BUG(thread);
 
 	status = (QDF_STATUS)kthread_stop(thread);
-	put_task_struct(thread);
 
 	return status;
+
 }
 qdf_export_symbol(qdf_thread_join);
 
@@ -290,10 +290,10 @@ const char *qdf_get_current_comm(void)
 }
 qdf_export_symbol(qdf_get_current_comm);
 
-void
+QDF_STATUS
 qdf_thread_set_cpus_allowed_mask(qdf_thread_t *thread, qdf_cpu_mask *new_mask)
 {
-	set_cpus_allowed_ptr(thread, new_mask);
+	return set_cpus_allowed_ptr(thread, new_mask);
 }
 
 qdf_export_symbol(qdf_thread_set_cpus_allowed_mask);

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2013-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -120,12 +120,11 @@
  * @WLAN_IPA_UC_OPCODE_UC_READY: IPA UC ready indication
  * @WLAN_IPA_FILTER_RSV_NOTIFY: OPT WIFI DP filter reserve notification
  * @WLAN_IPA_FILTER_REL_NOTIFY: OPT WIFI DP filter release notification
- * @WLAN_IPA_SMMU_MAP: IPA SMMU map call
- * @WLAN_IPA_SMMU_UNMAP: IPA SMMU unmap call
  * @WLAN_IPA_CTRL_TX_REINJECT: REINJECT TO TX
  * @WLAN_IPA_CTRL_FILTER_DEL_NOTIFY: OPT WIFI DP CTRL filter delete notification
  * @WLAN_IPA_CTRL_FILTER_HIGH_TPUT_NOTIFY: OPT WIFI DP CTRL filter
  * delete notification in high TPUT
+ * @WLAN_IPA_CLASSIFY_INFO_IDX_NOTIFY: TX pkt classify info idx notification
  * @WLAN_IPA_UC_OPCODE_MAX: IPA UC max operation code
  */
 enum wlan_ipa_uc_op_code {
@@ -142,11 +141,10 @@ enum wlan_ipa_uc_op_code {
 	WLAN_IPA_UC_OPCODE_UC_READY = 8,
 	WLAN_IPA_FILTER_RSV_NOTIFY = 9,
 	WLAN_IPA_FILTER_REL_NOTIFY = 10,
-	WLAN_IPA_SMMU_MAP = 11,
-	WLAN_IPA_SMMU_UNMAP = 12,
 	WLAN_IPA_CTRL_TX_REINJECT = 13,
 	WLAN_IPA_CTRL_FILTER_DEL_NOTIFY = 14,
 	WLAN_IPA_CTRL_FILTER_HIGH_TPUT_NOTIFY = 15,
+	WLAN_IPA_CLASSIFY_INFO_IDX_NOTIFY = 16,
 	/* keep this last */
 	WLAN_IPA_UC_OPCODE_MAX
 };
@@ -271,6 +269,18 @@ enum wlan_ipa_init_state {
 	WLAN_IPA_STATE_SETUP_DONE = 2,
 	WLAN_IPA_STATE_PIPE_CONNECTION_DONE = 3,
 	WLAN_IPA_STATE_PIPE_ENABLED = 4
+};
+
+/**
+ * enum wlan_ipa_work_flag: flag to indicated works
+ * @WLAN_IPA_FLAG_MSG_USES_LIST: list uses in work msg
+ * @WLAN_IPA_FLAG_MSG_USES_LIST_FLT_DEL: to notify ctrl flt delete
+ * @WLAN_IPA_FLAG_MSG_TX_PKT_CLASSIFY: to send tx pkt classify info
+ */
+enum wlan_ipa_work_flag {
+	WLAN_IPA_FLAG_MSG_USES_LIST = 0x1,
+	WLAN_IPA_FLAG_MSG_USES_LIST_FLT_DEL = 0x2,
+	WLAN_IPA_FLAG_MSG_TX_PKT_CLASSIFY = 0x4
 };
 
 /**
@@ -669,6 +679,7 @@ struct uc_rm_work_struct {
  * @op_code: IPA Operation type
  * @hdl: handle of filter deleted
  * @result: result of deletion
+ * @rsvd: reserved
  */
 struct msg_elem {
 	uint8_t vdev_id;
@@ -676,6 +687,7 @@ struct msg_elem {
 	uint16_t op_code;
 	uint32_t hdl;
 	uint16_t result;
+	uint16_t rsvd;
 };
 
 /**
@@ -961,6 +973,7 @@ struct wlan_ipa_priv {
 	qdf_ipa_wdi_in_params_t cons_pipe_in;
 	qdf_ipa_wdi_in_params_t prod_pipe_in;
 	bool uc_loaded;
+	bool uc_load_handled;
 	bool wdi_enabled;
 	bool over_gsi;
 	qdf_mc_timer_t rt_debug_fill_timer;
@@ -1022,15 +1035,21 @@ struct wlan_ipa_priv {
 	qdf_wake_lock_t opt_dp_wake_lock;
 	struct opt_dp_ctrl_stats ctrl_stats;
 	qdf_runtime_lock_t opt_dp_runtime_lock;
+	struct qdf_delayed_work ipa_tx_comp_delayed_work;
+#ifdef CONFIG_BORON
+	qdf_atomic_t tx_pkt_classify_info_set;
+#endif
 #endif
 #if defined(QCA_IPA_LL_TX_FLOW_CONTROL)
 	struct wlan_ipa_evt_wq *ipa_evt_wq;
 #endif
-	bool ipa_tx_pending;
+	qdf_atomic_t ipa_tx_pending;
 #ifdef WLAN_FEATURE_MULTI_LINK_SAP
 	/* callback to get if vdev is mlo vdev by vdev id */
 	wlan_ipa_is_mlo_vdev is_mlo_vdev;
 #endif
+	qdf_atomic_t ipa_suspend_state;
+	uint32_t l3_hdr_padding_len;
 };
 
 #define WLAN_IPA_WLAN_FRAG_HEADER        sizeof(struct frag_header)
@@ -1073,6 +1092,8 @@ static inline char *wlan_ipa_wlan_event_to_str(qdf_ipa_wlan_event event)
 	switch (event) {
 	CASE_RETURN_STRING(QDF_IPA_CLIENT_CONNECT);
 	CASE_RETURN_STRING(QDF_IPA_CLIENT_DISCONNECT);
+	CASE_RETURN_STRING(QDF_IPA_SW_ROUTING_ENABLE);
+	CASE_RETURN_STRING(QDF_IPA_SW_ROUTING_DISABLE);
 	CASE_RETURN_STRING(QDF_IPA_AP_CONNECT);
 	CASE_RETURN_STRING(QDF_IPA_AP_DISCONNECT);
 	CASE_RETURN_STRING(QDF_IPA_STA_CONNECT);

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -97,7 +97,7 @@ struct hdd_adapter_create_param {
 #ifndef WLAN_HDD_MULTI_VDEV_SINGLE_NDEV
 /**
  * struct hdd_mlo_adapter_info - Mlo specific adapter information
- * @is_ml_adapter: Whether this is the main ml adaper attached to netdev
+ * @is_ml_adapter: Whether this is the main ml adapter attached to netdev
  * @is_link_adapter: Whether this a link adapter without netdev
  * @associate_with_ml_adapter: adapter which shares the vdev object with the ml
  * adapter
@@ -253,6 +253,15 @@ void hdd_adapter_set_ml_adapter(struct hdd_adapter *adapter);
 QDF_STATUS hdd_adapter_link_switch_notification(struct wlan_objmgr_vdev *vdev,
 						uint8_t non_trans_vdev_id,
 						bool is_start_notify);
+/**
+ * hdd_mlo_roam_deflink_update() - Update default link after cross-VDEV roaming
+ * @vdev: VDEV object that initiated the roam
+ * @roamed_vdev_id: VDEV ID of the link that completed roaming
+ *
+ * Return: QDF_STATUS_SUCCESS on success, error code otherwise
+ */
+QDF_STATUS hdd_mlo_roam_deflink_update(struct wlan_objmgr_vdev *vdev,
+				       uint8_t roamed_vdev_id);
 
 /**
  * hdd_mlo_t2lm_register_callback() - Register T2LM callback
@@ -378,7 +387,7 @@ QDF_STATUS hdd_mlo_mgr_register_osif_ops(void);
  * hdd_mlo_mgr_unregister_osif_ops() - Deregister OSIF ops with
  * global MLO manager
  *
- * Deregister the calbacks registered with global MLO manager for OSIF
+ * Deregister the callbacks registered with global MLO manager for OSIF
  *
  * Return: QDF_STATUS
  */
@@ -467,5 +476,28 @@ void hdd_update_link_state_cached_timestamp(struct hdd_adapter *adapter)
 }
 
 #define FEATURE_ML_LINK_STATE_COMMANDS
+#endif
+
+#ifdef WLAN_FEATURE_11BE_MLO
+/**
+ * hdd_mlo_update_link_state_change() - API to send the MLO link state change
+ * to the userspace.
+ * @reason: Reason for the link switch
+ * @active_bmap: Current MLO active links
+ * @inactive_bmap: Current MLO inactive links
+ *
+ *
+ * Return: None
+ */
+void
+hdd_mlo_update_link_state_change(uint32_t reason, uint32_t active_bmap,
+				 uint32_t inactive_bmap);
+
+#else
+static inline
+void hdd_mlo_update_link_state_change(uint32_t reason, uint32_t active_bmap,
+				      uint32_t inactive_bmap)
+{
+}
 #endif
 #endif

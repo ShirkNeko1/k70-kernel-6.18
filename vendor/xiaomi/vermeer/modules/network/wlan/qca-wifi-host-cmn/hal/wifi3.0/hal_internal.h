@@ -1247,6 +1247,8 @@ struct hal_hw_txrx_ops {
 	uint8_t (*hal_rx_msdu_end_sa_is_valid_get)(uint8_t *buf);
 	uint16_t (*hal_rx_msdu_end_sa_idx_get)(uint8_t *buf);
 	uint32_t (*hal_rx_desc_is_first_msdu)(void *hw_desc_addr);
+	void (*hal_rx_msdu_end_l3_hdr_padding_set)(uint8_t *buf,
+						   uint32_t l3_hdr_pad);
 	uint32_t (*hal_rx_msdu_end_l3_hdr_padding_get)(uint8_t *buf);
 	uint32_t (*hal_rx_encryption_info_valid)(uint8_t *buf);
 	void (*hal_rx_print_pn)(uint8_t *buf);
@@ -1538,7 +1540,7 @@ struct hal_hw_txrx_ops {
 					 uint8_t mac_id, uint64_t *value);
 	void (*hal_get_tqm_scratch_reg)(hal_soc_handle_t hal_soc_hdl,
 					uint64_t *value);
-#ifdef FEATURE_DIRECT_LINK
+#if defined(FEATURE_DIRECT_LINK) || defined(FEATURE_DAL_DP_SUPPORT)
 	QDF_STATUS (*hal_srng_set_msi_config)(hal_ring_handle_t ring_hdl,
 					      void *ring_params);
 #endif
@@ -1558,6 +1560,10 @@ struct hal_hw_txrx_ops {
 						    uint8_t reo_dest_ind);
 	uint16_t (*hal_srng_dst_get_num_avail_words)(
 			hal_ring_handle_t hal_ring_hdl);
+#ifdef DRIVER_PASSTHRU_MODE
+	uint32_t (*hal_rx_tlv_get_rssi)(uint8_t *buf);
+	uint32_t (*hal_rx_tlv_get_ppdu_start_ts)(uint8_t *rx_tlv_hdr);
+#endif
 };
 
 /**
@@ -1736,11 +1742,6 @@ struct hal_soc {
 #endif
 #ifdef FEATURE_HAL_DELAYED_REG_WRITE
 	struct hal_reg_write_q_elem *reg_write_queue;
-#if defined(CONFIG_PCIE_QCOM_VERMEER_DRV) && defined(QCA_WIFI_KIWI)
-	atomic_t vermeer_reg_writers;
-	atomic_t vermeer_write_kick;
-	uint8_t vermeer_write_retries; /* ordered worker only */
-#endif
 	qdf_work_t reg_write_work;
 	qdf_workqueue_t *reg_write_wq;
 	qdf_atomic_t write_idx;
@@ -1790,6 +1791,7 @@ void hal_fig_attach(struct hal_soc *hal_soc);
 void hal_qcn9224v2_attach(struct hal_soc *hal_soc);
 void hal_wcn6450_attach(struct hal_soc *hal_soc);
 void hal_wcn7750_attach(struct hal_soc *hal_soc);
+void hal_wcn8750_attach(struct hal_soc *hal_soc);
 void hal_qcc2072_attach(struct hal_soc *hal_soc);
 
 /**
@@ -1858,6 +1860,7 @@ struct hal_srng *hal_ring_handle_to_hal_srng(hal_ring_handle_t hal_ring)
  * @HAL_DOT11BE: 802.11be PPDU type
  * @HAL_DOT11AZ: 802.11az (ranging) PPDU type
  * @HAL_DOT11N_GF: 802.11n Green Field PPDU type
+ * @HAL_DOT11BN: 802.11bn PPDU type
  * @HAL_DOT11_MAX: Maximum enumeration
  *
  * Enum indicating the packet type reported by HW in rx_pkt_tlvs (RX data)
@@ -1873,6 +1876,7 @@ enum hal_pkt_type {
 	HAL_DOT11BE = 6,
 	HAL_DOT11AZ = 7,
 	HAL_DOT11N_GF = 8,
+	HAL_DOT11BN = 9,
 	HAL_DOT11_MAX,
 };
 

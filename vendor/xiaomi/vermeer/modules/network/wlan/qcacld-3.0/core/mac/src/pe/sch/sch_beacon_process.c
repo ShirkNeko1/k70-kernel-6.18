@@ -303,6 +303,7 @@ sch_bcn_process_sta(struct mac_context *mac_ctx,
 		session->bcon_dtim_period = bcn->tim.dtimPeriod;
 		lim_send_set_dtim_period(mac_ctx, bcn->tim.dtimPeriod,
 				session);
+		lim_update_vdev_bss_param_dtim(session, bcn->tim.dtimPeriod);
 	}
 	MTRACE(mac_trace(mac_ctx, TRACE_CODE_RX_MGMT_TSF,
 	       session->peSessionId, bcn->timeStamp[0]));
@@ -348,6 +349,8 @@ sch_bcn_process_sta(struct mac_context *mac_ctx,
 		else
 			lim_enable_short_preamble(mac_ctx, true,
 						  beaconParams, session);
+		lim_update_vdev_bss_param_use_prot(session,
+						   bcn->erpIEInfo.useProtection);
 	}
 	lim_update_short_slot(mac_ctx, bcn, beaconParams, session);
 
@@ -447,7 +450,6 @@ sch_bcn_update_opmode_change(struct mac_context *mac_ctx, tpDphHashNode sta_ds,
 			     tpSirMacMgmtHdr mac_hdr)
 {
 	enum phy_ch_width ch_bw;
-	enum phy_ch_width ch_width = CH_WIDTH_20MHZ;
 	tDot11fIEVHTCaps *vht_caps = NULL;
 	tDot11fIEVHTOperation *vht_op = NULL;
 	uint8_t bcn_vht_chwidth = 0;
@@ -475,16 +477,6 @@ sch_bcn_update_opmode_change(struct mac_context *mac_ctx, tpDphHashNode sta_ds,
 	if (!session->vhtCapability ||
 	    !(vht_op && vht_op->present && vht_caps))
 		return;
-
-	if (bcn->OperatingMode.present) {
-		lim_update_nss(mac_ctx, sta_ds, bcn->OperatingMode.rxNSS,
-			       session);
-		ch_width = lim_get_omn_channel_width(&bcn->OperatingMode);
-		pe_debug("OMN IE present in bcn/probe rsp, ie width: %d ch_width: %d",
-			 bcn->OperatingMode.chanWidth, ch_width);
-		lim_update_omn_ie_ch_width(session->vdev, ch_width);
-
-	}
 
 	bcn_vht_chwidth = lim_get_vht_ch_width(vht_caps, vht_op,
 					       &bcn->HTInfo,
@@ -523,24 +515,13 @@ static void lim_detect_change_in_srp(struct mac_context *mac_ctx,
 				     struct pe_session *session,
 				     tpSchBeaconStruct bcn)
 {
-	tDot11fIEspatial_reuse sr_ie;
-	int32_t ret = 0;
-
-	sr_ie = sta->parsed_ies.srp_ie;
-	if (sr_ie.present || bcn->srp_ie.present) {
-		ret = qdf_mem_cmp(&sr_ie, &bcn->srp_ie,
-				  sizeof(tDot11fIEspatial_reuse));
-
-		if (ret) {
-			/*
-			 * If SRP IE has changes, update the new params.
-			 */
-			sta->parsed_ies.srp_ie = bcn->srp_ie;
-			lim_update_vdev_sr_elements(session, sta);
-
-			lim_handle_sr_cap(session->vdev,
-					  SR_REASON_CODE_BCN_IE_CHANGE);
-		}
+	if ((sta->srp_ie.present || bcn->srp_ie.present) &&
+	    qdf_mem_cmp(&sta->srp_ie, &bcn->srp_ie,
+			sizeof(tDot11fIEspatial_reuse))) {
+		/* If SRP IE has changes, update the new params. */
+		sta->srp_ie = bcn->srp_ie;
+		lim_update_vdev_sr_elements(session, sta);
+		lim_handle_sr_cap(session->vdev, SR_REASON_CODE_BCN_IE_CHANGE);
 	}
 }
 #else
@@ -560,8 +541,9 @@ sch_bcn_process_sta_opmode(struct mac_context *mac_ctx,
 			    tUpdateBeaconParams *beaconParams,
 			    uint8_t *sendProbeReq, tpSirMacMgmtHdr pMh)
 {
-	tpDphHashNode sta = NULL;
+	tpDphHashNode sta;
 	uint16_t aid;
+	struct sir_dot11f_nss_info nss_ies;
 
 	/* check for VHT capability */
 	sta = dph_lookup_hash_entry(mac_ctx, pMh->sa, &aid,
@@ -571,6 +553,10 @@ sch_bcn_process_sta_opmode(struct mac_context *mac_ctx,
 	sch_bcn_update_opmode_change(mac_ctx, sta, session, bcn, pMh);
 	sch_bcn_update_he_ies(mac_ctx, sta, session, bcn, pMh);
 	lim_detect_change_in_srp(mac_ctx, sta, session, bcn);
+
+	LIM_PARSE_MCS_IES_FOR_NSS(&nss_ies, bcn, session->dot11mode);
+	lim_update_nss(mac_ctx, sta, nss_ies.op_rx_nss, session);
+
 	return;
 }
 
@@ -641,6 +627,7 @@ static void __sch_beacon_process_for_session(struct mac_context *mac_ctx,
 						       bpcc);
 		}
 		lim_process_ml_reconfig(mac_ctx, session, rx_pkt_info);
+		lim_process_bcn_prb_rsp_t2lm(mac_ctx, session, bcn);
 	}
 
 	if (lim_is_session_eht_capable(session))
@@ -709,10 +696,12 @@ static void __sch_beacon_process_for_session(struct mac_context *mac_ctx,
 		    wlan_reg_is_indoor_ap_detected(mac_ctx->pdev))
 			session->ap_defined_power_type_6g = REG_INDOOR_ENABLED_AP;
 
-		status = wlan_reg_get_best_6g_power_type(
-				mac_ctx->psoc, mac_ctx->pdev, &pwr_type_6g,
-				session->ap_defined_power_type_6g,
-				bcn->chan_freq);
+		status = lim_get_6g_power_type_with_bw(
+						mac_ctx,
+						session,
+						bcn->chan_freq,
+						&pwr_type_6g,
+						false);
 		if (QDF_IS_STATUS_ERROR(status))
 			return;
 
@@ -762,8 +751,9 @@ static void __sch_beacon_process_for_session(struct mac_context *mac_ctx,
 		    session->cal_tpc_post_csa || change_in_sta_pwr_type) {
 			if (wlan_reg_is_6ghz_chan_freq(session->curr_op_freq) &&
 			    session->best_6g_power_type == REG_INDOOR_ENABLED_AP)
-				lim_set_tpc_power(mac_ctx, session, NULL, true);
-			lim_set_tpc_power(mac_ctx, session, NULL, false);
+				lim_set_tpc_power(mac_ctx, session, NULL,
+						  true, 0);
+			lim_set_tpc_power(mac_ctx, session, NULL, false, 0);
 			session->cal_tpc_post_csa = false;
 		}
 	} else if (!session->sta_follows_sap_power) {
@@ -842,7 +832,6 @@ static void __sch_beacon_process_for_session(struct mac_context *mac_ctx,
 	}
 
 	lim_process_beacon_eht(mac_ctx, session, bcn);
-	lim_process_bcn_prb_rsp_t2lm(mac_ctx, session, bcn);
 }
 
 #ifdef WLAN_FEATURE_11AX_BSS_COLOR
@@ -1089,7 +1078,7 @@ sch_beacon_process(struct mac_context *mac_ctx, uint8_t *rx_pkt_info,
 		return;
 	}
 
-	if (lim_cmp_ssid(&bcn.ssId, session)) {
+	if (bcn.ssId.length && lim_cmp_ssid(&bcn.ssId, session)) {
 		pe_debug_rl("ssid mismatch, current " QDF_SSID_FMT "Rcvd "
 			    QDF_SSID_FMT " from " QDF_MAC_ADDR_FMT,
 			    QDF_SSID_REF(session->ssId.length, session->ssId.ssId),

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -33,6 +33,7 @@
 #include <wlan_objmgr_vdev_obj.h>
 #include <wlan_objmgr_peer_obj.h>
 #include <wlan_tdls_public_structs.h>
+#include <wlan_tdls_stats_public_structs.h>
 #include <scheduler_api.h>
 #include "wlan_serialization_api.h"
 #include <wlan_utility.h>
@@ -199,6 +200,7 @@ struct tdls_callbacks {
  * @tdls_add_sta_req: store eWNI_SME_TDLS_ADD_STA_REQ value
  * @tdls_del_sta_req: store eWNI_SME_TDLS_DEL_STA_REQ value
  * @tdls_update_peer_state: store WMA_UPDATE_TDLS_PEER_STATE value
+ * @tdls_update_offchan_mode: store WMA_UPDATE_TDLS_OFF_CHAN value
  * @tdls_del_all_peers:store eWNI_SME_DEL_ALL_TDLS_PEERS
  * @tdls_update_dp_vdev_flags: store CDP_UPDATE_TDLS_FLAGS
  * @tdls_idle_peer_data: provide information about idle peer
@@ -220,6 +222,11 @@ struct tdls_callbacks {
  * @fw_tdls_wideband_capability: bool for tdls wideband fw capability
  * @is_user_tdls_enable: bool to check whether TDLS enable through userspace
  * @tdls_cb: TDLS callbacks to other modules
+ * @stats_ctx: TDLS stats state machine context
+ * @stats_emit_cb: Callback registered by OS-IF (HDD) to emit a TDLS stats
+ *                 entry as a vendor event.  Called by the TDLS stats SM
+ *                 instead of directly invoking HDD functions.  The psoc
+ *                 pointer (soc_obj->soc) is passed as the first argument.
  */
 struct tdls_soc_priv_obj {
 	struct wlan_objmgr_psoc *soc;
@@ -256,6 +263,7 @@ struct tdls_soc_priv_obj {
 	uint16_t tdls_add_sta_req;
 	uint16_t tdls_del_sta_req;
 	uint16_t tdls_update_peer_state;
+	uint16_t tdls_update_offchan_mode;
 	uint16_t tdls_del_all_peers;
 	uint32_t tdls_update_dp_vdev_flags;
 	qdf_spinlock_t tdls_ct_spinlock;
@@ -281,6 +289,8 @@ struct tdls_soc_priv_obj {
 	bool fw_tdls_wideband_capability;
 	bool is_user_tdls_enable;
 	struct tdls_callbacks tdls_cb;
+	struct tdls_stats_context *stats_ctx;
+	tdls_stats_emit_cb stats_emit_cb;
 };
 
 /**
@@ -553,6 +563,21 @@ QDF_STATUS tdls_vdev_obj_destroy_notification(struct wlan_objmgr_vdev *vdev,
  * Return: QDF_STATUS
  */
 QDF_STATUS tdls_process_cmd(struct scheduler_msg *msg);
+
+/**
+ * tdls_process_stats_dp_pkt() - Process a pre-parsed TDLS data-path packet
+ *                               on the TDLS scheduler thread.
+ * @info: Pointer to a heap-allocated tdls_dp_pkt_info struct.  Ownership
+ *        is transferred to this function; it will be freed before returning.
+ *
+ * Called from tdls_process_cmd() when msg->type == TDLS_CMD_STATS_DP_PKT.
+ * Looks up the vdev from the stored psoc, retrieves the TDLS soc private
+ * object, and calls tdls_stats_record_dp_pkt() to deliver the event to
+ * the TDLS stats state machine.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS tdls_process_stats_dp_pkt(struct tdls_dp_pkt_info *info);
 
 /**
  * tdls_process_evt() - tdls main event process function
@@ -941,6 +966,15 @@ QDF_STATUS tdls_handle_start_bss(struct wlan_objmgr_psoc *psoc);
  * Return: True or False
  */
 bool tdls_is_concurrency_allowed(struct wlan_objmgr_psoc *psoc);
+
+/**
+ * tdls_check_if_offchannel_allowed() - Check if tdls off-channel is allowed
+ * @vdev: vdev object
+ *
+ * Function determines the whether TDLS off-channel is allowed
+ * Return: true or false
+ */
+bool tdls_check_if_offchannel_allowed(struct wlan_objmgr_vdev *vdev);
 #else
 static inline
 QDF_STATUS tdls_handle_start_bss(struct wlan_objmgr_psoc *psoc)
@@ -954,5 +988,10 @@ tdls_is_concurrency_allowed(struct wlan_objmgr_psoc *psoc)
 	return false;
 }
 
+static inline bool
+tdls_check_if_offchannel_allowed(struct wlan_objmgr_vdev *vdev)
+{
+	return false;
+}
 #endif /* WLAN_FEATURE_TDLS_CONCURRENCIES */
 #endif

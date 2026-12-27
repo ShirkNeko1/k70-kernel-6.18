@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2014-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -1550,7 +1550,8 @@ void *qdf_mem_malloc_debug(size_t size, const char *func, uint32_t line,
 			 duration, size, func, line);
 
 	if (!header) {
-		qdf_warn("Failed to malloc %zuB @ %s:%d", size, func, line);
+		qdf_rl_warn("Failed to malloc %zuB flag:%#x(%pGg) @ %s:%d",
+			    size, flag, &flag, func, line);
 		return NULL;
 	}
 
@@ -1745,7 +1746,7 @@ void qdf_mem_multi_pages_alloc_debug(qdf_device_t osdev,
 	if (cacheable) {
 		/* Pages information storage */
 		pages->cacheable_pages = qdf_mem_malloc_debug(
-			pages->num_pages * sizeof(pages->cacheable_pages),
+			pages->num_pages * sizeof(*pages->cacheable_pages),
 			func, line, caller, 0);
 		if (!pages->cacheable_pages)
 			goto out_fail;
@@ -1906,7 +1907,7 @@ void qdf_mem_multi_pages_alloc(qdf_device_t osdev,
 	if (cacheable) {
 		/* Pages information storage */
 		pages->cacheable_pages = qdf_mem_malloc(
-			pages->num_pages * sizeof(pages->cacheable_pages));
+			pages->num_pages * sizeof(*pages->cacheable_pages));
 		if (!pages->cacheable_pages)
 			goto out_fail;
 
@@ -1999,7 +2000,7 @@ void qdf_mem_multi_pages_alloc(qdf_device_t osdev,
 	if (cacheable) {
 		/* Pages information storage */
 		pages->cacheable_pages = qdf_mem_malloc(
-			pages->num_pages * sizeof(pages->cacheable_pages));
+			pages->num_pages * sizeof(*pages->cacheable_pages));
 		if (!pages->cacheable_pages)
 			goto out_fail;
 
@@ -2212,6 +2213,7 @@ qdf_export_symbol(__qdf_mem_free);
 void *__qdf_mem_malloc(size_t size, const char *func, uint32_t line)
 {
 	void *ptr;
+	int flags;
 
 	if (!size || size > QDF_MEM_MAX_MALLOC) {
 		qdf_nofl_err("Cannot malloc %zu bytes @ %s:%d", size, func,
@@ -2223,9 +2225,13 @@ void *__qdf_mem_malloc(size_t size, const char *func, uint32_t line)
 	if (ptr)
 		return ptr;
 
-	ptr = kzalloc(size, qdf_mem_malloc_flags());
-	if (!ptr)
+	flags = qdf_mem_malloc_flags();
+	ptr = kzalloc(size, flags);
+	if (!ptr) {
+		qdf_rl_nofl_err("Cannot malloc %zuB flags:%#x(%pGg) @ %s:%d",
+				size, flags, &flags, func, line);
 		return NULL;
+	}
 
 	qdf_mem_kmalloc_inc(ksize(ptr));
 

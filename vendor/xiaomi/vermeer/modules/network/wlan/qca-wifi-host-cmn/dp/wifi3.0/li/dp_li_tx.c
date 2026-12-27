@@ -642,7 +642,7 @@ dp_tx_hw_enqueue_li(struct dp_soc *soc, struct dp_vdev *vdev,
 ring_access_fail:
 	dp_tx_ring_access_end_wrapper(soc, hal_ring_hdl, coalesce);
 	dp_pkt_add_timestamp(vdev, QDF_PKT_TX_DRIVER_EXIT,
-			     qdf_get_log_timestamp(), tx_desc->nbuf);
+			     qdf_get_log_timestamp_usecs(), tx_desc->nbuf);
 
 	return status;
 }
@@ -707,3 +707,80 @@ QDF_STATUS dp_tx_desc_pool_alloc_li(struct dp_soc *soc, uint32_t num_elem,
 void dp_tx_desc_pool_free_li(struct dp_soc *soc, uint8_t pool_id)
 {
 }
+
+#ifdef FEATURE_DAL_DP_SUPPORT
+/**
+ * dp_tx_gen_hw_desc_li() - Generate hardware descriptor for LI architecture
+ * @soc: DP soc handle
+ * @vdev: DP vdev handle
+ * @tx_desc: TX descriptor
+ * @fw_metadata: Firmware metadata
+ * @tx_exc_metadata: TX exception metadata
+ * @msdu_info: MSDU information
+ * @tcl_desc: TCL descriptor
+ *
+ * This function is a stub implementation for generating hardware descriptors
+ * in the Lithium (LI) architecture. Currently returns failure status as the
+ * functionality is not implemented.
+ *
+ * Return: QDF_STATUS_E_FAILURE - Always returns failure
+ */
+QDF_STATUS
+dp_tx_gen_hw_desc_li(struct dp_soc *soc, struct dp_vdev *vdev,
+		     struct dp_tx_desc_s *tx_desc,
+		     uint16_t fw_metadata,
+		     struct cdp_tx_exception_metadata *tx_exc_metadata,
+		     struct dp_tx_msdu_info_s *msdu_info, void *tcl_desc)
+{
+	return QDF_STATUS_E_FAILURE;
+}
+
+/**
+ * dp_tx_hw_desc_sync_li() - LI specific hw desc sync function
+ * @hal_tx_desc_cached: cached descriptor in host memory
+ * @hw_desc: descriptor in hardware memory
+ * @num_bytes: number of bytes to sync (unused in LI)
+ *
+ * Return: None
+ */
+void dp_tx_hw_desc_sync_li(void *hal_tx_desc_cached, void *hw_desc,
+			   uint8_t num_bytes)
+{
+	hal_tx_desc_sync(hal_tx_desc_cached, hw_desc);
+}
+
+/**
+ * dp_tx_desc_update_buffer_info_li() - Dummy function for LI architecture
+ * @soc: DP soc handle
+ * @hal_tx_desc_cached: cached descriptor in host memory
+ * @tx_desc: tx descriptor
+ * @ring_id: ring ID
+ *
+ * This is a dummy place holder function for LI architecture.
+ *
+ * Return: None
+ */
+void dp_tx_desc_update_buffer_info_li(struct dp_soc *soc,
+				      void *hal_tx_desc_cached,
+				      struct dp_tx_desc_s *tx_desc,
+				      uint8_t ring_id)
+{
+	/* Dummy implementation - no action needed for LI */
+}
+
+/**
+ * dp_dal_tx_comp_check_reserved_cookie_li() - Check if cookie is DAL reserved
+ * @soc: DP soc handle
+ * @tx_comp_hal_desc: TX completion HAL descriptor
+ *
+ * This is a dummy implementation for LI architecture that always returns false
+ * since LI doesn't support DAL reserved cookie functionality.
+ *
+ * Return: false - Always returns false for LI architecture
+ */
+bool dp_dal_tx_comp_check_reserved_cookie_li(struct dp_soc *soc,
+					     void *tx_comp_hal_desc)
+{
+	return false;
+}
+#endif /* FEATURE_DAL_DP_SUPPORT */

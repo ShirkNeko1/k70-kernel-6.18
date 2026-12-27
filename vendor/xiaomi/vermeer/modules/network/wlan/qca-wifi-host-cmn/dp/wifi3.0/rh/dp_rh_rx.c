@@ -232,9 +232,9 @@ dp_rx_intrabss_fwd_rh(struct dp_soc *soc,
 
 	if (dp_rx_intrabss_ucast_check_rh(soc, nbuf, ta_txrx_peer,
 					  &msdu_metadata, &tx_vdev_id))
-		return dp_rx_intrabss_ucast_fwd(soc, ta_txrx_peer, tx_vdev_id,
-						rx_tlv_hdr, nbuf, tid_stats,
-						0);
+		return dp_rx_intrabss_ucast_fwd(soc, ta_txrx_peer, NULL,
+						tx_vdev_id, rx_tlv_hdr,
+						nbuf, tid_stats, 0);
 
 	return false;
 }
@@ -483,7 +483,7 @@ dp_rx_decrypt_unecrypt_err_handler_rh(struct dp_soc *soc, qdf_nbuf_t nbuf,
 		}
 
 		if (qdf_unlikely(vdev->rx_decap_type == htt_cmn_pkt_type_raw)) {
-			dp_rx_deliver_raw(vdev, nbuf, txrx_peer, 0);
+			dp_rx_deliver_raw(vdev, nbuf, txrx_peer, 0, rx_tlv_hdr);
 		} else {
 			/* Update the protocol tag in SKB based on CCE metadata */
 			dp_rx_update_protocol_tag(soc, vdev, nbuf, rx_tlv_hdr,
@@ -536,12 +536,8 @@ dp_rx_2k_jump_oor_err_handler_rh(struct dp_soc *soc, qdf_nbuf_t nbuf,
 		goto free_nbuf;
 	}
 
-	if (error_code == HTT_RXDATA_ERR_OOR) {
-		frame_mask = FRAME_MASK_IPV4_ARP | FRAME_MASK_IPV4_DHCP |
-			FRAME_MASK_IPV4_EAPOL | FRAME_MASK_IPV6_DHCP;
-	} else {
-		frame_mask = FRAME_MASK_IPV4_ARP;
-	}
+	frame_mask = FRAME_MASK_IPV4_ARP | FRAME_MASK_IPV4_DHCP |
+		FRAME_MASK_IPV4_EAPOL | FRAME_MASK_IPV6_DHCP;
 
 	if (dp_rx_deliver_special_frame(soc, txrx_peer, nbuf, frame_mask,
 					rx_tlv_hdr)) {
@@ -763,7 +759,7 @@ dp_rx_data_indication_handler(struct dp_soc *soc, qdf_nbuf_t data_ind,
 	dp_runtime_pm_mark_last_busy(soc);
 	buf_size = wlan_cfg_rx_buffer_size(soc->wlan_cfg_ctx);
 
-	/* reset local variables here to be re-used in the function */
+	/* reset local variables here to be reused in the function */
 	nbuf_head = NULL;
 	nbuf_tail = NULL;
 	deliver_list_head = NULL;
@@ -939,9 +935,10 @@ dp_rx_data_indication_handler(struct dp_soc *soc, qdf_nbuf_t data_ind,
 
 		error = HTT_RX_DATA_MSDU_INFO_ERROR_VALID_GET(*(msg_word + 3));
 		if (qdf_unlikely(error)) {
-			dp_rx_err("MSDU RX error encountered error:%u", error);
 			error_code =
 			HTT_RX_DATA_MSDU_INFO_ERROR_INFO_GET(*(msg_word + 3));
+			dp_rx_err("MSDU RX error encountered error:%u",
+				  error_code);
 			qdf_nbuf_set_next(rx_desc->nbuf, NULL);
 			if (qdf_nbuf_is_rx_chfrag_cont(rx_desc->nbuf)) {
 				if (!err_list_head) {
@@ -1171,7 +1168,7 @@ dp_rx_data_indication_handler(struct dp_soc *soc, qdf_nbuf_t data_ind,
 			qdf_nbuf_pull_head(nbuf, soc->rx_pkt_tlv_size);
 		} else if (qdf_nbuf_is_rx_chfrag_cont(nbuf)) {
 			msdu_len = QDF_NBUF_CB_RX_PKT_LEN(nbuf);
-			nbuf = dp_rx_sg_create(soc, nbuf);
+			nbuf = dp_rx_sg_create(soc, nbuf, true);
 			next = nbuf->next;
 
 			if (qdf_nbuf_is_raw_frame(nbuf)) {
@@ -1687,3 +1684,42 @@ void dp_rx_desc_pool_deinit_rh(struct dp_soc *soc,
 			       uint32_t pool_id)
 {
 }
+
+#ifdef FEATURE_DAL_DP_SUPPORT
+/**
+ * dp_dal_rx_process_nbuf_list_rh() - Dummy implementation for RH
+ * @soc: DP SOC handle
+ * @nbuf_list: Network buffer list
+ * @reo_ring_num: REO ring number
+ *
+ * Return: QDF_STATUS_E_NOSUPPORT (dummy implementation)
+ */
+QDF_STATUS dp_dal_rx_process_nbuf_list_rh(struct dp_soc *soc,
+					  qdf_nbuf_t nbuf_list,
+					  uint8_t reo_ring_num)
+{
+	/* Dummy implementation for RH architecture */
+	return QDF_STATUS_E_NOSUPPORT;
+}
+
+/**
+ * dp_rx_validate_and_fetch_rx_desc_rh() - RH-specific RX descriptor validation
+ * @soc: DP SOC context
+ * @ring_desc: HAL ring descriptor
+ * @ring_id: Ring ID
+ *
+ * This function performs RH-specific validation and fetches the RX descriptor.
+ * It includes all validation steps from error checking to descriptor sanity
+ * and error handling with descriptor cleanup.
+ *
+ * Return: Pointer to rx_desc on success, NULL on failure
+ */
+struct dp_rx_desc *
+dp_rx_validate_and_fetch_rx_desc_rh(struct dp_soc *soc,
+				    hal_ring_desc_t ring_desc,
+				    uint8_t ring_id)
+{
+	/* Dummy implementation for RH architecture */
+	return NULL;
+}
+#endif /* FEATURE_DAL_DP_SUPPORT */

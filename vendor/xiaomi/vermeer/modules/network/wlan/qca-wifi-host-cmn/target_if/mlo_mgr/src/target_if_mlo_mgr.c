@@ -1,5 +1,6 @@
 /*
  * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -1238,6 +1239,26 @@ target_if_send_link_reconfig_req_cmd(struct wlan_objmgr_psoc *psoc,
 }
 #endif
 
+#ifdef WLAN_FEATURE_MLO_SAP_LINK_REMOVAL
+bool
+target_if_mlo_sap_link_removal_offload_support(struct wlan_objmgr_psoc *psoc)
+{
+	struct wmi_unified *wmi_handle;
+
+	wmi_handle = get_wmi_unified_hdl_from_psoc(psoc);
+	if (!wmi_handle) {
+		target_if_err("wmi handle is NULL");
+		return false;
+	}
+
+	if (wmi_service_enabled(wmi_handle,
+				wmi_service_mlo_sap_link_removal_support))
+		return true;
+
+	return false;
+}
+#endif
+
 #ifdef QCA_SUPPORT_PRIMARY_LINK_MIGRATE
 static QDF_STATUS target_if_mlo_send_peer_ptqm_migrate_cmd(
 					struct wlan_objmgr_vdev *vdev,
@@ -1329,5 +1350,65 @@ target_if_mlo_register_tx_ops(struct wlan_lmac_if_tx_ops *tx_ops)
 		target_if_send_link_reconfig_req_cmd;
 
 	target_if_mlo_register_peer_ptqm_migrate_send(mlo_tx_ops);
+
+	mlo_tx_ops->unified_connect_disconnect_enabled =
+		target_if_is_unified_connect_disconnect_enabled;
+
+	return QDF_STATUS_SUCCESS;
+}
+
+bool
+target_if_is_unified_connect_disconnect_enabled(struct wlan_objmgr_psoc *psoc)
+{
+	struct wmi_unified *wmi_handle;
+
+	if (!psoc)
+		return false;
+
+	wmi_handle = get_wmi_unified_hdl_from_psoc(psoc);
+	if (!wmi_handle) {
+		target_if_err("wmi handle is NULL");
+		return false;
+	}
+
+	return wmi_service_enabled(
+			wmi_handle,
+			wmi_service_vdev_unified_connect_disconnect_support);
+}
+
+QDF_STATUS
+target_if_mlo_populate_unified_connect_params(
+		struct wlan_objmgr_vdev *vdev,
+		struct vdev_unified_connect_param *unified_connect_param)
+{
+	struct mlo_vdev_connect_params_cache *cache_params;
+
+	cache_params = mlo_mgr_get_cached_connect_params(vdev);
+	if (!cache_params)
+		return QDF_STATUS_E_NULL_VALUE;
+
+	if (cache_params->peer_create) {
+		qdf_mem_copy(&unified_connect_param->peer_create,
+			     cache_params->peer_create,
+			     sizeof(struct peer_create_params));
+	}
+	if (cache_params->vdev_start) {
+		qdf_mem_copy(&unified_connect_param->vdev_start,
+			     cache_params->vdev_start,
+			     sizeof(struct vdev_start_params));
+	}
+
+	if (cache_params->peer_assoc) {
+		qdf_mem_copy(&unified_connect_param->peer_assoc,
+			     cache_params->peer_assoc,
+			     sizeof(struct peer_assoc_params));
+	}
+
+	if (cache_params->vdev_up) {
+		qdf_mem_copy(&unified_connect_param->vdev_up,
+			     cache_params->vdev_up,
+			     sizeof(struct vdev_up_params));
+	}
+
 	return QDF_STATUS_SUCCESS;
 }

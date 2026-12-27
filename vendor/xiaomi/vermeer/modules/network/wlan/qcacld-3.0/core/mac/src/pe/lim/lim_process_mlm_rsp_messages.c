@@ -203,9 +203,9 @@ void lim_process_mlm_start_cnf(struct mac_context *mac, uint32_t *msg_buf)
 		MTRACE(mac_trace
 			       (mac, TRACE_CODE_SME_STATE, pe_session->peSessionId,
 			       pe_session->limSmeState));
-		if (pe_session->bssType == eSIR_INFRA_AP_MODE)
+		if (LIM_IS_AP_ROLE(pe_session))
 			pe_debug("*** Started BSS in INFRA AP SIDE***");
-		else if (pe_session->bssType == eSIR_NDI_MODE)
+		else if (LIM_IS_NDI_ROLE(pe_session))
 			pe_debug("*** Started BSS in NDI mode ***");
 		else
 			pe_debug("*** Started BSS ***");
@@ -469,6 +469,7 @@ void lim_pmf_comeback_timer_callback(void *context)
 			(struct comeback_timer_info *)context;
 	struct mac_context *mac_ctx = info->mac;
 	struct pe_session *session;
+	struct sir_dot11f_nss_info nss_ies;
 
 	session = pe_find_session_by_vdev_id(mac_ctx, info->vdev_id);
 	if (!session) {
@@ -488,6 +489,13 @@ void lim_pmf_comeback_timer_callback(void *context)
 	/* set MLM state such that ASSOC REQ packet will be sent out */
 	session->limPrevMlmState = info->lim_prev_mlm_state;
 	session->limMlmState = info->lim_mlm_state;
+
+	if (session->lim_join_req) {
+		LIM_PARSE_MCS_IES_FOR_NSS(&nss_ies,
+					  &session->lim_join_req->bssDescription.bcn_ies,
+					  session->dot11mode);
+		lim_update_session_nss_for_state(session, &nss_ies);
+	}
 	lim_send_mlm_assoc_req(mac_ctx, session);
 }
 
@@ -681,7 +689,7 @@ void lim_process_mlm_assoc_cnf(struct mac_context *mac_ctx,
 	if (session_entry->limSmeState != eLIM_SME_WT_ASSOC_STATE ||
 		 LIM_IS_AP_ROLE(session_entry)) {
 		/*
-		 * Should not have received Assocication confirm
+		 * Should not have received Association confirm
 		 * from MLM in other states OR on AP.
 		 * Log error
 		 */
@@ -967,20 +975,20 @@ void lim_process_mlm_disassoc_ind(struct mac_context *mac, uint32_t *msg_buf)
 		pe_err("Session Does not exist for given sessionID");
 		return;
 	}
-	switch (GET_LIM_SYSTEM_ROLE(pe_session)) {
-	case eLIM_STA_ROLE:
+	switch (GET_LIM_BSS_TYPE(pe_session)) {
+	case eSIR_INFRASTRUCTURE_MODE:
 		pe_session->limSmeState = eLIM_SME_WT_DISASSOC_STATE;
-		MTRACE(mac_trace
-			       (mac, TRACE_CODE_SME_STATE, pe_session->peSessionId,
-			       pe_session->limSmeState));
+		MTRACE(mac_trace(mac, TRACE_CODE_SME_STATE,
+				 pe_session->peSessionId,
+				 pe_session->limSmeState));
 		break;
-	default:        /* eLIM_AP_ROLE */
+	default:        /* eSIR_INFRA_AP_MODE */
 		pe_debug("*** Peer staId=%d Disassociated ***",
-			       pMlmDisassocInd->aid);
+			 pMlmDisassocInd->aid);
 		/* Send SME_DISASOC_IND after Polaris cleanup */
 		/* (after receiving LIM_MLM_PURGE_STA_IND) */
 		break;
-	} /* end switch (GET_LIM_SYSTEM_ROLE(pe_session)) */
+	} /* end switch (GET_LIM_BSS_TYPE(pe_session)) */
 } /*** end lim_process_mlm_disassoc_ind() ***/
 
 /**
@@ -993,8 +1001,7 @@ void lim_process_mlm_disassoc_ind(struct mac_context *mac, uint32_t *msg_buf)
  *
  * Return: None
  */
-void lim_process_mlm_disassoc_cnf(struct mac_context *mac_ctx,
-	uint32_t *msg)
+void lim_process_mlm_disassoc_cnf(struct mac_context *mac_ctx, uint32_t *msg)
 {
 	tSirResultCodes result_code;
 	tLimMlmDisassocCnf *disassoc_cnf;
@@ -1083,7 +1090,6 @@ static void lim_process_mlm_deauth_ind(struct mac_context *mac_ctx,
 {
 	struct pe_session *session;
 	uint8_t session_id;
-	enum eLimSystemRole role;
 
 	if (!deauth_ind) {
 		pe_err("deauth_ind is null");
@@ -1097,8 +1103,8 @@ static void lim_process_mlm_deauth_ind(struct mac_context *mac_ctx,
 		       QDF_MAC_ADDR_REF(deauth_ind->peerMacAddr));
 		return;
 	}
-	role = GET_LIM_SYSTEM_ROLE(session);
-	if (role == eLIM_STA_ROLE) {
+
+	if (LIM_IS_STA_ROLE(session)) {
 		session->limSmeState = eLIM_SME_WT_DEAUTH_STATE;
 		MTRACE(mac_trace(mac_ctx, TRACE_CODE_SME_STATE,
 				 session->peSessionId, session->limSmeState));
@@ -1219,50 +1225,42 @@ void lim_process_mlm_purge_sta_ind(struct mac_context *mac, uint32_t *msg_buf)
 	}
 	/* Purge STA indication from MLM */
 	resultCode = (tSirResultCodes) pMlmPurgeStaInd->reasonCode;
-	switch (GET_LIM_SYSTEM_ROLE(pe_session)) {
-	case eLIM_STA_ROLE:
-	default:        /* eLIM_AP_ROLE */
-		if (LIM_IS_STA_ROLE(pe_session) &&
-		   (pe_session->limSmeState !=
-			eLIM_SME_WT_DISASSOC_STATE) &&
-		   (pe_session->limSmeState != eLIM_SME_WT_DEAUTH_STATE)) {
-			/**
-			 * Should not have received
-			 * Purge STA indication
-			 * from MLM in other states.
-			 * Log error
-			 */
-			pe_err("received unexpected MLM_PURGE_STA_IND in state %X",
-				       pe_session->limSmeState);
-			break;
-		}
-		pe_debug("*** Cleanup completed for staId=%d ***",
-			       pMlmPurgeStaInd->aid);
-		if (LIM_IS_STA_ROLE(pe_session)) {
-			pe_session->limSmeState = eLIM_SME_IDLE_STATE;
-			MTRACE(mac_trace
-				       (mac, TRACE_CODE_SME_STATE,
-				       pe_session->peSessionId,
-				       pe_session->limSmeState));
+	if (LIM_IS_STA_ROLE(pe_session) &&
+	    (pe_session->limSmeState != eLIM_SME_WT_DISASSOC_STATE) &&
+	    (pe_session->limSmeState != eLIM_SME_WT_DEAUTH_STATE)) {
+		/**
+		 * Should not have received
+		 * Purge STA indication
+		 * from MLM in other states.
+		 * Log error
+		 */
+		pe_err("received unexpected MLM_PURGE_STA_IND in state %X",
+		       pe_session->limSmeState);
+		return;
+	}
 
-		}
-		if (pMlmPurgeStaInd->purgeTrigger == eLIM_PEER_ENTITY_DEAUTH) {
-			lim_send_sme_deauth_ntf(mac,
-						pMlmPurgeStaInd->peerMacAddr,
-						resultCode,
-						pMlmPurgeStaInd->purgeTrigger,
-						pMlmPurgeStaInd->aid,
-						pe_session->smeSessionId);
-		} else
-			lim_send_sme_disassoc_ntf(mac,
-						  pMlmPurgeStaInd->peerMacAddr,
-						  (uint8_t *)mld_addr.bytes,
-						  resultCode,
-						  pMlmPurgeStaInd->purgeTrigger,
-						  pMlmPurgeStaInd->aid,
-						  pe_session->smeSessionId,
-						  pe_session);
-	} /* end switch (GET_LIM_SYSTEM_ROLE(pe_session)) */
+	pe_debug("*** Cleanup completed for staId=%d ***",
+		 pMlmPurgeStaInd->aid);
+	if (LIM_IS_STA_ROLE(pe_session)) {
+		pe_session->limSmeState = eLIM_SME_IDLE_STATE;
+		MTRACE(mac_trace(mac, TRACE_CODE_SME_STATE,
+				 pe_session->peSessionId,
+				 pe_session->limSmeState));
+	}
+
+	if (pMlmPurgeStaInd->purgeTrigger == eLIM_PEER_ENTITY_DEAUTH)
+		lim_send_sme_deauth_ntf(mac, pMlmPurgeStaInd->peerMacAddr,
+					resultCode,
+					pMlmPurgeStaInd->purgeTrigger,
+					pMlmPurgeStaInd->aid,
+					pe_session->smeSessionId);
+	else
+		lim_send_sme_disassoc_ntf(mac,
+					  pMlmPurgeStaInd->peerMacAddr,
+					  (uint8_t *)mld_addr.bytes, resultCode,
+					  pMlmPurgeStaInd->purgeTrigger,
+					  pMlmPurgeStaInd->aid,
+					  pe_session->smeSessionId, pe_session);
 } /*** end lim_process_mlm_purge_sta_ind() ***/
 
 /**
@@ -1288,8 +1286,6 @@ void lim_process_mlm_set_keys_cnf(struct mac_context *mac, uint32_t *msg_buf)
 	/* Prepare and send SME_SETCONTEXT_RSP message */
 	tLimMlmSetKeysCnf *pMlmSetKeysCnf;
 	struct pe_session *pe_session;
-	uint16_t aid;
-	tpDphHashNode sta_ds = NULL;
 
 	if (!msg_buf) {
 		pe_err("Buffer is Pointing to NULL");
@@ -1303,22 +1299,11 @@ void lim_process_mlm_set_keys_cnf(struct mac_context *mac, uint32_t *msg_buf)
 		       pMlmSetKeysCnf->sessionId);
 		return;
 	}
-	/* if the status is success keys are installed in the
-	* Firmware so we can set the protection bit
-	*/
-	if (eSIR_SME_SUCCESS == pMlmSetKeysCnf->resultCode) {
-		sta_ds = dph_lookup_hash_entry(mac,
-				pMlmSetKeysCnf->peer_macaddr.bytes,
-				&aid, &pe_session->dph.dphHashTable);
-		if (sta_ds && pMlmSetKeysCnf->key_len_nonzero)
-			sta_ds->is_key_installed = 1;
-	}
-	pe_debug("vdev %d: " QDF_MAC_ADDR_FMT " Status %d key_len_nonzero %d key installed %d",
+	pe_debug("vdev %d: " QDF_MAC_ADDR_FMT " Status %d key_len_nonzero %d",
 		 pe_session->vdev_id,
 		 QDF_MAC_ADDR_REF(pMlmSetKeysCnf->peer_macaddr.bytes),
 		 pMlmSetKeysCnf->resultCode,
-		 pMlmSetKeysCnf->key_len_nonzero,
-		 sta_ds ? sta_ds->is_key_installed : 0);
+		 pMlmSetKeysCnf->key_len_nonzero);
 
 	lim_send_sme_set_context_rsp(mac,
 				     pMlmSetKeysCnf->peer_macaddr,
@@ -1397,9 +1382,9 @@ QDF_STATUS lim_sta_handle_connect_fail(join_params *param)
 		session->lim_join_req = NULL;
 		/* Cleanup if add bss failed */
 		if (session->add_bss_failed) {
-			dph_delete_hash_entry(mac_ctx,
-				 sta_ds->staAddr, sta_ds->assocId,
-				 &session->dph.dphHashTable);
+			dph_delete_hash_entry(mac_ctx, sta_ds->staAddr,
+					      sta_ds->assocId,
+					      &session->dph.dphHashTable);
 			goto error;
 		}
 		return QDF_STATUS_SUCCESS;
@@ -1452,6 +1437,19 @@ void lim_handle_sme_join_result(struct mac_context *mac_ctx,
 		wlan_vdev_mlme_sm_deliver_evt(session->vdev,
 					      WLAN_VDEV_SM_EV_START_SUCCESS,
 					      0, NULL);
+
+		if (mlo_mgr_is_unified_connect_in_progress(session->vdev) &&
+		    mlo_mgr_is_link_switch_in_progress(session->vdev) &&
+		    mlo_mgr_is_sta_mlo_unified_connect_disconnect_enabled(
+							mac_ctx->psoc)) {
+			/*
+			 * For the unified connect command, the response to
+			 * the connection manager will be sent after the unified
+			 * connect event is received.
+			 */
+			return;
+		}
+
 		return lim_send_sme_join_reassoc_rsp(mac_ctx, false,
 						     result_code,
 						     prot_status_code, session,
@@ -1478,6 +1476,104 @@ void lim_handle_sme_join_result(struct mac_context *mac_ctx,
 	return;
 }
 
+#ifdef DRIVER_PASSTHRU_MODE
+void lim_passthru_add_sta_rsp(struct mac_context *mac_ctx,
+			      struct pe_session *session,
+			      tAddStaParams *add_sta_rsp)
+{
+	tpDphHashNode sta_ds;
+	uint16_t peer_idx;
+
+	if (!add_sta_rsp) {
+		pe_err("Invalid add_sta_rsp");
+		return;
+	}
+
+	pe_debug("PASSTHRU: ADD_STA_RSP for MAC addr " QDF_MAC_ADDR_FMT,
+		 QDF_MAC_ADDR_REF(add_sta_rsp->staMac));
+	SET_LIM_PROCESS_DEFD_MESGS(mac_ctx, true);
+	sta_ds = dph_lookup_hash_entry(mac_ctx, add_sta_rsp->staMac, &peer_idx,
+				       &session->dph.dphHashTable);
+	if (!sta_ds) {
+		pe_err("PASSTHRU: ADD_STA_RSP for unknown MAC addr "
+		       QDF_MAC_ADDR_FMT,
+		       QDF_MAC_ADDR_REF(add_sta_rsp->staMac));
+		qdf_mem_free(add_sta_rsp);
+		return;
+	}
+
+	if (add_sta_rsp->status != QDF_STATUS_SUCCESS) {
+		pe_err("PASSTHRU: ADD_STA_RSP error %x for MAC addr: "
+		       QDF_MAC_ADDR_FMT, add_sta_rsp->status,
+		       QDF_MAC_ADDR_REF(add_sta_rsp->staMac));
+		/* delete the sta_ds allocated during ADD STA */
+		lim_delete_dph_hash_entry(mac_ctx, add_sta_rsp->staMac,
+					  peer_idx, session);
+		qdf_mem_free(add_sta_rsp);
+		return;
+	}
+	sta_ds->valid = 1;
+	sta_ds->mlmStaContext.mlmState = eLIM_MLM_LINK_ESTABLISHED_STATE;
+	qdf_mem_free(add_sta_rsp);
+}
+
+static void lim_process_passthru_del_sta_rsp(struct mac_context *mac_ctx,
+					     struct scheduler_msg *lim_msg,
+					     struct pe_session *pe_session)
+{
+	tpDeleteStaParams del_sta_params = (tpDeleteStaParams) lim_msg->bodyptr;
+	tpDphHashNode sta_ds;
+
+	if (!del_sta_params) {
+		pe_err("del_sta_params is NULL");
+		return;
+	}
+	if (!LIM_IS_PASSTHRU_ROLE(pe_session)) {
+		pe_err("Session %d is not passthru role",
+		       del_sta_params->sessionId);
+		goto skip_event;
+	}
+
+	sta_ds = dph_get_hash_entry(mac_ctx, del_sta_params->assocId,
+				    &pe_session->dph.dphHashTable);
+	if (!sta_ds) {
+		pe_err("DPH Entry for STA %X is missing",
+		       del_sta_params->assocId);
+		goto skip_event;
+	}
+
+	if (QDF_STATUS_SUCCESS != del_sta_params->status) {
+		pe_info("Delete STA failed: AssocID %d MAC " QDF_MAC_ADDR_FMT,
+			del_sta_params->assocId,
+			QDF_MAC_ADDR_REF(del_sta_params->staMac));
+		goto skip_event;
+	}
+
+	pe_info("Deleted STA AssocID %d MAC " QDF_MAC_ADDR_FMT,
+		del_sta_params->assocId,
+		QDF_MAC_ADDR_REF(del_sta_params->staMac));
+
+	/*
+	 * Only release the DPH entry/AID once FW has actually confirmed the
+	 * delete -- doing this at send time (in lim_passthru_peer_del())
+	 * would let a NEW for this MAC reuse the slot before FW's delete
+	 * completes.
+	 */
+	lim_delete_dph_hash_entry(mac_ctx, sta_ds->staAddr,
+				  del_sta_params->assocId, pe_session);
+	lim_release_peer_idx(mac_ctx, del_sta_params->assocId, pe_session);
+skip_event:
+	qdf_mem_free(del_sta_params);
+	lim_msg->bodyptr = NULL;
+}
+#else
+static inline
+void lim_process_passthru_del_sta_rsp(struct mac_context *mac_ctx,
+				      struct scheduler_msg *lim_msg,
+				      struct pe_session *pe_session)
+{
+}
+#endif
 
 /**
  * lim_process_mlm_add_sta_rsp()
@@ -1604,11 +1700,10 @@ void lim_process_sta_mlm_add_sta_rsp(struct mac_context *mac_ctx,
 		sta_ds =
 			dph_get_hash_entry(mac_ctx, DPH_STA_HASH_INDEX_PEER,
 				&session_entry->dph.dphHashTable);
-		if (sta_ds) {
+		if (sta_ds)
 			sta_ds->mlmStaContext.mlmState =
 				eLIM_MLM_LINK_ESTABLISHED_STATE;
-			sta_ds->nss = add_sta_params->nss;
-		} else
+		else
 			pe_warn("Fail to get DPH Hash Entry for AID - %d",
 				DPH_STA_HASH_INDEX_PEER);
 		session_entry->limMlmState = eLIM_MLM_LINK_ESTABLISHED_STATE;
@@ -1874,6 +1969,11 @@ void lim_process_mlm_del_sta_rsp(struct mac_context *mac_ctx,
 		lim_process_ndi_del_sta_rsp(mac_ctx, msg, session_entry);
 		return;
 	}
+
+	if (LIM_IS_PASSTHRU_ROLE(session_entry)) {
+		lim_process_passthru_del_sta_rsp(mac_ctx, msg, session_entry);
+		return;
+	}
 	lim_process_sta_mlm_del_sta_rsp(mac_ctx, msg, session_entry);
 }
 
@@ -1885,7 +1985,7 @@ void lim_process_mlm_del_sta_rsp(struct mac_context *mac_ctx,
  *
  * Process WMA_DEL_STA_RSP for AP role
  *
- * Retunrn: None
+ * Return: None
  */
 void lim_process_ap_mlm_del_sta_rsp(struct mac_context *mac_ctx,
 					   struct scheduler_msg *msg,
@@ -2073,7 +2173,7 @@ void lim_process_ap_mlm_add_sta_rsp(struct mac_context *mac,
 		add_sta_rsp_status = false;
 		goto end;
 	}
-	sta->nss = pAddStaParams->nss;
+
 	/* if the AssocRsp frame is not acknowledged, then keep alive timer will take care of the state */
 	sta->valid = 1;
 	sta->mlmStaContext.mlmState = eLIM_MLM_WT_ASSOC_CNF_STATE;
@@ -2138,7 +2238,6 @@ static void lim_process_ap_mlm_add_bss_rsp(struct mac_context *mac,
 		MTRACE(mac_trace
 			       (mac, TRACE_CODE_MLM_STATE, pe_session->peSessionId,
 			       pe_session->limMlmState));
-		pe_session->limSystemRole = eLIM_AP_ROLE;
 
 		lim_fill_dfs_p2p_group_params(pe_session);
 
@@ -2450,7 +2549,7 @@ lim_set_tpc_for_sap_go(struct mac_context *mac_ctx,
 	wlan_reg_get_cur_6g_ap_pwr_type(mac_ctx->pdev, &ap_power_type_6g);
 	if (wlan_reg_is_6ghz_chan_freq(session_entry->curr_op_freq) &&
 	    ap_power_type_6g == REG_INDOOR_ENABLED_AP) {
-		lim_calculate_tpc(mac_ctx, session_entry, true);
+		lim_calculate_tpc(mac_ctx, session_entry, true, 0);
 		if (tx_ops->set_tpc_power)
 			tx_ops->set_tpc_power(mac_ctx->psoc,
 					      session_entry->vdev_id,
@@ -2461,7 +2560,7 @@ lim_set_tpc_for_sap_go(struct mac_context *mac_ctx,
 			goto update_sta_tpc;
 	}
 
-	lim_calculate_tpc(mac_ctx, session_entry, false);
+	lim_calculate_tpc(mac_ctx, session_entry, false, 0);
 	if (tx_ops->set_tpc_power)
 		tx_ops->set_tpc_power(mac_ctx->psoc,
 				      session_entry->vdev_id,
@@ -2490,7 +2589,6 @@ void lim_handle_add_bss_rsp(struct mac_context *mac_ctx,
 {
 	tLimMlmStartCnf mlm_start_cnf;
 	struct pe_session *session_entry;
-	enum bss_type bss_type;
 
 	if (!add_bss_rsp) {
 		pe_err("add_bss_rsp is NULL");
@@ -2518,10 +2616,9 @@ void lim_handle_add_bss_rsp(struct mac_context *mac_ctx,
 		if (wlan_reg_is_ext_tpc_supported(mac_ctx->psoc))
 			lim_set_tpc_for_sap_go(mac_ctx, session_entry);
 
-	bss_type = session_entry->bssType;
 	/* update PE session Id */
 	mlm_start_cnf.sessionId = session_entry->peSessionId;
-	if (eSIR_NDI_MODE == session_entry->bssType) {
+	if (LIM_IS_NDI_ROLE(session_entry)) {
 		lim_process_ndi_mlm_add_bss_rsp(mac_ctx, add_bss_rsp,
 						session_entry);
 	} else {
@@ -2620,7 +2717,6 @@ void lim_process_mlm_set_sta_key_rsp(struct mac_context *mac_ctx,
 	tSetStaKeyParams *set_key_params;
 	tLimMlmStates mlm_state = eLIM_MLM_OFFLINE_STATE;
 
-	SET_LIM_PROCESS_DEFD_MESGS(mac_ctx, true);
 	qdf_mem_zero((void *)&mlm_set_key_cnf, sizeof(tLimMlmSetKeysCnf));
 	if (!msg->bodyptr) {
 		pe_err("msg bodyptr is NULL");
@@ -2693,7 +2789,6 @@ void lim_process_mlm_set_bss_key_rsp(struct mac_context *mac_ctx,
 	uint16_t key_len;
 	tSetBssKeyParams *bss_key;
 
-	SET_LIM_PROCESS_DEFD_MESGS(mac_ctx, true);
 	qdf_mem_zero((void *)&set_key_cnf, sizeof(tLimMlmSetKeysCnf));
 	if (!msg->bodyptr) {
 		pe_err("msg bodyptr is null");
@@ -2944,10 +3039,17 @@ process_assoc_rsp:
 			 session_entry->vdev_id, link_id);
 		mgmt_txrx_frame_hex_dump(link_assoc_rsp.ptr,
 					 link_assoc_rsp.len, false);
+		status =
 		lim_process_assoc_rsp_frame(mac_ctx, link_assoc_rsp.ptr,
 					    link_assoc_rsp.len, LIM_ASSOC,
 					    session_entry);
-		goto mem_free;
+		if (QDF_IS_STATUS_ERROR(status)) {
+			status = QDF_STATUS_E_INVAL;
+			pe_debug("err in assc rsp frame process vdev %d",
+				 session_entry->vdev_id);
+		} else {
+			goto mem_free;
+		}
 	}
 
 rsp_gen_fail:
@@ -3044,10 +3146,11 @@ lim_process_switch_channel_join_mlo_roam(struct pe_session *session_entry,
 	mlo_update_cache_link_assoc_rsp(session_entry->vdev,
 					link_id, &link_assoc_rsp);
 	mgmt_txrx_frame_hex_dump(link_assoc_rsp.ptr, link_assoc_rsp.len, false);
+	status =
 	lim_process_assoc_rsp_frame(mac_ctx, link_assoc_rsp.ptr,
 				    link_assoc_rsp.len, LIM_REASSOC,
 				    session_entry);
-	if (session_entry->is_unexpected_peer_error) {
+	if (QDF_IS_STATUS_ERROR(status)) {
 		pe_err("MLO_ROAM: link vdev:%d link_id:%d assoc rsp process failed",
 		       session_entry->vdev_id, link_id);
 		status = QDF_STATUS_E_INVAL;
@@ -3082,72 +3185,78 @@ lim_process_switch_channel_join_mlo_roam(struct pe_session *session_entry,
 #endif /* (WLAN_FEATURE_ROAM_OFFLOAD) && (WLAN_FEATURE_11BE_MLO) */
 
 #ifdef WLAN_FEATURE_11BE_MLO
-static void
+static QDF_STATUS
 lim_update_mlo_mgr_ap_link_info_mbssid_connect(struct mac_context *mac_ctx,
 					       struct pe_session *session)
 {
 	struct mlo_partner_info *partner_info;
 	struct mlo_link_info *partner_link_info;
-	struct wlan_channel channel = {0};
 	struct mlo_link_switch_context *link_ctx;
-	uint8_t i = 0;
+	uint8_t i;
+	QDF_STATUS status;
 
 	if (!session->vdev) {
 		pe_err("vdev:%d is NULL", session->vdev_id);
-		return;
+		return QDF_STATUS_E_INVAL;
 	}
 
 	if (!wlan_vdev_mlme_is_mlo_vdev(session->vdev))
-		return;
+		return QDF_STATUS_SUCCESS;
 
 	if (!session->lim_join_req) {
 		pe_err("vdev:%d lim_join_req is NULL", session->vdev_id);
-		return;
+		return QDF_STATUS_E_INVAL;
 	}
 
 	link_ctx = session->vdev->mlo_dev_ctx->link_ctx;
 	if (!link_ctx) {
 		pe_err("vdev:%d MLO Link_ctx not found",
 		       session->vdev_id);
-		return;
+		return QDF_STATUS_E_INVAL;
 	}
 
 	/* Populating Assoc Link Band info */
-	channel.ch_freq = (uint16_t)session->curr_op_freq;
-
 	mlo_mgr_reset_ap_link_info(session->vdev);
-	mlo_mgr_update_ap_link_info(session->vdev,
-				    wlan_vdev_get_link_id(session->vdev),
-				    session->bssId, channel);
-	lim_update_mlo_mgr_info(mac_ctx,
-				session->vdev,
-				(struct qdf_mac_addr *)session->bssId,
-				wlan_vdev_get_link_id(session->vdev),
-				channel.ch_freq);
+	status = lim_update_mlo_mgr_info(mac_ctx, session->vdev,
+					 (struct qdf_mac_addr *)session->bssId,
+					 wlan_vdev_get_link_id(session->vdev),
+					 session->curr_op_freq);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		pe_err("unable to update mlo info for link id %d freq %d",
+		       wlan_vdev_get_link_id(session->vdev),
+		       session->curr_op_freq);
+		return status;
+	}
 	/* Populating Partner link band Info */
 	partner_info = &session->lim_join_req->partner_info;
 	for (i = 0; i < partner_info->num_partner_links; i++) {
 		partner_link_info = &partner_info->partner_link_info[i];
 
-		qdf_mem_zero(&channel, sizeof(channel));
-		channel.ch_freq = partner_link_info->chan_freq;
+		status = lim_update_mlo_mgr_info(mac_ctx,
+						 session->vdev,
+						 &partner_link_info->link_addr,
+						 partner_link_info->link_id,
+						 partner_link_info->chan_freq);
+		if (QDF_IS_STATUS_ERROR(status)) {
+			pe_err("failed %d to update mlo_mgr link id %d freq %d",
+			       status, partner_link_info->link_id,
+			       partner_link_info->chan_freq);
+			lim_clear_ml_partner_info(session, i);
+		}
 
-		mlo_mgr_update_ap_link_info(session->vdev,
-					    partner_link_info->link_id,
-					    partner_link_info->link_addr.bytes,
-					    channel);
-		lim_update_mlo_mgr_info(mac_ctx,
-					session->vdev,
-					&partner_link_info->link_addr,
-					partner_link_info->link_id,
-					channel.ch_freq);
 	}
+
+	lim_remove_invalid_partner_links(session);
+
+	return QDF_STATUS_SUCCESS;
 }
 #else
-static void
+static QDF_STATUS
 lim_update_mlo_mgr_ap_link_info_mbssid_connect(struct mac_context *mac_ctx,
 					       struct pe_session *session)
-{}
+{
+	return QDF_STATUS_SUCCESS;
+}
 #endif
 
 /**
@@ -3197,14 +3306,16 @@ lim_process_bcn_tpe_and_set_tpc(struct mac_context *mac_ctx,
 			return;
 		}
 
-		lim_process_tpe_ie_from_beacon(mac_ctx, session_entry, bss,
-					       &tpe_change);
-
 		mlme_obj = wlan_vdev_mlme_get_cmpt_obj(session_entry->vdev);
 		if (!mlme_obj) {
 			pe_err("vdev component object is NULL");
 			return;
 		}
+
+		lim_parse_tpe_ie(mac_ctx, session_entry,
+				 bss->bcn_ies.transmit_power_env,
+				 bss->bcn_ies.num_transmit_power_env,
+				 &bss->bcn_ies.he_op, &tpe_change);
 
 		if (wlan_reg_is_6ghz_chan_freq(session_entry->curr_op_freq) &&
 		    session_entry->best_6g_power_type == REG_INDOOR_ENABLED_AP) {
@@ -3214,13 +3325,13 @@ lim_process_bcn_tpe_and_set_tpc(struct mac_context *mac_ctx,
 			 * indoor enabled AP TPC, so that FW can cache VLP TPC
 			 * and use during system suspend
 			 */
-			lim_calculate_tpc(mac_ctx, session_entry, true);
+			lim_calculate_tpc(mac_ctx, session_entry, true, 0);
 			if (tx_ops->set_tpc_power)
 				tx_ops->set_tpc_power(mac_ctx->psoc,
 						      session_entry->vdev_id,
 						      &mlme_obj->reg_tpc_obj);
 		}
-		lim_calculate_tpc(mac_ctx, session_entry, false);
+		lim_calculate_tpc(mac_ctx, session_entry, false, 0);
 
 		if (tx_ops->set_tpc_power)
 			tx_ops->set_tpc_power(mac_ctx->psoc,
@@ -3253,10 +3364,18 @@ lim_mlo_link_recfg_add_process_assoc_rsp(struct mac_context *mac_ctx,
 		 session_entry->vdev_id, link_id, link_assoc_rsp.len);
 	mgmt_txrx_frame_hex_dump(link_assoc_rsp.ptr,
 				 link_assoc_rsp.len, false);
+	status =
 	lim_process_assoc_rsp_frame(mac_ctx, link_assoc_rsp.ptr,
 				    link_assoc_rsp.len, LIM_ASSOC,
 				    session_entry);
 	qdf_mem_free(link_assoc_rsp.ptr);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		status = QDF_STATUS_E_INVAL;
+		pe_debug("err in assc rsp frame process vdev %d",
+			 session_entry->vdev_id);
+		return status;
+	}
+
 	lim_process_bcn_tpe_and_set_tpc(mac_ctx,
 					session_entry);
 	return QDF_STATUS_SUCCESS;
@@ -3306,10 +3425,6 @@ err:
 			     (uint32_t *)&assoc_cnf);
 
 	if (session_entry) {
-		if (session_entry->pLimMlmJoinReq) {
-			qdf_mem_free(session_entry->pLimMlmJoinReq);
-			session_entry->pLimMlmJoinReq = NULL;
-		}
 		if (session_entry->lim_join_req) {
 			qdf_mem_free(session_entry->lim_join_req);
 			session_entry->lim_join_req = NULL;
@@ -3396,14 +3511,14 @@ static void lim_process_switch_channel_join_req(
 	uint8_t nontx_bss_id = 0;
 	struct bss_description *bss;
 	QDF_STATUS mlo_status;
+	struct sir_dot11f_nss_info nss_ies;
 
 	if (status != QDF_STATUS_SUCCESS) {
 		pe_err("Change channel failed!!");
 		goto error;
 	}
 
-	if ((!session_entry) || (!session_entry->pLimMlmJoinReq) ||
-	    (!session_entry->lim_join_req)) {
+	if (!session_entry || !session_entry->lim_join_req) {
 		pe_err("invalid pointer!!");
 		goto error;
 	}
@@ -3457,29 +3572,27 @@ static void lim_process_switch_channel_join_req(
 	* last disconnection was caused by HB failure.
 	*/
 	if (mac_ctx->mlme_cfg->sta.deauth_before_connection) {
-		int apCount;
+		int ap_cnt;
 
-		for (apCount = 0; apCount < 2; apCount++) {
+		for (ap_cnt = 0; ap_cnt < 2; ap_cnt++) {
+			if (qdf_mem_cmp(bss->bssId,
+					mac_ctx->lim.gLimHeartBeatApMac[ap_cnt],
+					sizeof(tSirMacAddr)))
+				continue;
 
-			if (!qdf_mem_cmp(session_entry->pLimMlmJoinReq->bssDescription.bssId,
-				mac_ctx->lim.gLimHeartBeatApMac[apCount], sizeof(tSirMacAddr))) {
+			pe_err("Index %d Sessionid: %d Send deauth on channel freq %d to BSSID: " QDF_MAC_ADDR_FMT,
+			       ap_cnt, session_entry->peSessionId,
+			       session_entry->curr_op_freq,
+			       QDF_MAC_ADDR_REF(bss->bssId));
 
-				pe_err("Index %d Sessionid: %d Send deauth on "
-				"channel freq %d to BSSID: " QDF_MAC_ADDR_FMT,
-				apCount,
-				session_entry->peSessionId,
-				session_entry->curr_op_freq,
-				QDF_MAC_ADDR_REF(
-				session_entry->pLimMlmJoinReq->bssDescription.bssId));
+			lim_send_deauth_mgmt_frame(mac_ctx,
+						   REASON_UNSPEC_FAILURE,
+						   bss->bssId, session_entry,
+						   false);
 
-				lim_send_deauth_mgmt_frame(mac_ctx, REASON_UNSPEC_FAILURE,
-					session_entry->pLimMlmJoinReq->bssDescription.bssId,
-					session_entry, false);
-
-				qdf_mem_zero(mac_ctx->lim.gLimHeartBeatApMac[apCount],
-					sizeof(tSirMacAddr));
-				break;
-			}
+			qdf_mem_zero(mac_ctx->lim.gLimHeartBeatApMac[ap_cnt],
+				     sizeof(tSirMacAddr));
+			break;
 		}
 	}
 
@@ -3490,13 +3603,29 @@ static void lim_process_switch_channel_join_req(
 	 */
 	if (nontx_bss_id) {
 		pe_debug("Skip sending join probe for MBSS candidate");
+
+		/*
+		 * For non-Tx MBSSID, use the NSS from session create as there
+		 * is not active probing implemented which can override in this
+		 * path, the reason to call update NSS API is to handle any
+		 * HW mode change related NSS downgrade to take effect.
+		 */
+		nss_ies.cap_tx_nss = WLAN_MAX_VDEV_NSS;
+		nss_ies.cap_rx_nss = WLAN_MAX_VDEV_NSS;
+		nss_ies.op_tx_nss = WLAN_MAX_VDEV_NSS;
+		nss_ies.op_rx_nss = WLAN_MAX_VDEV_NSS;
+		lim_update_session_nss_for_state(session_entry, &nss_ies);
+
+		mlo_status =
+		lim_update_mlo_mgr_ap_link_info_mbssid_connect(mac_ctx,
+							       session_entry);
+		if (QDF_IS_STATUS_ERROR(mlo_status))
+			goto error;
+
 		session_entry->limMlmState = eLIM_MLM_JOINED_STATE;
 		join_cnf.sessionId = session_entry->peSessionId;
 		join_cnf.resultCode = eSIR_SME_SUCCESS;
 		join_cnf.protStatusCode = STATUS_SUCCESS;
-
-		lim_update_mlo_mgr_ap_link_info_mbssid_connect(mac_ctx,
-							       session_entry);
 
 		lim_post_sme_message(mac_ctx, LIM_MLM_JOIN_CNF,
 				     (uint32_t *)&join_cnf);
@@ -3514,8 +3643,7 @@ static void lim_process_switch_channel_join_req(
 		 session_entry->vdev_id, session_entry->curr_op_freq,
 		 QDF_SSID_REF(session_entry->ssId.length,
 			      session_entry->ssId.ssId),
-		 QDF_MAC_ADDR_REF(
-		 session_entry->pLimMlmJoinReq->bssDescription.bssId));
+		 QDF_MAC_ADDR_REF(bss->bssId));
 
 	/*
 	 * We need to wait for probe response, so start join
@@ -3553,10 +3681,6 @@ static void lim_process_switch_channel_join_req(
 	return;
 error:
 	if (session_entry) {
-		if (session_entry->pLimMlmJoinReq) {
-			qdf_mem_free(session_entry->pLimMlmJoinReq);
-			session_entry->pLimMlmJoinReq = NULL;
-		}
 		if (session_entry->lim_join_req) {
 			qdf_mem_free(session_entry->lim_join_req);
 			session_entry->lim_join_req = NULL;
@@ -3575,7 +3699,7 @@ static void lim_handle_mon_switch_channel_rsp(struct pe_session *session,
 {
 	struct scheduler_msg message = {0};
 
-	if (session->bssType != eSIR_MONITOR_MODE)
+	if (!(LIM_IS_MONITOR_ROLE(session) || LIM_IS_PASSTHRU_ROLE(session)))
 		return;
 
 	if (QDF_IS_STATUS_ERROR(status)) {
@@ -3604,7 +3728,7 @@ static void lim_handle_mon_switch_channel_rsp(struct pe_session *session,
 	    scheduler_post_message(QDF_MODULE_ID_PE,
 				   QDF_MODULE_ID_SME,
 				   QDF_MODULE_ID_SME, &message)) {
-		pe_err("Failed to post message montior mode vdev up");
+		pe_err("Failed to post message monitor mode vdev up");
 	}
 }
 
@@ -3639,6 +3763,7 @@ void lim_process_switch_channel_rsp(struct mac_context *mac,
 	/* in the case of nested request the new request initiated from the response will take care of resetting */
 	/* the deferred flag. */
 	SET_LIM_PROCESS_DEFD_MESGS(mac, true);
+	uint8_t gvp_tx_power;
 
 	if (!rsp) {
 		pe_err("Vdev start response is NULL");
@@ -3717,13 +3842,23 @@ void lim_process_switch_channel_rsp(struct mac_context *mac,
 			wlan_reg_get_cur_6g_ap_pwr_type(mac->pdev,
 							&ap_power_type_6g);
 			if (wlan_reg_is_6ghz_chan_freq(pe_session->curr_op_freq) &&
+			    wlan_mlme_get_gvp_op_control(mac->psoc)) {
+				pe_debug("Setting GVP power for 6 GHz AP");
+				gvp_tx_power = WLAN_DEF_GVP_EIRP_TX_POWER;
+				lim_set_tpc_power(mac, pe_session, NULL, false,
+						  gvp_tx_power);
+				goto next;
+			}
+
+			if (wlan_reg_is_6ghz_chan_freq(pe_session->curr_op_freq) &&
 			    ap_power_type_6g == REG_INDOOR_ENABLED_AP) {
-				lim_set_tpc_power(mac, pe_session, NULL, true);
+				lim_set_tpc_power(mac, pe_session, NULL,
+						  true, 0);
 				if (policy_mgr_is_vdev_ll_lt_sap(
 					mac->psoc, pe_session->vdev_id))
 					goto next;
 			}
-			lim_set_tpc_power(mac, pe_session, NULL, false);
+			lim_set_tpc_power(mac, pe_session, NULL, false, 0);
 		}
 		/* Note: This event code specific to SAP mode
 		 * When SAP session issues channel change as performing

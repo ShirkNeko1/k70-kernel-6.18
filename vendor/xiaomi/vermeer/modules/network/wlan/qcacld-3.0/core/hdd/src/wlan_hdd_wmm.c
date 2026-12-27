@@ -27,7 +27,7 @@
  * QoS (QoS here refers to a TSPEC). The setup QoS comes in two flavors: an
  * explicit application invoked and an internal HDD invoked.  The implicit QoS
  * is for applications that do NOT call the custom QCT WLAN OIDs for QoS but
- * which DO mark their traffic for priortization. It also has logic to start,
+ * which DO mark their traffic for prioritization. It also has logic to start,
  * update and stop the U-APSD trigger frame generation. It also has logic to
  * read WMM related config parameters from the registry.
  *
@@ -47,6 +47,7 @@
 #include <linux/ip.h>
 #include <linux/semaphore.h>
 #include <linux/ipv6.h>
+#include <qdf_util.h>
 #include "osif_sync.h"
 #include "os_if_fwol.h"
 #include <wlan_hdd_tx_rx.h>
@@ -1890,27 +1891,6 @@ void hdd_wmm_classify_critical_pkt(struct sk_buff *skb,
 	}
 }
 
-#ifdef DP_TRAFFIC_END_INDICATION
-/**
- * hdd_wmm_traffic_end_indication_is_enable() - Get feature enable/disable
- *                                              status
- * @adapter: hdd adapter handle
- *
- * Return: true if feature is enable else false
- */
-static inline bool
-hdd_wmm_traffic_end_indication_is_enable(struct hdd_adapter *adapter)
-{
-	return qdf_unlikely(adapter->traffic_end_ind_en);
-}
-#else
-static inline bool
-hdd_wmm_traffic_end_indication_is_enable(struct hdd_adapter *adapter)
-{
-	return false;
-}
-#endif
-
 static
 void hdd_wmm_get_user_priority_from_ip_tos(struct hdd_adapter *adapter,
 					   struct sk_buff *skb,
@@ -1923,7 +1903,6 @@ void hdd_wmm_get_user_priority_from_ip_tos(struct hdd_adapter *adapter,
 	struct iphdr *ip_hdr;
 	struct ipv6hdr *ipv6hdr;
 	unsigned char *pkt;
-	struct wlan_objmgr_psoc *psoc;
 
 	/* this code is executed for every packet therefore
 	 * all debug code is kept conditional
@@ -2019,17 +1998,7 @@ void hdd_wmm_get_user_priority_from_ip_tos(struct hdd_adapter *adapter,
 	}
 
 	dscp = (tos >> 2) & 0x3f;
-	if (hdd_wmm_traffic_end_indication_is_enable(adapter)) {
-		psoc = adapter->hdd_ctx->psoc;
-		ucfg_dp_traffic_end_indication_update_dscp(
-				psoc, adapter->deflink->vdev_id, &dscp);
-	}
 	*user_pri = adapter->dscp_to_up_map[dscp];
-
-	if (!tos && skb->priority && skb->priority < HDD_WMM_UP_TO_AC_MAP_SIZE) {
-		// cgroup net_prio. see net/core/netprio_cgroup.c.
-		*user_pri = skb->priority;
-	}
 
 #ifdef HDD_WMM_DEBUG
 	hdd_debug("tos is %d, dscp is %d, up is %d", tos, dscp, *user_pri);
@@ -2062,8 +2031,8 @@ void hdd_wmm_classify_pkt(struct hdd_adapter *adapter,
 		ucfg_dp_fim_update_metadata((qdf_nbuf_t)skb,
 					    adapter->deflink->vdev);
 
-		if ((skb->mark & WLAN_DP_STC_CLASSIFIED_TAG) ==
-		    WLAN_DP_STC_CLASSIFIED_TAG) {
+		if ((skb->mark & CDP_STC_CLASSIFIED_TAG) ==
+		    CDP_STC_CLASSIFIED_TAG) {
 			*user_pri = skb->mark & WLAN_DP_STC_UL_TID_MASK;
 			return;
 		}
@@ -2269,6 +2238,8 @@ uint16_t hdd_get_queue_index(uint16_t up, bool is_critical)
 static
 uint16_t hdd_get_queue_index(uint16_t up, bool is_critical)
 {
+	if (qdf_unlikely(is_critical))
+		return HDD_LINUX_AC_VO;
 	return __hdd_get_queue_index(up);
 }
 #endif
@@ -2372,10 +2343,41 @@ uint16_t hdd_wmm_select_queue(struct net_device *dev,
 }
 
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0))
+
+#ifdef QCA_OL_TX_MULTIQ_SUPPORT
+/**
+ * hdd_cpu_select_queue() - CPU-based TX queue selection for multi-queue
+ * @dev: net_device pointer
+ * @skb: socket buffer pointer
+ *
+ * Select the TX queue based on the current CPU ID so that each CPU
+ * uses its own netdev queue and TCL ring, enabling parallel TX from
+ * multiple CPUs.
+ *
+ * Return: TX queue index (qdf_get_cpu() % real_num_tx_queues)
+ */
+static uint16_t hdd_cpu_select_queue(struct net_device *dev,
+				     struct sk_buff *skb)
+{
+	return (uint16_t)(qdf_get_cpu() % dev->real_num_tx_queues);
+}
+#else
+static uint16_t hdd_cpu_select_queue(struct net_device *dev,
+				     struct sk_buff *skb)
+{
+	return hdd_wmm_select_queue(dev, skb);
+}
+#endif /* QCA_OL_TX_MULTIQ_SUPPORT */
+
 uint16_t hdd_select_queue(struct net_device *dev, struct sk_buff *skb,
 			  struct net_device *sb_dev)
 {
-	return hdd_wmm_select_queue(dev, skb);
+	struct hdd_adapter *adapter = WLAN_HDD_GET_PRIV_PTR(dev);
+
+	if (adapter->device_mode == QDF_STA_MODE)
+		return hdd_cpu_select_queue(dev, skb);
+	else
+		return hdd_wmm_select_queue(dev, skb);
 }
 #elif (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 19, 0))
 uint16_t hdd_select_queue(struct net_device *dev, struct sk_buff *skb,
@@ -2694,8 +2696,14 @@ QDF_STATUS hdd_wmm_assoc(struct hdd_adapter *adapter,
 					       adapter->dscp_to_up_map,
 					       adapter->deflink->vdev_id);
 
-	if (!QDF_IS_STATUS_SUCCESS(status))
+	if (!QDF_IS_STATUS_SUCCESS(status)) {
 		hdd_wmm_dscp_initial_state(adapter);
+	} else {
+		status = hdd_send_dscp_up_map_to_fw(adapter);
+		if (!QDF_IS_STATUS_SUCCESS(status))
+			hdd_err("Failed to sync DSCP-to-UP map to FW: %d",
+				status);
+	}
 
 	hdd_exit();
 
@@ -2789,8 +2797,22 @@ hdd_wlan_wmm_status_e hdd_wmm_addts(struct hdd_adapter *adapter,
 	enum sme_qos_statustype sme_status;
 #endif
 	mac_handle_t mac_handle = hdd_adapter_get_mac_handle(adapter);
+	struct wlan_objmgr_vdev *vdev;
 
 	hdd_debug("Entered with handle 0x%x", handle);
+
+	vdev = hdd_objmgr_get_vdev_by_user(adapter->deflink, WLAN_FWOL_NB_ID);
+	if (!vdev)
+		return HDD_WLAN_WMM_STATUS_INTERNAL_FAILURE;
+
+	if (ucfg_cm_is_vdev_roaming(vdev)) {
+		hdd_debug("Failed to setup ADDTS, as roaming in progress on vdev %d",
+			  wlan_vdev_get_id(vdev));
+		hdd_objmgr_put_vdev_by_user(vdev, WLAN_FWOL_NB_ID);
+		return HDD_WLAN_WMM_STATUS_INTERNAL_FAILURE;
+	}
+
+	hdd_objmgr_put_vdev_by_user(vdev, WLAN_FWOL_NB_ID);
 
 	/* see if a context already exists with the given handle */
 	mutex_lock(&adapter->hdd_wmm_status.mutex);

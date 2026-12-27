@@ -32,6 +32,51 @@
 
 #define MAX_USER_COMMAND_SIZE_UNIT_TEST_TARGET 256
 
+#ifdef OPLUS_FEATURE_CONN_POWER_MONITOR
+//add for connectivity power monitor (unit_test sysfs -> LPM uevent)
+/* Log: buf_local:(67 4 88 1 1 15); uevent: oplus_unit_test=<line> */
+#include "qdf_str.h"
+#include "wlan_hdd_oplus_lpm.h"
+#define OPLUS_UNIT_TEST_UEVENT_BUFSZ 256
+
+#define OPLUS_UT_LPM_HDR "67 4 88 "
+#define OPLUS_UT_LPM_HDR_LEN 8  /* includes trailing space, matches "67 4 88 1 1 13" */
+
+static void
+oplus_unit_test_lpm_relay_uevent(const char *buf, size_t count)
+{
+	char uevent_buf[OPLUS_UNIT_TEST_UEVENT_BUFSZ] = {0};
+	int n;
+
+	if (!buf) {
+		hdd_err("Invalid buf_local");
+		return;
+	}
+
+	if (count < OPLUS_UT_LPM_HDR_LEN) {
+		hdd_err("Invalid count %zu, expected min %u",
+			count, (unsigned int)OPLUS_UT_LPM_HDR_LEN);
+		return;
+	}
+
+	/* line must start with: 67 4 88 */
+	if (strncmp(buf, OPLUS_UT_LPM_HDR, OPLUS_UT_LPM_HDR_LEN)) {
+		hdd_err("Invalid OPLUS_UT_LPM_HDR, expected %s, got %s",
+			OPLUS_UT_LPM_HDR, buf);
+		return;
+	}
+
+	n = scnprintf(uevent_buf, sizeof(uevent_buf), "oplus_unit_test=unit_test_target=%s", buf);
+	if (n < 0 || n >= (int)sizeof(uevent_buf)) {
+		hdd_err("Invalid n %d, expected %zu", n, sizeof(uevent_buf));
+		return;
+	}
+
+	hdd_info("oplus_unit_test_lpm_relay_uevent: %s", uevent_buf);
+	oplusLpmSendUevent(uevent_buf);
+}
+#endif /* OPLUS_FEATURE_CONN_POWER_MONITOR */
+
 static ssize_t __hdd_sysfs_unit_test_target_store(
 		struct net_device *net_dev,
 		const char __user *buf, size_t count)
@@ -44,6 +89,13 @@ static ssize_t __hdd_sysfs_unit_test_target_store(
 	int module_id, args_num, ret, i;
 	uint8_t vdev_id = 0;
 	QDF_STATUS status;
+	#ifdef OPLUS_FEATURE_CONN_POWER_MONITOR
+	/*
+	 * strsep() writes NUL into buf_local; save the full line before parse
+	 * so %s / uevent still see "67 4 88 ...", not only "67".
+	 */
+	char unit_test_cmd_saved[MAX_USER_COMMAND_SIZE_UNIT_TEST_TARGET + 1];
+	#endif /* OPLUS_FEATURE_CONN_POWER_MONITOR */
 
 	if (!adapter) {
 		hdd_err("Adapter is null");
@@ -73,6 +125,10 @@ static ssize_t __hdd_sysfs_unit_test_target_store(
 		return ret;
 	}
 
+#ifdef OPLUS_FEATURE_CONN_POWER_MONITOR
+	qdf_str_lcopy(unit_test_cmd_saved, buf_local,
+		      sizeof(unit_test_cmd_saved));
+#endif /* OPLUS_FEATURE_CONN_POWER_MONITOR */
 	hdd_nofl_info("unit_test_target: count %zu buf_local:(%s) net_devname %s",
 		      count, buf_local, net_dev->name);
 
@@ -126,6 +182,9 @@ static ssize_t __hdd_sysfs_unit_test_target_store(
 		return -EINVAL;
 	}
 
+#ifdef OPLUS_FEATURE_CONN_POWER_MONITOR
+	oplus_unit_test_lpm_relay_uevent(unit_test_cmd_saved, count);
+#endif /* OPLUS_FEATURE_CONN_POWER_MONITOR */
 	return count;
 }
 

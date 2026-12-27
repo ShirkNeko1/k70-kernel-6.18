@@ -210,6 +210,29 @@ void wlan_cp_stats_enable_init_cstats(struct wlan_objmgr_pdev *pdev)
 }
 #endif /* WLAN_CHIPSET_STATS */
 
+#ifdef FEATURE_SNR_STATS
+/**
+ * wlan_cp_stats_init_snr_stats_cfg() - Initialize SNR stats report config
+ * @psoc: pointer to psoc object
+ * @csc: pointer to cp_stats_context structure
+ *
+ * Return: None
+ */
+static void wlan_cp_stats_init_snr_stats_cfg(
+				struct wlan_objmgr_psoc *psoc,
+				struct cp_stats_context *csc)
+{
+	csc->host_params.snr_stats_report_enable =
+			cfg_get(psoc, CFG_ENABLE_SNR_STATS_REPORT);
+}
+#else
+static void wlan_cp_stats_init_snr_stats_cfg(
+				struct wlan_objmgr_psoc *psoc,
+				struct cp_stats_context *csc)
+{
+}
+#endif /* FEATURE_SNR_STATS */
+
 /**
  * wlan_cp_stats_init_bcn_histroy_report_cfg() - Beacon history report
  * cfg
@@ -229,6 +252,8 @@ static void wlan_cp_stats_init_bcn_histroy_report_cfg(
 
 	csc->host_params.bcn_rssi_history_report_enable =
 			cfg_get(psoc, CFG_ENABLE_BCN_RSSI_HISTORY_REPORT);
+
+	wlan_cp_stats_init_snr_stats_cfg(psoc, csc);
 }
 
 QDF_STATUS
@@ -404,6 +429,45 @@ wlan_cp_stats_pdev_obj_create_handler_return:
 	return status;
 }
 
+#ifdef WLAN_FEATURE_POWER_STATISTICS
+/**
+ * wlan_cp_stats_free_power_datapath_stats() - Free power datapath stats memory
+ * @pdev_cs: Pointer to pdev CP stats object
+ *
+ * This function frees the dynamically allocated memory for power and datapath
+ * statistics when the pdev object is being destroyed.
+ *
+ * Return: None
+ */
+static void
+wlan_cp_stats_free_power_datapath_stats(struct pdev_cp_stats *pdev_cs)
+{
+	struct pdev_mc_cp_stats *pdev_mc_stats;
+
+	if (!pdev_cs || !pdev_cs->pdev_stats)
+		return;
+
+	pdev_mc_stats = pdev_cs->pdev_stats;
+
+	if (pdev_mc_stats->power_datapath_stats.power_stats) {
+		qdf_mem_free(pdev_mc_stats->power_datapath_stats.power_stats);
+		pdev_mc_stats->power_datapath_stats.power_stats = NULL;
+	}
+
+	if (pdev_mc_stats->power_datapath_stats.tx_rate_stats) {
+		qdf_mem_free(pdev_mc_stats->power_datapath_stats.tx_rate_stats);
+		pdev_mc_stats->power_datapath_stats.tx_rate_stats = NULL;
+	}
+
+	cp_stats_debug("Power datapath stats memory freed");
+}
+#else
+static void
+wlan_cp_stats_free_power_datapath_stats(struct pdev_cp_stats *pdev_cs)
+{
+}
+#endif
+
 QDF_STATUS
 wlan_cp_stats_pdev_obj_destroy_handler(struct wlan_objmgr_pdev *pdev, void *arg)
 {
@@ -421,6 +485,10 @@ wlan_cp_stats_pdev_obj_destroy_handler(struct wlan_objmgr_pdev *pdev, void *arg)
 		cp_stats_err("pdev is NULL");
 		return QDF_STATUS_E_INVAL;
 	}
+
+	/* Free power datapath stats memory if feature is enabled */
+	wlan_cp_stats_free_power_datapath_stats(pdev_cs);
+
 	csc = wlan_cp_stats_ctx_get_from_pdev(pdev);
 	if (!csc) {
 		cp_stats_err("cp_stats context is NULL!");
@@ -444,6 +512,7 @@ wlan_cp_stats_vdev_obj_create_handler(struct wlan_objmgr_vdev *vdev, void *arg)
 	struct cp_stats_context *csc = NULL;
 	struct vdev_cp_stats *vdev_cs = NULL;
 	QDF_STATUS status = QDF_STATUS_E_FAILURE;
+	uint8_t i;
 
 	if (!vdev) {
 		cp_stats_err("vdev is NULL");
@@ -485,6 +554,10 @@ wlan_cp_stats_vdev_obj_create_handler_return:
 
 		if (vdev_cs)
 			qdf_mem_free(vdev_cs);
+	} else {
+		for (i = 0; i < WLAN_UMAC_MLO_MAX_VDEVS; i++)
+			vdev_cs->vdev_stats->bcn_stats[i].vdev_id =
+						WLAN_INVALID_VDEV_ID;
 	}
 
 	cp_stats_debug("vdev cp stats object attach");
@@ -610,6 +683,42 @@ wlan_cp_stats_peer_obj_destroy_handler(struct wlan_objmgr_peer *peer, void *arg)
 	qdf_mem_free(peer_cs);
 	cp_stats_debug("peer cp stats object detached");
 	return QDF_STATUS_SUCCESS;
+}
+
+
+QDF_STATUS
+wlan_cp_stats_set_enhanced_stats_support(struct wlan_objmgr_psoc *psoc,
+					 bool is_enhanced_stats_support)
+{
+	struct cp_stats_context *csc;
+
+	csc = wlan_objmgr_psoc_get_comp_private_obj(psoc,
+						    WLAN_UMAC_COMP_CP_STATS);
+	if (!csc) {
+		cp_stats_err("CP Stats Context is NULL");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	csc->host_params.is_enhanced_stats_support = is_enhanced_stats_support;
+	cp_stats_debug("is_enhanced_stats_support: %d",
+		       csc->host_params.is_enhanced_stats_support);
+
+	return QDF_STATUS_SUCCESS;
+}
+
+bool
+wlan_cp_stats_get_enhanced_stats_support(struct wlan_objmgr_psoc *psoc)
+{
+	struct cp_stats_context *csc;
+
+	csc = wlan_objmgr_psoc_get_comp_private_obj(psoc,
+						   WLAN_UMAC_COMP_CP_STATS);
+	if (!csc) {
+		cp_stats_err("CP Stats Context is NULL");
+		return false;
+	}
+
+	return csc->host_params.is_enhanced_stats_support;
 }
 
 #ifdef WLAN_SUPPORT_INFRA_CTRL_PATH_STATS

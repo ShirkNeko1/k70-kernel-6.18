@@ -53,7 +53,7 @@ extern "C" {
  *
  * @MGMT: Indicates management frames
  * @CTRL: Indicates control frames
- * @DATA: Inidcates data frames
+ * @DATA: Indicates data frames
  */
 enum wifi_frm_type {
 	MGMT = 0x00,
@@ -186,6 +186,8 @@ enum mgmt_ch_width {
  * @DOT11_MODE_11AX_ONLY: 802.11-AX only mode
  * @DOT11_MODE_11BE: 802.11-BE mode
  * @DOT11_MODE_11BE_ONLY: 802.11-BE only mode
+ * @DOT11_MODE_11BN: 802.11-BN mode
+ * @DOT11_MODE_11BN_ONLY: 802.11-BN only mode
  * @DOT11_MODE_MAX: max enumeration
  */
 enum mgmt_dot11_mode {
@@ -203,6 +205,8 @@ enum mgmt_dot11_mode {
 	DOT11_MODE_11AX_ONLY = 0x0b,
 	DOT11_MODE_11BE = 0x0c,
 	DOT11_MODE_11BE_ONLY = 0x0d,
+	DOT11_MODE_11BN = 0x0e,
+	DOT11_MODE_11BN_ONLY = 0x0f,
 	DOT11_MODE_MAX = 0xff,
 };
 
@@ -967,6 +971,7 @@ enum wifi_connectivity_events {
  * @WIFI_POWER_EVENT_WAKELOCK_OPT_WIFI_DP: OPT_WIFI_DP feature enabled
  * @WIFI_POWER_EVENT_WAKELOCK_TX_POWER_BOOST: TX Powerboost feature enabled
  * @WIFI_POWER_EVENT_WAKELOCK_MIRACAST_OPT: Miracast opt enabled
+ * @WIFI_POWER_EVENT_WAKELOCK_PASSTHRU: Wakelock for Passthrough mode
  *
  * Indicates the reason for which the wakelock was taken/released
  */
@@ -1005,6 +1010,7 @@ enum wake_lock_reason {
 	WIFI_POWER_EVENT_WAKELOCK_OPT_WIFI_DP,
 	WIFI_POWER_EVENT_WAKELOCK_TX_POWER_BOOST,
 	WIFI_POWER_EVENT_WAKELOCK_MIRACAST_OPT,
+	WIFI_POWER_EVENT_WAKELOCK_PASSTHRU,
 };
 
 /* The length of interface name should >= IFNAMSIZ */

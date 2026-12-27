@@ -224,7 +224,7 @@ typedef struct sLimMlmAssocInd {
 	bool sgi_enable;
 	bool tx_stbc;
 	bool rx_stbc;
-	tSirMacHTChannelWidth ch_width;
+	enum phy_ch_width ch_width;
 	enum sir_sme_phy_mode mode;
 	uint8_t max_supp_idx;
 	uint8_t max_ext_idx;
@@ -245,6 +245,40 @@ typedef struct sLimMlmAssocInd {
 	tSirMacAddr peer_mld_addr;
 #endif
 } tLimMlmAssocInd, *tpLimMlmAssocInd;
+
+#ifdef WLAN_FEATURE_11BN_SMD
+/**
+ * struct lim_intersected_link_caps - Intersected capabilities for SMD link
+ * @valid: Whether this structure contains valid data
+ * @ext_cap: Extended capabilities (intersected)
+ * @ht_caps: HT capabilities (intersected)
+ * @vht_caps: VHT capabilities (intersected)
+ * @he_caps: HE capabilities (intersected)
+ * @he_6ghz_band_cap: HE 6GHz band capabilities (intersected)
+ * @eht_caps: EHT capabilities (intersected)
+ * @supp_rates: Supported rates
+ * @ext_supp_rates: Extended supported rates
+ * @wmm_info: WMM info
+ * @wmm_caps: WMM capabilities
+ * @cap_tx_nss: Capability TX NSS
+ * @cap_rx_nss: Capability RX NSS
+ */
+struct lim_intersected_link_caps {
+	bool valid;
+	tDot11fIEExtCap ext_cap;
+	tDot11fIEHTCaps ht_caps;
+	tDot11fIEVHTCaps vht_caps;
+	tDot11fIEhe_cap he_caps;
+	tDot11fIEhe_6ghz_band_cap he_6ghz_band_cap;
+	tDot11fIEeht_cap eht_caps;
+	tDot11fIESuppRates supp_rates;
+	tDot11fIEExtSuppRates ext_supp_rates;
+	tDot11fIEWMMInfoStation wmm_info;
+	tDot11fIEWMMCaps wmm_caps;
+	uint8_t cap_tx_nss;
+	uint8_t cap_rx_nss;
+};
+#endif
 
 typedef struct sLimMlmReassocReq {
 	tSirMacAddr peerMacAddr;
@@ -360,7 +394,7 @@ void lim_process_mlm_start_cnf(struct mac_context *mac_ctx, uint32_t *msg_buf);
 
 void lim_get_random_bssid(struct mac_context *mac, uint8_t *data);
 
-/* Function to handle HT and HT IE CFG parameter intializations */
+/* Function to handle HT and HT IE CFG parameter initializations */
 void handle_ht_capabilityand_ht_info(struct mac_context *mac,
 				     struct pe_session *pe_session);
 
@@ -532,6 +566,32 @@ bool lim_is_same_mld_addr(struct mac_context *mac_ctx,
 }
 #endif
 
+#ifdef WLAN_FEATURE_11BE_MLO
+/**
+ * lim_update_link_to_mld_address() - Update SA/DA in auth frame header
+ * to MLD addresses for MLO peers.
+ * @mac_ctx: Pointer to mac context
+ * @vdev: vdev
+ * @mac_hdr: Pointer to MAC management header
+ * @is_tx: true for TX frame, false for RX frame
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS lim_update_link_to_mld_address(struct mac_context *mac_ctx,
+					  struct wlan_objmgr_vdev *vdev,
+					  tpSirMacMgmtHdr mac_hdr,
+					  bool is_tx);
+#else
+static inline
+QDF_STATUS lim_update_link_to_mld_address(struct mac_context *mac_ctx,
+					  struct wlan_objmgr_vdev *vdev,
+					  tpSirMacMgmtHdr mac_hdr,
+					  bool is_tx)
+{
+	return QDF_STATUS_SUCCESS;
+}
+#endif
+
 void lim_process_beacon_frame(struct mac_context *, uint8_t *, struct pe_session *);
 void lim_process_probe_req_frame(struct mac_context *, uint8_t *, struct pe_session *);
 void lim_process_probe_rsp_frame(struct mac_context *, uint8_t *, struct pe_session *);
@@ -671,11 +731,12 @@ QDF_STATUS lim_send_mlm_assoc_ind(struct mac_context *mac,
  * pe_roam_synch_callback() upon Re/Association Response frame reception or
  * roam synch indication with reassociation response frame is received.
  *
- * Return: None
+ * Return: QDF_STATUS
  */
-void lim_process_assoc_rsp_frame(struct mac_context *mac, uint8_t *rx_pkt_info,
-				 uint32_t reassoc_frame_len, uint8_t subtype,
-				 struct pe_session *pe_session);
+QDF_STATUS
+lim_process_assoc_rsp_frame(struct mac_context *mac, uint8_t *rx_pkt_info,
+			    uint32_t reassoc_frame_len, uint8_t subtype,
+			    struct pe_session *pe_session);
 
 void lim_process_disassoc_frame(struct mac_context *, uint8_t *, struct pe_session *);
 
@@ -1000,7 +1061,9 @@ QDF_STATUS lim_send_channel_switch_mgmt_frame(struct mac_context *, tSirMacAddr,
 
 QDF_STATUS lim_send_extended_chan_switch_action_frame(struct mac_context *mac_ctx,
 	tSirMacAddr peer, uint8_t mode, uint8_t new_op_class,
-	uint8_t new_channel, uint8_t count, struct pe_session *session_entry);
+	uint8_t new_channel, uint8_t count, struct pe_session *session_entry,
+	uint16_t new_channel_freq);
+
 QDF_STATUS lim_p2p_oper_chan_change_confirm_action_frame(
 	struct mac_context *mac_ctx, tSirMacAddr peer,
 	struct pe_session *session_entry);
@@ -1155,6 +1218,23 @@ static inline void lim_update_tdls_set_state_for_fw(struct pe_session
 static inline void lim_update_tdls_2g_bw(struct pe_session *session)
 {
 }
+
+static inline QDF_STATUS lim_process_tdls_add_sta_rsp(struct mac_context *mac,
+						      void *msg,
+						      struct pe_session *pe_session)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+static inline QDF_STATUS lim_send_sme_tdls_add_sta_rsp(struct mac_context *mac,
+						       uint8_t vdev_id,
+						       tSirMacAddr peer_mac,
+						       uint8_t update,
+						       tDphHashNode *sta,
+						       uint8_t status)
+{
+	return QDF_STATUS_SUCCESS;
+}
 #endif
 
 /* Algorithms & Link Monitoring related functions */
@@ -1208,7 +1288,25 @@ void lim_process_mlm_add_sta_rsp(struct mac_context *mac,
 				 struct pe_session *pe_session);
 void lim_process_mlm_del_sta_rsp(struct mac_context *mac,
 				 struct scheduler_msg *limMsgQ);
-
+#ifdef DRIVER_PASSTHRU_MODE
+/**
+ * lim_passthru_add_sta_rsp() - Process add sta response in passthru mode
+ * @mac_ctx: Pointer to Global MAC structure
+ * @session: pointer to pe_session
+ * @add_sta_rsp: pointer to add sta response
+ *
+ * Return: None
+ */
+void lim_passthru_add_sta_rsp(struct mac_context *mac_ctx,
+			      struct pe_session *session,
+			      tAddStaParams *add_sta_rsp);
+#else
+static inline
+void lim_passthru_add_sta_rsp(struct mac_context *mac_ctx,
+			      struct pe_session *session,
+			      tAddStaParams *add_sta_rsp)
+{}
+#endif
 QDF_STATUS
 lim_process_mlm_del_all_sta_rsp(struct vdev_mlme_obj *vdev_mlme,
 				struct peer_delete_all_response *rsp);
@@ -1389,34 +1487,6 @@ lim_post_mlm_message(struct mac_context *mac, uint32_t msgType,
 	MTRACE(mac_trace_msg_rx(mac, NO_SESSION, msg.type));
 	lim_process_mlm_req_messages(mac, &msg);
 } /*** end lim_post_mlm_message() ***/
-
-/**
- * lim_get_ielen_from_bss_description()
- *
- ***FUNCTION:
- * This function is called in various places to get IE length
- * from struct bss_description structure
- * number being scanned.
- *
- ***PARAMS:
- *
- ***LOGIC:
- *
- ***ASSUMPTIONS:
- * NA
- *
- ***NOTE:
- * NA
- *
- * @param     pBssDescr
- * @return    Total IE length
- */
-
-static inline uint16_t
-lim_get_ielen_from_bss_description(struct bss_description *pBssDescr)
-{
-	return wlan_get_ielen_from_bss_description(pBssDescr);
-} /*** end lim_get_ielen_from_bss_description() ***/
 
 /**
  * lim_send_beacon_ind() - send the beacon indication
@@ -1716,6 +1786,34 @@ lim_send_link_recfg_action_req_frame(uint8_t vdev_id,
 }
 #endif
 
+#ifdef WLAN_FEATURE_11BN_SMD
+/**
+ * lim_send_uhr_link_recfg_st_prep_req_frame() - Send UHR Link Reconfig ST Prep Request
+ * @vdev_id: VDEV ID
+ * @target_ap_mac: Target AP MLD MAC address
+ * @args: Action frame arguments
+ * @req: Link reconfiguration request structure
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+lim_send_uhr_link_recfg_st_prep_req_frame(
+	uint8_t vdev_id,
+	uint8_t *target_ap_mac,
+	struct wlan_action_frame_args *args,
+	struct mlo_link_recfg_state_req *req);
+#else
+static inline QDF_STATUS
+lim_send_uhr_link_recfg_st_prep_req_frame(
+	uint8_t vdev_id,
+	uint8_t *target_ap_mac,
+	struct wlan_action_frame_args *args,
+	struct mlo_link_recfg_state_req *req)
+{
+	return QDF_STATUS_SUCCESS;
+}
+#endif /* WLAN_FEATURE_11BN_SMD */
+
 #ifdef WLAN_FEATURE_11BE_MLO
 /**
  * lim_send_ttlm_action_rsp_frame() - Send TTLM Action response frame
@@ -1944,6 +2042,29 @@ QDF_STATUS lim_sta_mlme_vdev_disconnect_bss(struct vdev_mlme_obj *vdev_mlme,
 					    uint16_t data_len, void *data);
 
 /**
+ * lim_convert_assoc_req_frame_to_struct() - Convert assoc req frame to struct
+ * @mac_ctx: Pointer to Global MAC structure
+ * @frame_buf: Pointer to the association request frame
+ * @frame_len: Length of the association request frame
+ * @sub_type: Indicates whether it is Association Request(=0) or Reassociation
+ *            Request(=1) frame
+ * @freq: Operating frequency
+ * @assoc_req: Pointer to the structure to be filled
+ *
+ * This function parses the Association/Reassociation Request frame and fills
+ * the relevant fields in the tpSirAssocReq structure. It also extracts and
+ * decodes the EHT capabilities from the frame if present.
+ *
+ * Return: STATUS_SUCCESS if parsing is successful, appropriate error code
+ *         otherwise
+ */
+enum wlan_status_code
+lim_convert_assoc_req_frame_to_struct(struct mac_context *mac_ctx,
+				      uint8_t *frame_buf, uint16_t frame_len,
+				      uint8_t sub_type, qdf_freq_t freq,
+				      tpSirAssocReq assoc_req);
+
+/**
  * lim_process_assoc_cleanup() - frees up resources used in function
  * lim_process_assoc_req_frame()
  * @mac_ctx: pointer to Global MAC structure
@@ -2017,12 +2138,40 @@ void
 lim_notify_channel_switch_started(struct mac_context *mac_ctx,
 				  struct pe_session *session);
 
+#ifdef WLAN_FEATURE_MLO_SAP_LINK_REMOVAL
 /**
- *lim_convert_channel_width_enum() - map between two channel width enums
- *@ch_width: channel width of enum type phy_ch_width
+ *lim_send_link_removal_req() - send link removal request
+ *@mac_ctx:  Pointer to mac context
+ *@vdev_id: vdev id
  *
- *Return: channel width of enum type tSirMacHTChannelWidth
+ *Return: None
  */
-tSirMacHTChannelWidth
-lim_convert_channel_width_enum(enum phy_ch_width ch_width);
+void lim_send_link_removal_req(struct mac_context *mac_ctx, uint8_t vdev_id);
+#else
+static inline
+void lim_send_link_removal_req(struct mac_context *mac_ctx, uint8_t vdev_id)
+{
+}
+#endif
+
+/**
+ * lim_process_qos_null_req() - Process QoS null frame request in LIM context
+ * @msg: Scheduler message containing sme qos null req
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS lim_process_qos_null_req(struct scheduler_msg *msg);
+
+/**
+ * lim_process_qos_null_tx_completion() - Process QoS NULL TX completion
+ * @mac_ctx: MAC context
+ * @desc_id: Descriptor ID from completion event
+ * @vdev_id: Output parameter to return vdev_id
+ *
+ * Return: QDF_STATUS_SUCCESS on success, error code on failure
+ */
+QDF_STATUS lim_process_qos_null_tx_completion(struct mac_context *mac_ctx,
+					      uint32_t desc_id,
+					      uint8_t *vdev_id);
+
 #endif /* __LIM_TYPES_H */

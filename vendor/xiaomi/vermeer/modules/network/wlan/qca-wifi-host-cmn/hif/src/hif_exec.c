@@ -26,8 +26,94 @@
 #include "if_pci.h"
 #endif
 #include "qdf_ssr_driver_dump.h"
+#include <qdf_tracepoint.h>
 
 static struct hif_exec_context *hif_exec_tasklet_create(void);
+
+#ifdef FEATURE_DAL_DP_SUPPORT
+#define HIF_GRP_ID_INVALID 0xFF
+
+static inline void
+hif_dal_napi_complete_and_dec_counter(struct hif_exec_context *hif_ext_group,
+				      struct hif_softc *scn)
+{
+	if (qdf_atomic_test_bit(0, &hif_ext_group->dal_napi_scheduled)) {
+		qdf_atomic_clear_bit(0, &hif_ext_group->dal_napi_scheduled);
+		qdf_atomic_dec(&scn->active_grp_tasklet_cnt);
+	} else {
+		qdf_atomic_dec(&scn->active_grp_tasklet_cnt);
+	}
+}
+
+/**
+ * hif_get_ext_grp_id() - API to get ext group id
+ * @hif_ctx: HIF context
+ * @cb_ctx: interrupt context
+ *
+ * Return: group id corresponds to rx/rx ring interrupts
+ */
+int hif_get_ext_grp_id(struct hif_opaque_softc *hif_ctx, void *cb_ctx)
+{
+	struct hif_softc *scn = HIF_GET_SOFTC(hif_ctx);
+	struct HIF_CE_state *hif_state = HIF_GET_CE_STATE(scn);
+	struct hif_exec_context *hif_ext_group;
+	int i;
+
+	for (i = 0; i < HIF_MAX_GROUP; i++) {
+		hif_ext_group = hif_state->hif_ext_group[i];
+
+		if (!hif_ext_group)
+			continue;
+
+		if (hif_ext_group->context == cb_ctx)
+			return hif_ext_group->grp_id;
+	}
+
+	return HIF_GRP_ID_INVALID;
+}
+
+/**
+ * hif_ext_grp_napi_schedule - Schedule napi for the corresponding ext grp
+ * @hif_ctx: HIF context
+ * @grp_id: ext group id
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS hif_ext_grp_napi_schedule(struct hif_opaque_softc *hif_ctx,
+				     int grp_id)
+{
+	struct hif_softc *scn = HIF_GET_SOFTC(hif_ctx);
+	struct HIF_CE_state *hif_state = HIF_GET_CE_STATE(scn);
+	struct hif_exec_context *hif_ext_group;
+
+	if (grp_id >= HIF_MAX_GROUP)
+		return QDF_STATUS_E_FAILURE;
+
+	hif_ext_group = hif_state->hif_ext_group[grp_id];
+
+	hif_record_event(hif_ext_group->hif, hif_ext_group->grp_id,
+			 0, 0, 0, HIF_EVENT_IRQ_TRIGGER);
+	if (!hif_ext_group) {
+		hif_err("hif_ext_group is NULL for grp_id %d", grp_id);
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	if (!qdf_atomic_test_and_set_bit(0,
+					 &hif_ext_group->dal_napi_scheduled)) {
+		qdf_atomic_inc(&scn->active_grp_tasklet_cnt);
+		hif_ext_group->sched_ops->schedule(hif_ext_group);
+	}
+
+	return QDF_STATUS_SUCCESS;
+}
+#else
+static inline void
+hif_dal_napi_complete_and_dec_counter(struct hif_exec_context *hif_ext_group,
+				      struct hif_softc *scn)
+{
+	qdf_atomic_dec(&scn->active_grp_tasklet_cnt);
+}
+#endif
 
 #ifdef WLAN_FEATURE_DP_EVENT_HISTORY
 struct hif_event_history hif_event_desc_history[HIF_NUM_INT_CONTEXTS];
@@ -146,6 +232,33 @@ hif_hist_skip_event_record(struct hif_event_history *hist_ev,
 	return false;
 }
 
+#ifdef WLAN_TRACEPOINTS
+/**
+ * hif_trace_hif_hist_event() - Trace hif event
+ *  latency
+ * @record: hif record
+ *
+ * Return: None
+ */
+static inline
+void hif_trace_hif_hist_event(struct hif_event_record *record)
+{
+	if (qdf_trace_hif_hist_event_enabled())
+		qdf_trace_hif_hist_event(false,
+					 record->hal_ring_id,
+					 record->hp,
+					 record->tp,
+					 record->cpu_id,
+					 record->timestamp,
+					 record->type);
+}
+#else
+static inline
+void hif_trace_hif_hist_event(struct hif_event_record *record)
+{
+}
+#endif
+
 void hif_hist_record_event(struct hif_opaque_softc *hif_ctx,
 			   struct hif_event_record *event, uint8_t intr_grp_id)
 {
@@ -185,6 +298,7 @@ void hif_hist_record_event(struct hif_opaque_softc *hif_ctx,
 	record->cpu_id = qdf_get_cpu();
 	record->timestamp = hif_get_log_timestamp();
 	record->type = event->type;
+	hif_trace_hif_hist_event(record);
 }
 
 void hif_event_history_init(struct hif_opaque_softc *hif_ctx, uint8_t id)
@@ -667,10 +781,16 @@ hif_exec_update_soft_irq_time(struct hif_exec_context *hif_ext_group)
 	int cpu;
 	uint64_t time;
 
-	if (!scn->is_load_balance_enabled)
+	/* No need to account soft irq time if the ext group doesn't register
+	 * with any interrupts.
+	 */
+	if (!scn->is_load_balance_enabled ||
+	    !hif_ext_group->numirq)
 		return;
 
 	cpu = qdf_get_cpu();
+	if (cpu >= QDF_MAX_AVAILABLE_CPU)
+		return;
 	time = qdf_time_sched_clock() - hif_ext_group->poll_start_time;
 	if (qdf_get_current() != qdf_this_cpu_ksoftirqd())
 		hif_ext_group->total_irq_time[cpu] += time;
@@ -690,8 +810,14 @@ hif_update_irq_handler_start_time(struct hif_exec_context *hif_ext_group)
 {
 	struct hif_softc *scn = HIF_GET_SOFTC(hif_ext_group->hif);
 
-	if (scn->is_load_balance_enabled)
-		hif_ext_group->irq_start_time = qdf_time_sched_clock();
+	/* No need to account irq time if the ext group doesn't register
+	 * with any interrupts.
+	 */
+	if (!scn->is_load_balance_enabled ||
+	    !hif_ext_group->numirq)
+		return;
+
+	hif_ext_group->irq_start_time = qdf_time_sched_clock();
 }
 
 /**
@@ -707,11 +833,17 @@ hif_update_irq_handle_time(struct hif_exec_context *hif_ext_group)
 	uint64_t cur_time;
 	int cpu;
 
-	if (!scn->is_load_balance_enabled)
+	/* No need to account irq time if the ext group doesn't register
+	 * with any interrupts.
+	 */
+	if (!scn->is_load_balance_enabled ||
+	    !hif_ext_group->numirq)
 		return;
 
 	cur_time = qdf_time_sched_clock();
 	cpu = qdf_get_cpu();
+	if (cpu >= QDF_MAX_AVAILABLE_CPU)
+		return;
 	hif_ext_group->total_irq_time[cpu] += cur_time -
 					hif_ext_group->irq_start_time;
 }
@@ -737,6 +869,9 @@ void hif_get_wlan_rx_time_stats(struct hif_opaque_softc *hif_ctx,
 		for (grp = 0; grp < hif_state->hif_num_extgroup; grp++) {
 			hif_ext_group = hif_state->hif_ext_group[grp];
 			if (hif_ext_group) {
+				if (!hif_ext_group->numirq)
+					continue;
+
 				wlan_irq_time[i] +=
 					hif_ext_group->total_irq_time[i];
 				wlan_ksoftirqd_time[i] +=
@@ -763,6 +898,7 @@ void hif_check_and_apply_irq_affinity(struct hif_opaque_softc *hif_ctx,
 	struct HIF_CE_state *hif_state = HIF_GET_CE_STATE(scn);
 	struct hif_exec_context *hif_ext_group;
 	qdf_cpu_mask cpu_mask;
+	qdf_cpu_mask old_cpu_mask;
 	QDF_STATUS status;
 	int i;
 
@@ -785,16 +921,22 @@ void hif_check_and_apply_irq_affinity(struct hif_opaque_softc *hif_ctx,
 			continue;
 		}
 
+		qdf_cpumask_copy(&old_cpu_mask,
+				 &hif_ext_group->new_cpu_mask[i]);
+		qdf_cpumask_copy(&hif_ext_group->new_cpu_mask[i],
+				 &cpu_mask);
+
 		status = hif_irq_set_affinity_hint(hif_ext_group->os_irq[i],
-						   &cpu_mask);
+						   &hif_ext_group->
+						   new_cpu_mask[i]);
 		if (QDF_IS_STATUS_SUCCESS(status)) {
-			qdf_cpumask_copy(&hif_ext_group->new_cpu_mask[i],
-					 &cpu_mask);
 			qdf_atomic_set(&hif_ext_group->force_napi_complete, -1);
 			hif_debug("Affined IRQ %d to cpu_mask %*pbl",
 				  hif_ext_group->os_irq[i],
 				  qdf_cpumask_pr_args(&hif_ext_group->new_cpu_mask[i]));
 		} else {
+			qdf_cpumask_copy(&hif_ext_group->new_cpu_mask[i],
+					 &old_cpu_mask);
 			hif_err("set affinity failed for IRQ %d",
 				hif_ext_group->os_irq[i]);
 		}
@@ -817,6 +959,111 @@ hif_update_irq_handle_time(struct hif_exec_context *hif_ext_group)
 }
 #endif /* WLAN_DP_LOAD_BALANCE_SUPPORT */
 
+#ifdef WLAN_DP_AFFINITY_OVERRIDE_FEATURE
+
+/**
+ * hif_set_grp_affinity() - HIF API  to set IRQ affinity
+ * @hif_ext_group: hif_ext_group to extract the irq info
+ * @irq_cpumask: cpu mask to which irq should be affined
+ * @napi_thread_cpumask: cpu mask to which napi thread should be affined
+ *
+ * This function will set the IRQ affinity based on cpumask and hif ext group
+ * handle
+ *
+ * Return: none
+ */
+static inline void hif_set_grp_affinity(struct hif_exec_context *hif_ext_group,
+					qdf_cpu_mask irq_cpumask,
+					qdf_cpu_mask napi_thread_cpumask)
+{
+	struct hif_napi_exec_context *napi_exec_ctx;
+	qdf_napi_struct *napi;
+	QDF_STATUS status;
+	bool is_napi_thread;
+	int i;
+
+	for (i = 0; i < hif_ext_group->numirq; i++) {
+		/* Check if it is a napi thread.
+		 * If yes then set the napi thread cpumask.
+		 */
+		napi_exec_ctx = hif_exec_get_napi(hif_ext_group);
+		napi = &napi_exec_ctx->napi;
+		is_napi_thread = napi->thread ? TRUE : FALSE;
+		if (is_napi_thread) {
+			if (qdf_cpumask_empty(&napi_thread_cpumask))
+				continue;
+			status = qdf_thread_set_cpus_allowed_mask(
+					napi->thread,
+					&napi_thread_cpumask);
+		} else {
+			if (qdf_cpumask_empty(&irq_cpumask))
+				continue;
+			status = hif_irq_set_affinity_hint(
+					hif_ext_group->os_irq[i],
+					&irq_cpumask);
+		}
+		if (QDF_IS_STATUS_SUCCESS(status)) {
+			qdf_cpumask_copy(
+				&hif_ext_group->new_cpu_mask[i],
+				is_napi_thread ? &napi_thread_cpumask :
+						 &irq_cpumask);
+
+			qdf_atomic_set(&hif_ext_group->force_napi_complete, -1);
+			hif_debug("Affined IRQ/NAPI thread %d to cpumask %*pbl is_napi_thread %u",
+				  hif_ext_group->os_irq[i],
+				  qdf_cpumask_pr_args(
+					&hif_ext_group->new_cpu_mask[i]),
+					is_napi_thread);
+		} else {
+			hif_err("set affinity failed for IRQ %d is_napi_thread %u",
+				hif_ext_group->os_irq[i], is_napi_thread);
+		}
+	}
+}
+
+/**
+ * hif_set_grp_affinity_cpumaskwise() - Function to affine group interrupts
+ * based on cpumask and grp_irq_mask.
+ *
+ * @hif_ctx: hif context
+ * @grp_irq_mask: hif group interrupyt bit mask
+ * @irq_cpubitmask: cpu bitmask for irqs
+ * @napi_thread_cpubitmask: cpu bitmask for napi threads
+ *
+ * Return: none
+ */
+void hif_set_grp_affinity_cpumaskwise(struct hif_opaque_softc *hif_ctx,
+				      uint32_t grp_irq_mask,
+				      uint32_t irq_cpubitmask,
+				      uint32_t napi_thread_cpubitmask)
+{
+	struct hif_softc *scn = HIF_GET_SOFTC(hif_ctx);
+	struct HIF_CE_state *hif_state = HIF_GET_CE_STATE(scn);
+	struct hif_exec_context *hif_ext_group;
+	qdf_cpu_mask irq_cpu_mask, napi_th_cpu_mask;
+	int i;
+	unsigned int cpus;
+
+	for (i = 0; i < hif_state->hif_num_extgroup; i++) {
+		if (!(grp_irq_mask & BIT(i)))
+			continue;
+
+		hif_ext_group = hif_state->hif_ext_group[i];
+
+		qdf_cpumask_clear(&irq_cpu_mask);
+		qdf_cpumask_clear(&napi_th_cpu_mask);
+		qdf_for_each_possible_cpu(cpus) {
+			if (BIT(cpus) & irq_cpubitmask)
+				qdf_cpumask_set_cpu(cpus, &irq_cpu_mask);
+			if (BIT(cpus) & napi_thread_cpubitmask)
+				qdf_cpumask_set_cpu(cpus, &napi_th_cpu_mask);
+		}
+
+		hif_set_grp_affinity(hif_ext_group,
+				     irq_cpu_mask, napi_th_cpu_mask);
+	}
+}
+#endif
 /**
  * hif_exec_poll() - napi poll
  * @napi: napi struct
@@ -866,9 +1113,11 @@ static int hif_exec_poll(struct napi_struct *napi, int budget)
 		hif_record_event(hif_ext_group->hif, hif_ext_group->grp_id,
 				 0, 0, 0, HIF_EVENT_BH_COMPLETE);
 		napi_complete(napi);
-		qdf_atomic_dec(&scn->active_grp_tasklet_cnt);
+		hif_dal_napi_complete_and_dec_counter(hif_ext_group, scn);
 		hif_ext_group->irq_enable(hif_ext_group);
 		hif_ext_group->stats[cpu].napi_completes++;
+		hif_record_event(hif_ext_group->hif, hif_ext_group->grp_id,
+				 0, 0, 0, HIF_EVENT_IRQ_REENABLED);
 	} else {
 		/* if the ext_group supports time based yield, claim full work
 		 * done anyways */
@@ -914,11 +1163,24 @@ qdf_napi_get_dummy_nd_ptr(struct hif_napi_exec_context *ctx)
 {
 	return ctx->netdev;
 }
+
+static inline void
+qdf_napi_set_dummy_nd_ptr(struct hif_napi_exec_context *ctx,
+			  struct net_device *nd)
+{
+	ctx->netdev = nd;
+}
 #else
 static inline struct net_device *
 qdf_napi_get_dummy_nd_ptr(struct hif_napi_exec_context *ctx)
 {
 	return &ctx->netdev;
+}
+
+static inline void
+qdf_napi_set_dummy_nd_ptr(struct hif_napi_exec_context *ctx,
+			  struct net_device *nd)
+{
 }
 #endif
 
@@ -932,17 +1194,27 @@ static void hif_exec_napi_kill(struct hif_exec_context *ctx)
 	int irq_ind;
 	struct net_device *dummy_nd = qdf_napi_get_dummy_nd_ptr(n_ctx);
 
-	if (ctx->inited) {
+	hif_info("ctx=%pk napi=%pk napi_id=%u state=0x%lx inited=%d",
+		 ctx, &n_ctx->napi, n_ctx->napi.napi_id,
+		 n_ctx->napi.state, qdf_atomic_read(&ctx->inited));
+	if (qdf_atomic_test_and_clear_bit(0, (unsigned long *)&ctx->inited)) {
+		hif_info("calling napi_disable ctx=%pk napi_id=%u",
+			 ctx, n_ctx->napi.napi_id);
 		qdf_napi_disable(&n_ctx->napi);
-		ctx->inited = 0;
+		hif_info("calling napi_del ctx=%pk napi_id=%u state=0x%lx",
+			 ctx, n_ctx->napi.napi_id, n_ctx->napi.state);
+		qdf_netif_napi_del(&n_ctx->napi);
+	} else {
+		hif_info("skipping napi_disable/napi_del ctx=%pk napi_id=%u (inited=0)",
+			 ctx, n_ctx->napi.napi_id);
 	}
 
 	for (irq_ind = 0; irq_ind < ctx->numirq; irq_ind++)
 		hif_irq_affinity_remove(ctx->os_irq[irq_ind]);
 
 	hif_core_ctl_set_boost(false);
-	qdf_netif_napi_del(&(n_ctx->napi));
 	qdf_net_if_destroy_dummy_if((struct qdf_net_if *)dummy_nd);
+	qdf_napi_set_dummy_nd_ptr(n_ctx, NULL);
 }
 
 struct hif_execution_ops napi_sched_ops = {
@@ -965,13 +1237,21 @@ static struct hif_exec_context *hif_exec_napi_create(uint32_t scale)
 		return NULL;
 
 	ctx->exec_ctx.sched_ops = &napi_sched_ops;
-	ctx->exec_ctx.inited = true;
+	qdf_atomic_set(&ctx->exec_ctx.inited, 1);
 	ctx->exec_ctx.scale_bin_shift = scale;
 	dummy_nd = qdf_napi_get_dummy_nd_ptr(ctx);
 	qdf_net_if_create_dummy_if((struct qdf_net_if **)&dummy_nd);
+	if (!dummy_nd) {
+		hif_err("Failed to create dummy netdev for NAPI");
+		qdf_mem_free(ctx);
+		return NULL;
+	}
+	qdf_napi_set_dummy_nd_ptr(ctx, dummy_nd);
 	qdf_netif_napi_add(dummy_nd, &ctx->napi,
 			   hif_exec_poll, QCA_NAPI_BUDGET);
 	qdf_napi_enable(&ctx->napi);
+	hif_info("ctx=%pk napi=%pk napi_id=%u state=0x%lx",
+		 ctx, &ctx->napi, ctx->napi.napi_id, ctx->napi.state);
 
 	return &ctx->exec_ctx;
 }
@@ -981,6 +1261,17 @@ static struct hif_exec_context *hif_exec_napi_create(uint32_t scale)
 	hif_warn("FEATURE_NAPI not defined, making tasklet");
 	return hif_exec_tasklet_create();
 }
+
+static inline void
+hif_update_irq_handler_start_time(struct hif_exec_context *hif_ext_group)
+{
+}
+
+static inline void
+hif_update_irq_handle_time(struct hif_exec_context *hif_ext_group)
+{
+}
+
 #endif
 
 
@@ -993,11 +1284,10 @@ static void hif_exec_tasklet_kill(struct hif_exec_context *ctx)
 	struct hif_tasklet_exec_context *t_ctx = hif_exec_get_tasklet(ctx);
 	int irq_ind;
 
-	if (ctx->inited) {
+	if (qdf_atomic_test_and_clear_bit(0, (unsigned long *)&ctx->inited)) {
 		tasklet_disable(&t_ctx->tasklet);
 		tasklet_kill(&t_ctx->tasklet);
 	}
-	ctx->inited = false;
 
 	for (irq_ind = 0; irq_ind < ctx->numirq; irq_ind++)
 		hif_irq_affinity_remove(ctx->os_irq[irq_ind]);
@@ -1023,7 +1313,7 @@ static struct hif_exec_context *hif_exec_tasklet_create(void)
 	tasklet_init(&ctx->tasklet, hif_exec_tasklet_fn,
 		     (unsigned long)ctx);
 
-	ctx->exec_ctx.inited = true;
+	qdf_atomic_set(&ctx->exec_ctx.inited, 1);
 
 	return &ctx->exec_ctx;
 }
@@ -1212,6 +1502,7 @@ void hif_exec_kill(struct hif_opaque_softc *hif_ctx)
 	int i;
 	struct HIF_CE_state *hif_state = HIF_GET_CE_STATE(hif_ctx);
 
+	hif_info("num_extgroup=%d", hif_state->hif_num_extgroup);
 	for (i = 0; i < hif_state->hif_num_extgroup; i++)
 		hif_state->hif_ext_group[i]->sched_ops->kill(
 			hif_state->hif_ext_group[i]);
@@ -1326,6 +1617,8 @@ void hif_exec_destroy(struct hif_exec_context *ctx)
 {
 	struct hif_softc *scn = HIF_GET_SOFTC(ctx->hif);
 
+	hif_info("ctx=%pk inited=%d", ctx, qdf_atomic_read(&ctx->inited));
+
 	if (scn->ext_grp_irq_configured)
 		qdf_spinlock_destroy(&ctx->irq_lock);
 	qdf_mem_free(ctx);
@@ -1348,6 +1641,8 @@ void hif_deregister_exec_group(struct hif_opaque_softc *hif_ctx,
 	struct HIF_CE_state *hif_state = HIF_GET_CE_STATE(scn);
 	struct hif_exec_context *hif_ext_group;
 	int i;
+
+	hif_info("name=%s", context_name);
 
 	for (i = 0; i < HIF_MAX_GROUP; i++) {
 		hif_ext_group = hif_state->hif_ext_group[i];
@@ -1506,3 +1801,72 @@ QDF_STATUS hif_unregister_umac_reset_handler(struct hif_opaque_softc *hif_scn)
 
 qdf_export_symbol(hif_unregister_umac_reset_handler);
 #endif
+
+#ifdef FEATURE_NAPI
+/**
+ * hif_exec_set_threaded_napi() - Enable/disable threaded NAPI for a group
+ * @hif_ctx: HIF context
+ * @grp_id: Group ID
+ * @enable: true to enable threaded NAPI, false to disable
+ *
+ * This function enables or disables threaded NAPI for the specified
+ * execution group if it's of NAPI type.
+ *
+ * Return: QDF_STATUS_SUCCESS on success, error code on failure
+ */
+QDF_STATUS hif_exec_set_threaded_napi(struct hif_opaque_softc *hif_ctx,
+				      uint8_t grp_id, bool enable)
+{
+	struct hif_softc *scn = HIF_GET_SOFTC(hif_ctx);
+	struct HIF_CE_state *hif_state = HIF_GET_CE_STATE(scn);
+	struct hif_exec_context *hif_ext_group;
+	struct hif_napi_exec_context *napi_ctx;
+	struct net_device *netdev;
+
+	if (!hif_ctx) {
+		hif_err("Invalid HIF context");
+		return QDF_STATUS_E_INVAL;
+	}
+
+	if (grp_id >= hif_state->hif_num_extgroup) {
+		hif_err("Invalid group ID %d, max groups: %d",
+			grp_id, hif_state->hif_num_extgroup);
+		return QDF_STATUS_E_INVAL;
+	}
+
+	hif_ext_group = hif_state->hif_ext_group[grp_id];
+	if (!hif_ext_group) {
+		hif_err("Group %d not found", grp_id);
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	/* Check if this is a NAPI execution context */
+	if (hif_ext_group->type != HIF_EXEC_NAPI_TYPE) {
+		hif_debug("Group %d is not NAPI type, skipping", grp_id);
+		return QDF_STATUS_E_NOSUPPORT;
+	}
+
+	/* Get the NAPI context */
+	napi_ctx = hif_exec_get_napi(hif_ext_group);
+	if (!napi_ctx) {
+		hif_err("Failed to get NAPI context for group %d", grp_id);
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	/* Get the netdev using existing helper function */
+	netdev = qdf_napi_get_dummy_nd_ptr(napi_ctx);
+	if (!netdev) {
+		hif_err("Invalid netdev for group %d", grp_id);
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	/* Enable/disable threaded NAPI */
+	dev_set_threaded(netdev, enable);
+	hif_info("%s threaded NAPI for group %d",
+		 enable ? "Enabled" : "Disabled", grp_id);
+
+	return QDF_STATUS_SUCCESS;
+}
+
+qdf_export_symbol(hif_exec_set_threaded_napi);
+#endif /* FEATURE_NAPI */

@@ -78,6 +78,7 @@
 #include <wlan_hdd_sysfs_dp_stc.h>
 #include <wlan_hdd_sysfs_dl_modes.h>
 #include <wlan_hdd_sysfs_swlm.h>
+#include <wlan_hdd_sysfs_dp_dal.h>
 #include <wlan_hdd_sysfs_dump_in_progress.h>
 #include <wlan_hdd_sysfs_txrx_stats_console.h>
 #include <wlan_hdd_sysfs_add_timestamp.h>
@@ -87,7 +88,6 @@
 #include <wlan_hdd_sysfs_get_freq_for_pwr.h>
 #include <wlan_hdd_sysfs_dp_tx_delay_stats.h>
 #include <wlan_hdd_sysfs_wifi_features.h>
-#include <wlan_hdd_sysfs_dp_traffic_end_indication.h>
 #include <wlan_hdd_sysfs_eht_rate.h>
 #include <wlan_hdd_sysfs_direct_link_ut_cmd.h>
 #include <wlan_hdd_sysfs_runtime_pm.h>
@@ -97,13 +97,11 @@
 #include <wlan_hdd_sysfs_roam_trigger_bitmap.h>
 #include <wlan_hdd_sysfs_bitrates.h>
 #include <wlan_hdd_sysfs_rf_test_mode.h>
+#include <wlan_hdd_sysfs_power_datapath_stats.h>
 #include "wlan_module_ids.h"
 #include <wlan_coex_ucfg_api.h>
 #include <wlan_hdd_sysfs_apfmode.h>
-
-// MIUI ADD: WIFI_P2PHC
-#include "p2phc.h"
-// END WIFI_P2PHC
+#include <wlan_hdd_sysfs_tas.h>
 
 #define MAX_PSOC_ID_SIZE 10
 
@@ -118,9 +116,6 @@
 #define MAX_CHIPSET_LOG_SIZE 1024
 #endif
 
-// MIUI ADD: WIFI_P2PHC
-static struct kobject *p2phc_kobject;
-// END WIFI_P2PHC
 static struct kobject *wlan_kobject;
 static struct kobject *driver_kobject;
 static struct kobject *fw_kobject;
@@ -881,15 +876,6 @@ static void hdd_sysfs_create_driver_root_obj(void)
 		return;
 	}
 
-    // MIUI ADD: WIFI_P2PHC
-	p2phc_kobject = kobject_create_and_add("p2phc", driver_kobject);
-	if (!p2phc_kobject) {
-		hdd_err("could not allocate p2phc kobject");
-		kobject_put(driver_kobject);
-		driver_kobject = NULL;
-	}
-    //END WIFI_P2PHC
-
 	wlan_kobject = kobject_create_and_add("wlan", driver_kobject);
 	if (!wlan_kobject) {
 		hdd_err("could not allocate wlan kobject");
@@ -904,13 +890,6 @@ static void hdd_sysfs_destroy_driver_root_obj(void)
 		kobject_put(wlan_kobject);
 		wlan_kobject = NULL;
 	}
-
-	// MIUI ADD: WIFI_P2PHC
-	if (p2phc_kobject) {
-		kobject_put(p2phc_kobject);
-		p2phc_kobject = NULL;
-	}
-	//END WIFI_P2PHC
 
 	if (driver_kobject) {
 		kobject_put(driver_kobject);
@@ -1240,6 +1219,7 @@ hdd_sysfs_create_sta_adapter_root_obj(struct hdd_adapter *adapter)
 	hdd_sysfs_dp_tx_delay_stats_create(adapter);
 	hdd_sysfs_direct_link_ut_cmd_create(adapter);
 	hdd_sysfs_sta_bitrates_create(adapter);
+	hdd_sysfs_power_datapath_stats_create(adapter);
 	hdd_sysfs_ipa_create(adapter);
 }
 
@@ -1247,6 +1227,7 @@ static void
 hdd_sysfs_destroy_sta_adapter_root_obj(struct hdd_adapter *adapter)
 {
 	hdd_sysfs_ipa_destroy(adapter);
+	hdd_sysfs_power_datapath_stats_destroy(adapter);
 	hdd_sysfs_sta_bitrates_destroy(adapter);
 	hdd_sysfs_direct_link_ut_destroy(adapter);
 	hdd_sysfs_dp_tx_delay_stats_destroy(adapter);
@@ -1303,19 +1284,19 @@ hdd_sysfs_create_sap_adapter_root_obj(struct hdd_adapter *adapter)
 	hdd_sysfs_dl_modes_create(adapter);
 	hdd_sysfs_11be_rate_create(adapter);
 	hdd_sysfs_dp_tx_delay_stats_create(adapter);
-	hdd_sysfs_dp_traffic_end_indication_create(adapter);
 	hdd_sysfs_direct_link_ut_cmd_create(adapter);
 	hdd_sysfs_dfsnol_create(adapter);
 	hdd_sysfs_sap_bitrates_create(adapter);
+	hdd_sysfs_power_datapath_stats_create(adapter);
 }
 
 static void
 hdd_sysfs_destroy_sap_adapter_root_obj(struct hdd_adapter *adapter)
 {
+	hdd_sysfs_power_datapath_stats_destroy(adapter);
 	hdd_sysfs_sap_bitrates_destroy(adapter);
 	hdd_sysfs_dfsnol_destroy(adapter);
 	hdd_sysfs_direct_link_ut_destroy(adapter);
-	hdd_sysfs_dp_traffic_end_indication_destroy(adapter);
 	hdd_sysfs_dp_tx_delay_stats_destroy(adapter);
 	hdd_sysfs_11be_rate_destroy(adapter);
 	hdd_sysfs_dl_modes_destroy(adapter);
@@ -1366,9 +1347,6 @@ void hdd_create_sysfs_files(struct hdd_context *hdd_ctx)
 
 	hdd_sysfs_create_driver_root_obj();
 	hdd_sysfs_create_version_interface(hdd_ctx->psoc);
-	// MIUI ADD: WIFI_P2PHC
-	hdd_sysfs_p2phc_switch_create(p2phc_kobject);
-	// END WIFI_P2PHC
 	hdd_sysfs_mem_stats_create(wlan_kobject);
 	if  (QDF_GLOBAL_MISSION_MODE == hdd_get_conparam()) {
 		hdd_sysfs_create_powerstats_interface();
@@ -1400,10 +1378,14 @@ void hdd_create_sysfs_files(struct hdd_context *hdd_ctx)
 		hdd_sysfs_wds_mode_create(driver_kobject);
 		hdd_sysfs_roam_trigger_bitmap_create(driver_kobject);
 		hdd_sysfs_rf_test_mode_create(driver_kobject);
+		hdd_sysfs_tas_create(driver_kobject);
 		hdd_sysfs_create_logging_config_interface(driver_kobject);
 		hdd_sysfs_ipa_opt_dp_ctrl_create(driver_kobject);
 		hdd_sysfs_ipa_opt_dp_ctrl_rm_create(driver_kobject);
 		hdd_sysfs_apfmode_create(driver_kobject);
+		hdd_sysfs_dp_dal_create(driver_kobject);
+		hdd_sysfs_create_enhance_chipset_logging_interface(
+							wifi_kobject, hdd_ctx);
 	}
 }
 
@@ -1414,9 +1396,12 @@ void hdd_destroy_sysfs_files(void)
 	kobj = pld_get_wifi_kobj(NULL);
 
 	if  (QDF_GLOBAL_MISSION_MODE == hdd_get_conparam()) {
+		hdd_sysfs_destroy_enhance_chipset_logging_interface(
+								wifi_kobject);
 		hdd_sysfs_ipa_opt_dp_ctrl_rm_destroy(driver_kobject);
 		hdd_sysfs_ipa_opt_dp_ctrl_destroy(driver_kobject);
 		hdd_sysfs_destroy_logging_config_interface(driver_kobject);
+		hdd_sysfs_tas_destroy(driver_kobject);
 		hdd_sysfs_rf_test_mode_destroy(driver_kobject);
 		hdd_sysfs_roam_trigger_bitmap_destroy(driver_kobject);
 		hdd_sysfs_wds_mode_destroy(driver_kobject);
@@ -1445,12 +1430,10 @@ void hdd_destroy_sysfs_files(void)
 		hdd_sysfs_destroy_max_chipset_log_size_interface(wifi_kobject);
 		hdd_sysfs_destroy_powerstats_interface();
 		hdd_sysfs_apfmode_destroy(driver_kobject);
+		hdd_sysfs_dp_dal_destroy(driver_kobject);
 
 	}
 	hdd_sysfs_mem_stats_destroy(wlan_kobject);
-	// MIUI ADD: WIFI_P2PHC
-	hdd_sysfs_p2phc_switch_destroy(p2phc_kobject);
-	// END WIFI_P2PHC
 	hdd_sysfs_destroy_version_interface();
 	hdd_sysfs_destroy_driver_root_obj();
 }

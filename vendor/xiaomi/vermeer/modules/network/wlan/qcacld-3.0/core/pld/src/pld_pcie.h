@@ -230,6 +230,12 @@ static inline void *pld_pcie_smmu_get_domain(struct device *dev)
 {
 	return NULL;
 }
+
+static inline bool
+pld_pcie_smmu_s1_enabled(struct device *dev)
+{
+	return false;
+}
 #else
 static inline void *pld_pcie_smmu_get_mapping(struct device *dev)
 {
@@ -250,7 +256,16 @@ pld_pcie_smmu_unmap(struct device *dev, uint32_t iova_addr, size_t size)
 	return 0;
 }
 
-static inline int pld_pcie_get_tsf_gpio(struct device *dev)
+static inline
+int pld_pcie_register_tsf_sync_time(struct device *dev,
+				    void (*handler)(void *, uint64_t),
+				    void *context)
+{
+	return -EINVAL;
+}
+
+static inline int pld_pcie_unregister_tsf_sync_time(struct device *dev,
+						    void *context)
 {
 	return -EINVAL;
 }
@@ -530,6 +545,11 @@ static inline bool pld_pcie_platform_driver_support(void)
 	return false;
 }
 
+static inline bool pld_pcie_is_direct_refill_supported(struct device *dev)
+{
+	return false;
+}
+
 static inline bool pld_pcie_is_direct_link_supported(struct device *dev)
 {
 	return false;
@@ -617,6 +637,12 @@ pld_pcie_get_iova_info(struct device *dev, uint64_t *addr, uint64_t *size)
 {
 	return -EINVAL;
 }
+
+static inline
+int pld_pcie_set_vendor_wonder_priv_data(const void *priv_data)
+{
+	return -EINVAL;
+}
 #else
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0))
 int pld_pcie_set_wfc_mode(struct device *dev,
@@ -630,12 +656,26 @@ static inline int pld_pcie_set_wfc_mode(struct device *dev,
 #endif
 
 /**
- * pld_pcie_get_tsf_gpio() - Get GPIO pin number for GPIO IRQ based TSF sync
+ * pld_pcie_register_tsf_sync_time() - Register a handler to get host time when
+ *					firmware captures tsf time.
  * @dev: device
+ * @handler: handler to get host time
+ * @context: context
  *
- * Return: GPIO pin number; Negative error code for failure
+ * Return: Zero upon successful registration; Negative error code for failure
  */
-int pld_pcie_get_tsf_gpio(struct device *dev);
+int pld_pcie_register_tsf_sync_time(struct device *dev,
+				    void (*handler)(void *, uint64_t),
+				    void *context);
+
+/**
+ * pld_pcie_unregister_tsf_sync_time() - Unregister for tsf captured host time.
+ * @dev: device
+ * @context: context
+ *
+ * Return: Zero upon successful registration; Negative error code for failure
+ */
+int pld_pcie_unregister_tsf_sync_time(struct device *dev, void *context);
 
 /**
  * pld_pcie_get_fw_files_for_target() - Get FW file names
@@ -763,6 +803,12 @@ pld_pcie_get_dump_inprogress(struct device *dev, uint8_t *val)
 static inline void *pld_pcie_smmu_get_domain(struct device *dev)
 {
 	return cnss_smmu_get_domain(dev);
+}
+
+static inline bool
+pld_pcie_smmu_s1_enabled(struct device *dev)
+{
+	return cnss_smmu_s1_enabled(dev);
 }
 #else
 static inline void *pld_pcie_smmu_get_mapping(struct device *dev)
@@ -1069,6 +1115,11 @@ static inline int pld_pci_get_thermal_state(struct device *dev,
 	return cnss_get_curr_therm_cdev_state(dev, thermal_state, mon_id);
 }
 
+static inline bool pld_pcie_is_direct_refill_supported(struct device *dev)
+{
+	return cnss_get_fw_cap(dev, CNSS_FW_CAP_DIRECT_REFILL_SUPPORT);
+}
+
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0))
 static inline bool pld_pcie_is_direct_link_supported(struct device *dev)
 {
@@ -1164,7 +1215,7 @@ static inline int pld_pcie_get_direct_link_sid(struct device *dev,
 }
 #endif
 
-#ifdef CONFIG_DT_CPU_MASK_DP_INTR
+#ifdef FEATURE_DT_CPU_MASK_DP_INTR
 static inline void
 pld_pcie_get_cpumask_for_wlan_rx_interrupts(struct device *dev,
 					    unsigned int *cpumask)
@@ -1190,12 +1241,18 @@ pld_pcie_get_cpumask_for_wlan_tx_comp_interrupts(struct device *dev,
 						 unsigned int *cpumask)
 {
 }
-#endif /* CONFIG_DT_CPU_MASK_DP_INTR */
+#endif /* FEATURE_DT_CPU_MASK_DP_INTR */
 
 static inline int
 pld_pcie_get_iova_info(struct device *dev, uint64_t *addr, uint64_t *size)
 {
 	return cnss_pci_get_iova_info(dev, addr, size);
+}
+
+static inline
+int pld_pcie_set_vendor_wonder_priv_data(const void *priv_data)
+{
+	return cnss_set_vendor_wonder_priv_data(priv_data);
 }
 #endif
 #endif

@@ -102,7 +102,12 @@ static void
 vdev_start_add_link_id_params(wmi_vdev_start_mlo_params *mlo_params,
 			      struct vdev_start_params *req)
 {
-	mlo_params->ieee_link_id = WLAN_LINK_ID_INVALID;
+	if (mlo_params->mlo_flags.mlo_ieee_link_id_valid) {
+		mlo_params->ieee_link_id = req->link_id;
+		wmi_err("SMD: IEEE link id %d", req->link_id);
+	} else {
+		mlo_params->ieee_link_id = WLAN_LINK_ID_INVALID;
+	}
 }
 #endif
 
@@ -1549,6 +1554,9 @@ extract_mlo_link_state_switch_event_tlv(struct wmi_unified *wmi_handle,
 	}
 
 	num_tlv = fixed_param->link_state_switch_count;
+	if (num_tlv > param_buf->num_switch_trigger_reason)
+		num_tlv = param_buf->num_switch_trigger_reason;
+
 	if (num_tlv > MAX_LINK_SWITCH_TLV)
 		num_tlv = MAX_LINK_SWITCH_TLV;
 
@@ -1683,7 +1691,7 @@ static uint32_t find_buf_len_pref_link(
 
 	/* Update the length for Preferred Link TLV.
 	 * The Link Preference TLV is planned to be deprecated,
-	 * so the TLV is going to be exlcuded by default
+	 * so the TLV is going to be excluded by default
 	 */
 	buf_len += WMI_TLV_HDR_SIZE;
 
@@ -1708,7 +1716,7 @@ static uint8_t *populate_link_control_tlv(
 	uint8_t links = 0;
 
 	/* The Link Preference TLV is planned to be deprecated,
-	 * so the TLV is going to be exlcuded by default.
+	 * so the TLV is going to be excluded by default.
 	 */
 	WMITLV_SET_HDR(buf_ptr, WMITLV_TAG_ARRAY_STRUC, 0);
 	buf_ptr = buf_ptr + WMI_TLV_HDR_SIZE;
@@ -1789,6 +1797,39 @@ populate_fill_t2lm_timer_tlv(wmi_peer_tid_to_link_map_fixed_param *cmd,
 #endif
 
 #ifdef WLAN_FEATURE_11BE_MLO_ADV_FEATURE
+
+/**
+ * wmi_convert_fw_link_switch_reason_to_cm_reason() - convert firmware
+ * link switch reason to host reason.
+ * @reason: Firmware Reason code
+ *
+ * Return: QDF_STATUS
+ */
+static enum wlan_mlo_link_switch_reason
+wmi_convert_fw_link_switch_reason_to_cm_reason(uint32_t reason)
+{
+	switch (reason) {
+	case WMI_MLO_LINK_SWITCH_REASON_RSSI_CHANGE:
+		return MLO_LINK_SWITCH_REASON_RSSI_CHANGE;
+	case WMI_MLO_LINK_SWITCH_REASON_LOW_QUALITY:
+		return MLO_LINK_SWITCH_REASON_LOW_QUALITY;
+	case WMI_MLO_LINK_SWITCH_REASON_C2_CHANGE:
+		return MLO_LINK_SWITCH_REASON_C2_CHANGE;
+	case WMI_MLO_LINK_SWITCH_REASON_HOST_FORCE:
+		return MLO_LINK_SWITCH_REASON_HOST_FORCE;
+	case WMI_MLO_LINK_SWITCH_REASON_T2LM:
+		return MLO_LINK_SWITCH_REASON_T2LM;
+	case WMI_MLO_LINK_SWITCH_REASON_WLM:
+		return MLO_LINK_SWITCH_REASON_WLM;
+	case WMI_MLO_LINK_SWITCH_REASON_HOST_FORCE_FOLLOWUP:
+		return MLO_LINK_SWITCH_REASON_HOST_FORCE_FOLLOWUP;
+	case WMI_MLO_LINK_SWITCH_REASON_AUX_MLO_QUICK_SWITCH:
+		return MLO_LINK_SWITCH_REASON_AUX_MLO_QUICK_SWITCH;
+	default:
+		return MLO_LINK_SWITCH_REASON_MAX;
+	}
+}
+
 /**
  * extract_mlo_link_switch_request_event_tlv() - Extract fixed
  * params TLV from MLO link switch request WMI event.
@@ -1822,7 +1863,8 @@ extract_mlo_link_switch_request_event_tlv(struct wmi_unified *wmi_handle,
 	req->new_ieee_link_id = ev->new_ieee_link_id;
 	req->new_primary_freq = ev->new_primary_freq;
 	req->new_phymode = ev->new_phymode;
-	req->reason = ev->reason;
+	req->reason =  wmi_convert_fw_link_switch_reason_to_cm_reason(
+				ev->reason);
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -3286,8 +3328,10 @@ extract_peer_entry_ptqm_migrate_evt_param_tlv(
 		return QDF_STATUS_E_FAILURE;
 	}
 
-	if (index > param_buf->num_primary_link_peer_migration_status) {
-		wmi_err_rl("Index greater than total peer entries");
+	if (index >= param_buf->num_primary_link_peer_migration_status) {
+		wmi_err_rl("Index %u >= total peer entries %u",
+			   index,
+			   param_buf->num_primary_link_peer_migration_status);
 		return QDF_STATUS_E_FAILURE;
 	}
 

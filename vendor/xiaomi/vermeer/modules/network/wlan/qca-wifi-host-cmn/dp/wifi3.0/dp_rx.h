@@ -25,6 +25,13 @@
 #include "dp_internal.h"
 #include <qdf_tracepoint.h>
 #include "dp_ipa.h"
+#ifdef FEATURE_WDS
+#include "dp_txrx_wds.h"
+#endif
+#ifdef FEATURE_DAL_DP_SUPPORT
+#include "dp_dal.h"
+#endif
+#include <qdf_pkt_add_timestamp.h>
 
 #ifdef RXDMA_OPTIMIZATION
 #ifndef RX_DATA_BUFFER_ALIGNMENT
@@ -184,6 +191,19 @@ struct dp_rx_desc {
 		is_ctrl_pkt:1;
 };
 
+/**
+ * enum dp_rx_link_desc_validation: link desc validation failure code
+ * @DP_RX_LINK_DESC_HW_WRITE_FAILURE: HW write failed for ring desc
+ * @DP_RX_LINK_DESC_COOKIE_INVALID_MAGIC_NUM: invalid magic no in sw cookie
+ * @DP_RX_LINK_DESC_COOKIE_INVALID_PAGE_IDX: invalid page inx found from sw
+ * cookie
+ */
+enum dp_rx_link_desc_validation {
+	DP_RX_LINK_DESC_HW_WRITE_FAILURE,
+	DP_RX_LINK_DESC_COOKIE_INVALID_MAGIC_NUM,
+	DP_RX_LINK_DESC_COOKIE_INVALID_PAGE_IDX
+};
+
 #ifndef QCA_HOST_MODE_WIFI_DISABLED
 #ifdef ATH_RX_PRI_SAVE
 #define DP_RX_TID_SAVE(_nbuf, _tid) \
@@ -240,12 +260,21 @@ struct dp_rx_desc {
 #define dp_rx_add_to_free_desc_list_reuse(head, tail, new) \
 	__dp_rx_add_to_free_desc_list_reuse(head, tail, new, __func__)
 
+/* Max allowable replenish retries for DMA map failures */
+#define DP_RX_MAX_MAP_FAIL_CNT 10
+
+#ifdef FEATURE_DAL_DP_SUPPORT
+#define dp_rx_buffers_replenish(soc, mac_id, rxdma_srng, rx_desc_pool, \
+				num_buffers, desc_list, tail, req_only) \
+	dp_dal_rx_buffers_replenish(soc, mac_id, rxdma_srng, rx_desc_pool, \
+				    num_buffers, desc_list, tail, req_only)
+#else
 #define dp_rx_buffers_replenish(soc, mac_id, rxdma_srng, rx_desc_pool, \
 				num_buffers, desc_list, tail, req_only) \
 	__dp_rx_buffers_replenish(soc, mac_id, rxdma_srng, rx_desc_pool, \
 				  num_buffers, desc_list, tail, req_only, \
 				  false, __func__)
-
+#endif
 #ifdef WLAN_SUPPORT_RX_FISA
 /**
  * dp_rx_set_hdr_pad() - set l3 padding in nbuf cb
@@ -646,20 +675,6 @@ struct dp_rx_desc *dp_rx_cookie_2_va_rxdma_buf(struct dp_soc *soc,
 	return dp_get_rx_desc_from_cookie(soc, &soc->rx_desc_buf[0], cookie);
 }
 
-/**
- * dp_rx_cookie_2_va_mon_buf() - Converts cookie to a virtual address of
- *			 the Rx descriptor on monitor ring buffer
- * @soc: core txrx main context
- * @cookie: cookie used to lookup virtual address
- *
- * Return: Pointer to the Rx descriptor
- */
-static inline
-struct dp_rx_desc *dp_rx_cookie_2_va_mon_buf(struct dp_soc *soc,
-					     uint32_t cookie)
-{
-	return dp_get_rx_desc_from_cookie(soc, &soc->rx_desc_mon[0], cookie);
-}
 
 /**
  * dp_rx_cookie_2_va_mon_status() - Converts cookie to a virtual address of
@@ -707,24 +722,6 @@ void *dp_rx_cookie_2_va_rxdma_buf(struct dp_soc *soc, uint32_t cookie)
 		return NULL;
 
 	return &rx_desc_pool->array[index].rx_desc;
-}
-
-/**
- * dp_rx_cookie_2_va_mon_buf() - Converts cookie to a virtual address of
- *			 the Rx descriptor on monitor ring buffer
- * @soc: core txrx main context
- * @cookie: cookie used to lookup virtual address
- *
- * Return: void *: Virtual Address of the Rx descriptor
- */
-static inline
-void *dp_rx_cookie_2_va_mon_buf(struct dp_soc *soc, uint32_t cookie)
-{
-	uint8_t pool_id = DP_RX_DESC_COOKIE_POOL_ID_GET(cookie);
-	uint16_t index = DP_RX_DESC_COOKIE_INDEX_GET(cookie);
-	/* TODO */
-	/* Add sanity for pool_id & index */
-	return &(soc->rx_desc_mon[pool_id].array[index].rx_desc);
 }
 
 /**
@@ -892,17 +889,16 @@ dp_rx_desc_inc_in_use_count(struct rx_desc_pool *rx_desc_pool, uint32_t count)
  * dp_rx_desc_dec_in_use_count() - Decrement in use count descriptors
  *					from pool
  * @rx_desc_pool: rx descriptor pool pointer
- * @num_req: Requested buffers to allocate
- * @num_alloc: number of buffers allocated
+ * @num_desc_freed: Number of rx_desc released back to the pool
  *
  * Return: None
  */
 static inline void
 dp_rx_desc_dec_in_use_count(struct rx_desc_pool *rx_desc_pool,
-			    uint32_t num_req, uint32_t num_alloc)
+			    uint32_t num_desc_freed)
 {
 	if (qdf_atomic_read(&rx_desc_pool->required_count))
-		qdf_atomic_sub((num_req - num_alloc),
+		qdf_atomic_sub(num_desc_freed,
 			       &rx_desc_pool->in_use_count);
 }
 
@@ -1004,7 +1000,7 @@ dp_rx_desc_inc_in_use_count(struct rx_desc_pool *rx_desc_pool, uint32_t count)
 
 static inline void
 dp_rx_desc_dec_in_use_count(struct rx_desc_pool *rx_desc_pool,
-			    uint32_t num_req, uint32_t num_alloc)
+			    uint32_t num_desc_freed)
 {
 }
 
@@ -1173,13 +1169,15 @@ dp_rx_process(struct dp_intr *int_ctx, hal_ring_handle_t hal_ring_hdl,
  *		     multiple nbufs.
  * @soc: core txrx main context
  * @nbuf: pointer to the first msdu of an amsdu.
+ * @skip_tlvs: Flag indicating if the rx_pkt_tlvs are to be stripped from the
+ *	       head nbuf
  *
  * This function implements the creation of RX frag_list for cases
  * where an MSDU is spread across multiple nbufs.
  *
  * Return: returns the head nbuf which contains complete frag_list.
  */
-qdf_nbuf_t dp_rx_sg_create(struct dp_soc *soc, qdf_nbuf_t nbuf);
+qdf_nbuf_t dp_rx_sg_create(struct dp_soc *soc, qdf_nbuf_t nbuf, bool skip_tlvs);
 
 /**
  * dp_rx_is_sg_supported() - SG packets processing supported or not.
@@ -1256,11 +1254,13 @@ void dp_rx_desc_pool_free(struct dp_soc *soc,
  * @nbuf_list: list of RAW pkts to process
  * @peer: peer object from which the pkt is rx
  * @link_id: link Id on which the packet is received
+ * @rx_pkt_tlvs: rx packet tlvs
  *
  * Return: void
  */
 void dp_rx_deliver_raw(struct dp_vdev *vdev, qdf_nbuf_t nbuf_list,
-		       struct dp_txrx_peer *peer, uint8_t link_id);
+		       struct dp_txrx_peer *peer, uint8_t link_id,
+		       uint8_t *rx_pkt_tlvs);
 
 #ifdef RX_DESC_LOGGING
 /**
@@ -1565,10 +1565,16 @@ void *dp_rx_cookie_2_link_desc_va(struct dp_soc *soc,
 	uint16_t page_id = LINK_DESC_COOKIE_PAGE_ID(buf_info->sw_cookie);
 
 	pages = &soc->link_desc_pages;
-	if (!pages)
+	if (!pages) {
+		dp_err("invalid link desc page");
 		return NULL;
-	if (qdf_unlikely(page_id >= pages->num_pages))
+	}
+
+	if (qdf_unlikely(page_id >= pages->num_pages)) {
+		dp_err("invalid page index, page_id - %u", page_id);
 		return NULL;
+	}
+
 	link_desc_va = pages->dma_pages[page_id].page_v_addr_start +
 		(buf_info->paddr - pages->dma_pages[page_id].page_p_addr);
 	return link_desc_va;
@@ -1661,6 +1667,7 @@ bool dp_rx_intrabss_mcbc_fwd(struct dp_soc *soc,
  * dp_rx_intrabss_ucast_fwd() - Does intrabss forward for unicast packets
  * @soc: core txrx main context
  * @ta_peer: source peer entry
+ * @da_peer: destination peer entry
  * @tx_vdev_id: VDEV ID for Intra-BSS TX
  * @rx_tlv_hdr: start address of rx tlvs
  * @nbuf: nbuf that has to be intrabss forwarded
@@ -1671,6 +1678,7 @@ bool dp_rx_intrabss_mcbc_fwd(struct dp_soc *soc,
  */
 bool dp_rx_intrabss_ucast_fwd(struct dp_soc *soc,
 			      struct dp_txrx_peer *ta_peer,
+			      struct dp_peer *da_peer,
 			      uint8_t tx_vdev_id,
 			      uint8_t *rx_tlv_hdr, qdf_nbuf_t nbuf,
 			      struct cdp_tid_rx_stats *tid_stats,
@@ -1887,17 +1895,16 @@ dp_rx_update_flow_tag(struct dp_soc *soc, struct dp_vdev *vdev,
  *                   is NULL and req_only is false
  * @func_name: name of the caller function
  *
- * Return: return success or failure
+ * Return: Num of buffers replenished
  */
-QDF_STATUS __dp_rx_buffers_replenish(struct dp_soc *dp_soc, uint32_t mac_id,
-				 struct dp_srng *dp_rxdma_srng,
-				 struct rx_desc_pool *rx_desc_pool,
-				 uint32_t num_req_buffers,
-				 union dp_rx_desc_list_elem_t **desc_list,
-				 union dp_rx_desc_list_elem_t **tail,
-				 bool req_only,
-				 bool force_replenish,
-				 const char *func_name);
+uint32_t __dp_rx_buffers_replenish(struct dp_soc *dp_soc, uint32_t mac_id,
+				   struct dp_srng *dp_rxdma_srng,
+				   struct rx_desc_pool *rx_desc_pool,
+				   uint32_t num_req_buffers,
+				   union dp_rx_desc_list_elem_t **desc_list,
+				   union dp_rx_desc_list_elem_t **tail,
+				   bool req_only, bool force_replenish,
+				   const char *func_name);
 
 /**
  * __dp_rx_buffers_no_map_replenish() - replenish rxdma ring with rx nbufs
@@ -2531,8 +2538,11 @@ void dp_rx_cksum_offload(struct dp_pdev *pdev,
 	hal_rx_tlv_csum_err_get(pdev->soc->hal_soc, rx_tlv_hdr, &ip_csum_err,
 				&tcp_udp_csum_er, &ip_frag);
 
-	if (qdf_unlikely(ip_frag))
+	if (qdf_unlikely(ip_frag)) {
+		if (qdf_unlikely(qdf_is_dp_pkt_timestamp_enabled()))
+			cksum.l4_result = QDF_NBUF_RX_CKSUM_TCP_UDP_UNNECESSARY;
 		goto bypass_tcp_udp;
+	}
 
 	if (qdf_unlikely(ip_csum_err)) {
 		DP_STATS_INC(pdev, err.ip_csum_err, 1);
@@ -2657,6 +2667,8 @@ static inline void
 dp_rx_set_nbuf_band(qdf_nbuf_t nbuf, struct dp_txrx_peer *txrx_peer,
 		    uint8_t link_id)
 {
+	if (qdf_unlikely(qdf_trace_dp_band_link_id_enabled()))
+		qdf_trace_dp_band_link_id(txrx_peer->band[link_id], link_id);
 	qdf_nbuf_rx_set_band(nbuf, txrx_peer->band[link_id]);
 }
 #else
@@ -3134,8 +3146,6 @@ void dp_rx_nbuf_unmap(struct dp_soc *soc,
 	rx_desc_pool = &soc->rx_desc_buf[rx_desc->pool_id];
 	dp_reo_ctx_buf_mapping_lock(soc, reo_ring_num);
 
-	dp_audio_smmu_unmap(soc, rx_desc->nbuf, rx_desc_pool->buf_size);
-
 	dp_ipa_handle_rx_buf_smmu_mapping(soc, rx_desc->nbuf,
 					  rx_desc_pool->buf_size,
 					  false, __func__,
@@ -3156,7 +3166,6 @@ void dp_rx_nbuf_unmap_pool(struct dp_soc *soc,
 			   struct rx_desc_pool *rx_desc_pool,
 			   qdf_nbuf_t nbuf)
 {
-	dp_audio_smmu_unmap(soc, nbuf, rx_desc_pool->buf_size);
 	dp_ipa_handle_rx_buf_smmu_mapping(soc, nbuf,
 					  rx_desc_pool->buf_size,
 					  false, __func__, __LINE__, 0);
@@ -3403,6 +3412,7 @@ bool dp_rx_is_sg_formation_required(struct hal_wbm_err_desc_info *info);
 void dp_rx_err_tlv_invalidate(struct dp_soc *soc,
 			      qdf_nbuf_t nbuf);
 
+#ifndef CONFIG_BORON
 /**
  * dp_rx_wbm_sg_list_last_msdu_war() - war for HW issue
  * @soc: DP SOC handle
@@ -3412,6 +3422,7 @@ void dp_rx_err_tlv_invalidate(struct dp_soc *soc,
  * Return: NONE
  */
 void dp_rx_wbm_sg_list_last_msdu_war(struct dp_soc *soc);
+#endif /* CONFIG_BORON */
 
 /**
  * dp_rx_check_pkt_len() - Check for pktlen validity
@@ -3640,8 +3651,10 @@ void dp_2k_jump_handle(struct dp_soc *soc, qdf_nbuf_t nbuf, uint8_t *rx_tlv_hdr,
  *
  * Return: uint32_t: No. of elements processed
  */
+#ifndef CONFIG_BORON
 uint32_t dp_rx_err_process(struct dp_intr *int_ctx, struct dp_soc *soc,
 			   hal_ring_handle_t hal_ring_hdl, uint32_t quota);
+#endif /* CONFIG_BORON */
 
 /**
  * dp_rx_wbm_err_process() - Processes error frames routed to WBM release ring
@@ -4148,6 +4161,25 @@ dp_rx_buffers_replenish_on_demand(struct cdp_soc_t *cdp_soc,
 }
 #endif
 
+/**
+ * DP_RX_ERR_HANDLE_DESC_DUP - Handle duplicate RX descriptor error
+ * @soc: DP soc handle
+ * @hal_ring_hdl: HAL ring handle
+ * @ring_desc: ring descriptor
+ * @rx_desc: RX descriptor
+ *
+ * This macro handles the case when a RX descriptor is found to be duplicated
+ * or not in use during REO processing. It updates error statistics and
+ * performs debug dump and assertion.
+ */
+#define DP_RX_ERR_HANDLE_DESC_DUP(soc, hal_ring_hdl, ring_desc, rx_desc) \
+do { \
+	DP_STATS_INC(soc, rx.err.hal_reo_dest_dup, 1); \
+	dp_info_rl("Reaping rx_desc not in use!"); \
+	dp_rx_dump_info_and_assert(soc, hal_ring_hdl, \
+				   ring_desc, rx_desc); \
+} while (0)
+
 #ifdef DP_FEATURE_RX_BUFFER_RECYCLE
 #if defined(IPA_OFFLOAD) && !defined(DP_RX_BUFFER_OPTIMIZATION)
 static inline void
@@ -4157,6 +4189,9 @@ dp_rx_page_pool_get_buf_params(size_t *buf_size, int *align)
 	*align = 0;
 }
 #else
+/* This is the final size of the RX buffer after adding metadata sizes */
+#define RX_DATA_BUFFER_SIZE_MAX	2048
+
 static inline void
 dp_rx_page_pool_get_buf_params(size_t *buf_size, int *align)
 {
@@ -4166,7 +4201,339 @@ dp_rx_page_pool_get_buf_params(size_t *buf_size, int *align)
 	*buf_size = QDF_NBUF_ALIGN(*buf_size);
 
 	*align = RX_DATA_BUFFER_OPT_ALIGNMENT;
+
+	/* Size of SKB shared info when added to the buffer size
+	 * is not matching to RX_DATA_BUFFER_SIZE_MAX (2048) on
+	 * certain host machines, this will result in the buffer
+	 * address not matching with the alignment requirement
+	 * of the hardware resulting in degraded performance.
+	 * Therefore do the below math to match the alignment
+	 * requirement of the hardware.
+	 */
+	if (*buf_size < RX_DATA_BUFFER_SIZE_MAX &&
+	    *buf_size % RX_DATA_BUFFER_ALIGNMENT) {
+		*buf_size += (RX_DATA_BUFFER_SIZE_MAX - *buf_size);
+	}
 }
 #endif
 #endif /* DP_FEATURE_RX_BUFFER_RECYCLE */
+
+#ifdef DP_FEATURE_DIRECT_REFILL
+static inline struct dp_srng *dp_get_pri_replenish_srng(struct dp_soc *soc,
+							uint8_t mac_id)
+{
+	/* This is the index of the direct refill ring facing HW */
+	if (qdf_likely(soc->features.direct_refill_support))
+		return soc->replenish_rings[mac_id][DP_NUM_SW_REFILL_RINGS];
+
+	/* This is the index of the refill ring facing FW */
+	return soc->replenish_rings[mac_id][0];
+}
+
+static inline uint32_t
+__dp_rx_buffers_replenish_wrapper(struct dp_soc *soc, uint8_t mac_id,
+				  uint32_t rx_bufs_reaped,
+				  union dp_rx_desc_list_elem_t **desc_list,
+				  union dp_rx_desc_list_elem_t **tail,
+				  bool req_only)
+{
+	int i;
+	uint32_t rx_bufs_used = 0, rx_bufs_refilled = 0;
+	struct rx_desc_pool *rx_desc_pool;
+	struct dp_srng *dp_rxdma_srng;
+
+	rx_desc_pool = &soc->rx_desc_buf[mac_id];
+	dp_rxdma_srng = soc->replenish_rings[mac_id][0];
+
+	/* dal module will replenish both the ring replenish, skip
+	 * two ring replenish logic
+	 */
+	if (wlan_cfg_is_dal_feature_enabled(soc->wlan_cfg_ctx))
+		return dp_rx_buffers_replenish(soc, mac_id,
+					       dp_rxdma_srng,
+					       rx_desc_pool,
+					       rx_bufs_reaped,
+					       desc_list, tail,
+					       req_only);
+
+	for (i = 0; i < soc->num_replenish_rings[mac_id]; i++) {
+		dp_rxdma_srng = soc->replenish_rings[mac_id][i];
+		rx_bufs_refilled = dp_rx_buffers_replenish(soc, mac_id,
+							   dp_rxdma_srng,
+							   rx_desc_pool,
+							   rx_bufs_reaped,
+							   desc_list, tail,
+							   req_only);
+		rx_bufs_used += rx_bufs_refilled;
+		rx_bufs_reaped -= rx_bufs_refilled;
+		if (rx_bufs_reaped == 0)
+			break;
+	}
+
+	return rx_bufs_used;
+}
+#else
+static inline struct dp_srng *dp_get_pri_replenish_srng(struct dp_soc *soc,
+							uint8_t mac_id)
+{
+	return &soc->rx_refill_buf_ring[mac_id];
+}
+
+static inline uint32_t
+__dp_rx_buffers_replenish_wrapper(struct dp_soc *soc, uint8_t mac_id,
+				  uint32_t rx_bufs_reaped,
+				  union dp_rx_desc_list_elem_t **desc_list,
+				  union dp_rx_desc_list_elem_t **tail,
+				  bool req_only)
+{
+	uint32_t rx_bufs_used = 0;
+	struct rx_desc_pool *rx_desc_pool;
+	struct dp_srng *dp_rxdma_srng = &soc->rx_refill_buf_ring[mac_id];
+
+	rx_desc_pool = &soc->rx_desc_buf[mac_id];
+	dp_rx_buffers_replenish(soc, mac_id, dp_rxdma_srng,
+				rx_desc_pool, rx_bufs_reaped,
+				desc_list, tail, req_only);
+	rx_bufs_used += rx_bufs_reaped;
+
+	return rx_bufs_used;
+}
+#endif
+
+static inline uint32_t
+dp_rx_buffers_replenish_wrapper(struct dp_soc *soc, uint8_t mac_id,
+				uint32_t rx_bufs_reaped,
+				union dp_rx_desc_list_elem_t **desc_list,
+				union dp_rx_desc_list_elem_t **tail,
+				bool req_only)
+{
+	if (!rx_bufs_reaped)
+		return 0;
+
+	return __dp_rx_buffers_replenish_wrapper(soc, mac_id, rx_bufs_reaped,
+						 desc_list, tail, req_only);
+}
+
+QDF_STATUS
+dp_pdev_nbuf_alloc_and_map_replenish(struct dp_soc *dp_soc,
+				     uint32_t mac_id,
+				     uint32_t num_entries_avail,
+				     struct dp_rx_nbuf_frag_info *nbuf_frag_info_t,
+				     struct dp_pdev *dp_pdev,
+				     struct rx_desc_pool *rx_desc_pool);
+
+#ifdef DP_RX_MON_MEM_FRAG
+QDF_STATUS
+dp_pdev_frag_alloc_and_map(struct dp_soc *dp_soc,
+			   struct dp_rx_nbuf_frag_info *nbuf_frag_info_t,
+			   struct dp_pdev *dp_pdev,
+			   struct rx_desc_pool *rx_desc_pool);
+#else
+static inline QDF_STATUS
+dp_pdev_frag_alloc_and_map(struct dp_soc *dp_soc,
+			   struct dp_rx_nbuf_frag_info *nbuf_frag_info_t,
+			   struct dp_pdev *dp_pdev,
+			   struct rx_desc_pool *rx_desc_pool)
+{
+	return QDF_STATUS_SUCCESS;
+}
+#endif
+
+#ifdef DP_RX_PEEK_MSDU_DONE_WAR
+static inline int dp_rx_war_peek_msdu_done(struct dp_soc *soc,
+					   struct dp_rx_desc *rx_desc)
+{
+	uint8_t *rx_tlv_hdr;
+
+	qdf_nbuf_sync_for_cpu(soc->osdev, rx_desc->nbuf, QDF_DMA_FROM_DEVICE);
+	rx_tlv_hdr = qdf_nbuf_data(rx_desc->nbuf);
+
+	return hal_rx_attn_msdu_done_get(soc->hal_soc, rx_tlv_hdr);
+}
+
+/**
+ * dp_rx_delink_n_rel_rx_desc() - unmap & free the nbuf in the rx_desc
+ * @soc: DP SoC handle
+ * @rx_desc: rx_desc handle of the nbuf to be unmapped & freed
+ * @reo_ring_num: REO_RING_NUM corresponding to the REO for which the
+ *		  bottom half is being serviced.
+ *
+ * Return: None
+ */
+static inline void
+dp_rx_delink_n_rel_rx_desc(struct dp_soc *soc, struct dp_rx_desc *rx_desc,
+			   uint8_t reo_ring_num)
+{
+	if (!rx_desc)
+		return;
+
+	dp_rx_nbuf_unmap(soc, rx_desc, reo_ring_num);
+	dp_rx_nbuf_free(rx_desc->nbuf);
+	/*
+	 * RX_DESC flags:
+	 * in_use = 0 will be set when this rx_desc is added to local freelist
+	 * unmapped = 1 will be set by dp_rx_nbuf_unmap
+	 * in_err_state = 0 will be set during replenish
+	 * has_reuse_nbuf need not be touched.
+	 * msdu_done_fail = 0 should be set here ..!!
+	 */
+	rx_desc->msdu_done_fail = 0;
+}
+
+static inline struct dp_rx_desc *
+dp_rx_war_store_msdu_done_fail_desc(struct dp_soc *soc,
+				    struct dp_rx_desc *rx_desc,
+				    uint8_t reo_ring_num)
+{
+	struct dp_rx_msdu_done_fail_desc_list *msdu_done_fail_desc_list =
+						&soc->msdu_done_fail_desc_list;
+	struct dp_rx_desc *old_rx_desc;
+	uint32_t idx;
+
+	idx = dp_get_next_index(&msdu_done_fail_desc_list->index,
+				DP_MSDU_DONE_FAIL_DESCS_MAX);
+
+	old_rx_desc = msdu_done_fail_desc_list->msdu_done_fail_descs[idx];
+	dp_rx_delink_n_rel_rx_desc(soc, old_rx_desc, reo_ring_num);
+
+	msdu_done_fail_desc_list->msdu_done_fail_descs[idx] = rx_desc;
+
+	return old_rx_desc;
+}
+
+#else
+static inline int dp_rx_war_peek_msdu_done(struct dp_soc *soc,
+					   struct dp_rx_desc *rx_desc)
+{
+	return 1;
+}
+
+static inline struct dp_rx_desc *
+dp_rx_war_store_msdu_done_fail_desc(struct dp_soc *soc,
+				    struct dp_rx_desc *rx_desc,
+				    uint8_t reo_ring_num)
+{
+	return NULL;
+}
+#endif
+
+#ifdef DP_RX_MSDU_DONE_FAIL_HISTORY
+static inline void
+dp_rx_msdu_done_fail_event_record(struct dp_soc *soc,
+				  struct dp_rx_desc *rx_desc,
+				  qdf_nbuf_t nbuf)
+{
+	struct dp_msdu_done_fail_entry *entry;
+	uint32_t idx;
+
+	if (qdf_unlikely(!soc->msdu_done_fail_hist))
+		return;
+
+	idx = dp_history_get_next_index(&soc->msdu_done_fail_hist->index,
+					DP_MSDU_DONE_FAIL_HIST_MAX);
+	entry = &soc->msdu_done_fail_hist->entry[idx];
+	entry->paddr = qdf_nbuf_get_frag_paddr(nbuf, 0);
+
+	if (rx_desc)
+		entry->sw_cookie = rx_desc->cookie;
+	else
+		entry->sw_cookie = 0xDEAD;
+}
+#else
+static inline void
+dp_rx_msdu_done_fail_event_record(struct dp_soc *soc,
+				  struct dp_rx_desc *rx_desc,
+				  qdf_nbuf_t nbuf)
+{
+}
+#endif
+
+#ifdef DRIVER_PASSTHRU_MODE
+/**
+ * dp_rx_err_handle_passthru_msdu_buf() - Process passthru msdu buffers received
+ * on rx err ring
+ * @soc: DP SoC handle
+ * @ring_desc: error ring descriptor
+ *
+ * This function processes passthru msdu buffers received on rx err ring.
+ *
+ * Return: lmac id
+ */
+int dp_rx_err_handle_passthru_msdu_buf(struct dp_soc *soc,
+				       hal_ring_desc_t ring_desc);
+
+/**
+ * dp_rx_deliver_raw_passthru() - Deliver raw passthru packets to stack
+ * @soc: DP SoC handle
+ * @vdev: dp vdev handle
+ * @txrx_peer: txrx peer handle
+ * @nbuf: network buffer
+ * @rx_pkt_tlvs: rx packet tlvs containing valid msdu end tlvs
+ *
+ * This function processes passthru msdu buffers and delivers them to stack
+ *
+ * Return: 0 on success else non-zero value on failure
+ */
+int dp_rx_deliver_raw_passthru(struct dp_soc *soc, struct dp_vdev *vdev,
+			       struct dp_txrx_peer *txrx_peer, qdf_nbuf_t nbuf,
+			       uint8_t *rx_pkt_tlvs);
+
+/**
+ * dp_rx_is_passthru_msdu_buf() - check whether the received msdu buffer is
+ *  from a passthru peer or not.
+ * @soc: DP SoC handle
+ * @mpdu_desc_info: mpdu descriptor information
+ *
+ * This function checks whether the received msdu buffer is from a passthru
+ * peer or not.
+ *
+ * Return: true for success else false.
+ */
+bool dp_rx_is_passthru_msdu_buf(struct dp_soc *soc,
+				struct hal_rx_mpdu_desc_info *mpdu_desc_info);
+
+static inline bool dp_vdev_is_passthru_mode(struct dp_soc *soc,
+					    uint32_t peer_metadata)
+{
+	uint16_t peer_id = dp_rx_peer_metadata_peer_id_get(soc, peer_metadata);
+	enum wlan_op_mode opmode;
+	struct dp_peer *peer;
+
+	peer = dp_peer_get_ref_by_id(soc, peer_id, DP_MOD_ID_RX_ERR);
+	if (!peer)
+		return false;
+
+	opmode = peer->vdev->opmode;
+	dp_peer_unref_delete(peer, DP_MOD_ID_RX_ERR);
+	return (opmode == wlan_op_mode_passthru) ? true : false;
+}
+#else
+static inline
+int dp_rx_err_handle_passthru_msdu_buf(struct dp_soc *soc,
+				       hal_ring_desc_t ring_desc)
+{
+	return MAX_PDEV_CNT;
+}
+
+static inline
+int dp_rx_deliver_raw_passthru(struct dp_soc *soc, struct dp_vdev *vdev,
+			       struct dp_txrx_peer *txrx_peer, qdf_nbuf_t nbuf,
+			       uint8_t *rx_pkt_tlvs)
+{
+	return -EINVAL;
+}
+
+static inline
+bool dp_rx_is_passthru_msdu_buf(struct dp_soc *soc,
+				struct hal_rx_mpdu_desc_info *mpdu_desc_info)
+{
+	return false;
+}
+
+static inline bool dp_vdev_is_passthru_mode(struct dp_soc *soc,
+					    uint32_t peer_metadata)
+{
+	return false;
+}
+#endif
 #endif /* _DP_RX_H */

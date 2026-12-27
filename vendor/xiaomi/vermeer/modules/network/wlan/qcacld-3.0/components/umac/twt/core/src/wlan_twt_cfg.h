@@ -134,6 +134,17 @@ wlan_twt_cfg_get_congestion_timeout(struct wlan_objmgr_psoc *psoc,
 				    uint32_t *val);
 
 /**
+ * wlan_twt_cfg_get_voip_pkt_ul_delay() - get VOIP uplink packet offset (UPO)
+ * @psoc: Pointer to global psoc
+ * @val: pointer to output variable
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+wlan_twt_cfg_get_voip_pkt_ul_delay(struct wlan_objmgr_psoc *psoc,
+				   uint32_t *val);
+
+/**
  * wlan_twt_cfg_set_congestion_timeout() - set congestion timeout
  * @psoc: Pointer to global psoc
  * @val: value to be set
@@ -143,6 +154,50 @@ wlan_twt_cfg_get_congestion_timeout(struct wlan_objmgr_psoc *psoc,
 QDF_STATUS
 wlan_twt_cfg_set_congestion_timeout(struct wlan_objmgr_psoc *psoc,
 				    uint32_t val);
+
+/**
+ * wlan_twt_cfg_get_congestion_timeout_per_mac() - get congestion timeout
+ * for specific MAC
+ * @psoc: Pointer to global psoc
+ * @mac_id: MAC ID (0 or 1)
+ * @val: pointer to output variable
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+wlan_twt_cfg_get_congestion_timeout_per_mac(struct wlan_objmgr_psoc *psoc,
+					    uint8_t mac_id,
+					    uint32_t *val);
+
+/**
+ * wlan_twt_cfg_set_congestion_timeout_per_mac() - set congestion timeout
+ * for specific MAC
+ * @psoc: Pointer to global psoc
+ * @mac_id: MAC ID (0 or 1)
+ * @val: value to be set
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+wlan_twt_cfg_set_congestion_timeout_per_mac(struct wlan_objmgr_psoc *psoc,
+					    uint8_t mac_id,
+					    uint32_t val);
+
+/**
+ * wlan_twt_cfg_reset_congestion_timeout_per_mac_to_ini() - Reset congestion
+ * timeout for specific MAC to INI configured value
+ * @psoc: Pointer to global psoc
+ * @mac_id: MAC ID (0 or 1)
+ *
+ * This function resets the twt_congestion_timeout parameter for the specified
+ * MAC to the value configured in INI (CFG_TWT_CONGESTION_TIMEOUT).
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+wlan_twt_cfg_reset_congestion_timeout_per_mac_to_ini(
+					struct wlan_objmgr_psoc *psoc,
+					uint8_t mac_id);
 
 /**
  * wlan_twt_cfg_get_requestor_flag() - get requestor flag
@@ -228,7 +283,7 @@ QDF_STATUS
 wlan_twt_cfg_get_rtwt_requestor(struct wlan_objmgr_psoc *psoc, bool *val);
 
 /**
- * wlan_twt_cfg_get_twt_disabled_on_scan() - get wt_disabled_on_scan vlue
+ * wlan_twt_cfg_get_twt_disabled_on_scan() - get twt_disabled_on_scan value
  * @psoc: Pointer to global psoc
  * @val: pointer to output variable
  *
@@ -318,13 +373,6 @@ wlan_twt_cfg_set_responder(struct wlan_objmgr_psoc *psoc, uint8_t val)
 	return QDF_STATUS_SUCCESS;
 }
 
-static inline QDF_STATUS
-wlan_twt_get_responder_for_ht_vht_mode(struct wlan_objmgr_psoc *psoc,
-				       bool *val)
-{
-	return QDF_STATUS_SUCCESS;
-}
-
 static inline bool
 wlan_twt_cfg_is_twt_enabled(struct wlan_objmgr_psoc *psoc)
 {
@@ -339,8 +387,39 @@ wlan_twt_cfg_get_congestion_timeout(struct wlan_objmgr_psoc *psoc,
 }
 
 static inline QDF_STATUS
+wlan_twt_cfg_get_voip_pkt_ul_delay(struct wlan_objmgr_psoc *psoc,
+				   uint32_t *val)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+static inline QDF_STATUS
 wlan_twt_cfg_set_congestion_timeout(struct wlan_objmgr_psoc *psoc,
 				    uint32_t val)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+static inline QDF_STATUS
+wlan_twt_cfg_get_congestion_timeout_per_mac(struct wlan_objmgr_psoc *psoc,
+					    uint8_t mac_id,
+					    uint32_t *val)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+static inline QDF_STATUS
+wlan_twt_cfg_set_congestion_timeout_per_mac(struct wlan_objmgr_psoc *psoc,
+					    uint8_t mac_id,
+					    uint32_t val)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+static inline QDF_STATUS
+wlan_twt_cfg_reset_congestion_timeout_per_mac_to_ini(
+					struct wlan_objmgr_psoc *psoc,
+					uint8_t mac_id)
 {
 	return QDF_STATUS_SUCCESS;
 }
@@ -391,6 +470,13 @@ wlan_twt_cfg_get_bcast_responder(struct wlan_objmgr_psoc *psoc, bool *val)
 
 static inline QDF_STATUS
 wlan_twt_get_requestor_support_for_ht_vht_mode(struct wlan_objmgr_psoc *psoc,
+					       bool *val)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+static inline QDF_STATUS
+wlan_twt_get_responder_support_for_ht_vht_mode(struct wlan_objmgr_psoc *psoc,
 					       bool *val)
 {
 	return QDF_STATUS_SUCCESS;

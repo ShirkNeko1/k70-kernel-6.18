@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -97,7 +97,7 @@ static void wlan_hdd_pre_cac_success(struct hdd_adapter *adapter)
 	chan_freq = ucfg_pre_cac_get_freq(ap_adapter->deflink->vdev);
 	i = hdd_softap_set_channel_change(ap_adapter->deflink, chan_freq, 0,
 					  pre_cac_ch_width, NO_SCHANS_PUNC,
-					  false, false);
+					  false, false, NULL);
 	if (i) {
 		hdd_err("failed to change channel");
 		ucfg_pre_cac_complete_set(ap_adapter->deflink->vdev, false);
@@ -381,7 +381,7 @@ pre_cac_adapter_created:
 	 * will continue to operate on the same bandwidth as that of the 2.4GHz
 	 * operations. Only bandwidths 20MHz/40MHz are possible on 2.4GHz band.
 	 * Now some customer request to start AP on higher BW such as 80Mhz.
-	 * Hence use max possible supported BW based on phymode configurated
+	 * Hence use max possible supported BW based on phymode configured
 	 * on SAP.
 	 */
 	cac_ch_width = wlansap_get_max_bw_by_phymode(hdd_ap_ctx->sap_context);
@@ -529,7 +529,8 @@ int wlan_hdd_request_pre_cac(struct hdd_context *hdd_ctx, uint32_t chan_freq)
 		goto destroy_sync;
 
 	if (is_vdev_sync_created)
-		osif_vdev_sync_register(adapter->dev, vdev_sync);
+		osif_vdev_sync_register(adapter->dev, &adapter->wdev,
+					vdev_sync);
 	osif_vdev_sync_trans_stop(vdev_sync);
 
 	return 0;

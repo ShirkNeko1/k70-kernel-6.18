@@ -23,6 +23,7 @@
 #include <wlan_objmgr_psoc_obj.h>
 #include <wlan_twt_public_structs.h>
 #include <include/wlan_mlme_cmn.h>
+#include <wlan_twt_ext_defs.h>
 
 /* dialog_id used to get all peer's twt session parameters */
 #define TWT_GET_ALL_PEER_PARAMS_DIALOG_ID (0xFF)
@@ -80,6 +81,19 @@ QDF_STATUS ucfg_twt_setup_req(struct wlan_objmgr_psoc *psoc,
 QDF_STATUS ucfg_twt_teardown_req(struct wlan_objmgr_psoc *psoc,
 				 struct twt_del_dialog_param *params,
 				 void *context);
+
+/**
+ * ucfg_twt_early_terminate_ind() - Early TWT end indication
+ * @vdev: Pointer to vdev object
+ * @params: twt_early_terminate_param
+ * @context: twt context
+ *
+ * Return: QDF_STATUS_SUCCESS
+ */
+QDF_STATUS
+ucfg_twt_early_terminate_ind(struct wlan_objmgr_vdev *vdev,
+			     struct twt_early_terminate_param *params,
+			     void *context);
 
 /**
  * ucfg_twt_pause_req() - Process TWT pause req
@@ -352,6 +366,50 @@ ucfg_twt_cfg_set_requestor(struct wlan_objmgr_psoc *psoc, bool val);
  */
 QDF_STATUS
 ucfg_twt_cfg_set_responder(struct wlan_objmgr_psoc *psoc, uint8_t val);
+
+/**
+ * ucfg_twt_cfg_get_congestion_timeout_per_mac() - Get congestion timeout
+ * for specific MAC
+ * @psoc: Pointer to global PSOC object
+ * @mac_id: MAC ID (0 or 1)
+ * @val: pointer to output variable
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+ucfg_twt_cfg_get_congestion_timeout_per_mac(struct wlan_objmgr_psoc *psoc,
+					    uint8_t mac_id,
+					    uint32_t *val);
+
+/**
+ * ucfg_twt_cfg_set_congestion_timeout_per_mac() - Set congestion timeout
+ * for specific MAC
+ * @psoc: Pointer to global PSOC object
+ * @mac_id: MAC ID (0 or 1)
+ * @val: value to be set
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+ucfg_twt_cfg_set_congestion_timeout_per_mac(struct wlan_objmgr_psoc *psoc,
+					    uint8_t mac_id,
+					    uint32_t val);
+
+/**
+ * ucfg_twt_cfg_reset_congestion_timeout_per_mac_to_ini() - Reset congestion
+ * timeout for specific MAC to INI configured value
+ * @psoc: Pointer to global PSOC object
+ * @mac_id: MAC ID (0 or 1)
+ *
+ * This function resets the twt_congestion_timeout parameter for the specified
+ * MAC to the value configured in INI (CFG_TWT_CONGESTION_TIMEOUT).
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+ucfg_twt_cfg_reset_congestion_timeout_per_mac_to_ini(
+					struct wlan_objmgr_psoc *psoc,
+					uint8_t mac_id);
 
 /**
  * ucfg_twt_cfg_reset_responder() - Reset cfg responder

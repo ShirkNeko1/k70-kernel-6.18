@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -2302,7 +2302,8 @@ hal_get_tsf_time_peach(hal_soc_handle_t hal_soc_hdl, uint32_t tsf_id,
 	*tsf = global_time + (tsf_offset_low | (tsf_offset_hi << 32));
 	*tsf_sync_soc_time = qdf_log_timestamp_to_usecs(sync_time);
 
-	hif_force_wake_release(soc->hif_handle);
+	if (hif_force_wake_release(soc->hif_handle))
+		hal_err("Wake up release failed");
 }
 #else
 static inline void
@@ -2466,6 +2467,19 @@ hal_srng_dst_get_num_avail_words_peach(hal_ring_handle_t hal_ring_hdl)
 	return SRNG_MS(SRNG_DST_HW_FLD(STATUS, NUM_AVAIL_WORDS), ring_status);
 }
 
+#ifdef DRIVER_PASSTHRU_MODE
+static inline void hal_hw_attach_passthru_ops(struct hal_soc *hal_soc)
+{
+	hal_soc->ops->hal_rx_tlv_get_rssi = hal_rx_tlv_get_rssi_be;
+	hal_soc->ops->hal_rx_tlv_get_ppdu_start_ts =
+					hal_rx_tlv_get_ppdu_start_ts_be;
+}
+#else
+static inline void hal_hw_attach_passthru_ops(struct hal_soc *hal_soc)
+{
+}
+#endif
+
 static void hal_hw_txrx_ops_attach_peach(struct hal_soc *hal_soc)
 {
 	/* init and setup */
@@ -2558,6 +2572,8 @@ static void hal_hw_txrx_ops_attach_peach(struct hal_soc *hal_soc)
 					hal_rx_desc_is_first_msdu_be;
 	hal_soc->ops->hal_rx_msdu_end_l3_hdr_padding_get =
 		hal_rx_tlv_l3_hdr_padding_get_be;
+	hal_soc->ops->hal_rx_msdu_end_l3_hdr_padding_set =
+		hal_rx_tlv_l3_hdr_padding_set_be;
 	hal_soc->ops->hal_rx_encryption_info_valid =
 					hal_rx_encryption_info_valid_be;
 	hal_soc->ops->hal_rx_print_pn = hal_rx_print_pn_be;
@@ -2736,7 +2752,7 @@ static void hal_hw_txrx_ops_attach_peach(struct hal_soc *hal_soc)
 	hal_soc->ops->hal_get_tsf_time = hal_get_tsf_time_peach;
 	hal_soc->ops->hal_rx_reo_ent_get_src_link_id =
 					hal_rx_reo_ent_get_src_link_id_peach;
-#ifdef FEATURE_DIRECT_LINK
+#if defined(FEATURE_DIRECT_LINK) || defined(FEATURE_DAL_DP_SUPPORT)
 	hal_soc->ops->hal_srng_set_msi_config = hal_srng_set_msi_config;
 #endif
 	hal_soc->ops->hal_rx_en_mcast_fp_data_filter =
@@ -2757,6 +2773,7 @@ static void hal_hw_txrx_ops_attach_peach(struct hal_soc *hal_soc)
 				hal_rx_flow_cmem_update_reo_dst_ind;
 	hal_soc->ops->hal_srng_dst_get_num_avail_words =
 				hal_srng_dst_get_num_avail_words_peach;
+	hal_hw_attach_passthru_ops(hal_soc);
 };
 
 struct hal_hw_srng_config hw_srng_table_peach[] = {

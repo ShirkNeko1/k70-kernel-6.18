@@ -31,6 +31,7 @@
 #include "wlan_serialization_api.h"
 #include "wlan_objmgr_cmn.h"
 #include "wlan_tdls_ucfg_api.h"
+#include "wlan_tdls_stats_api.h"
 #include "wlan_objmgr_global_obj.h"
 #include "wlan_objmgr_psoc_obj.h"
 #include "wlan_objmgr_pdev_obj.h"
@@ -43,6 +44,8 @@
 #include "wlan_if_mgr_public_struct.h"
 #include "wlan_if_mgr_api.h"
 #include "wlan_mlme_api.h"
+#include "cfg_nan_api.h"
+#include "wlan_nan_api_i.h"
 
 bool nan_is_pairing_allowed(struct wlan_objmgr_psoc *psoc)
 {
@@ -136,6 +139,7 @@ nan_add_peer_in_migrated_addr_list(struct wlan_objmgr_psoc *psoc,
 	struct wlan_objmgr_vdev *vdev;
 	uint8_t idx;
 	QDF_STATUS status = QDF_STATUS_SUCCESS;
+	uint32_t max_ndp_sessions = 0;
 
 	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, vdev_id, WLAN_NAN_ID);
 	if (!vdev) {
@@ -150,8 +154,10 @@ nan_add_peer_in_migrated_addr_list(struct wlan_objmgr_psoc *psoc,
 		goto ref_rel;
 	}
 
+	cfg_nan_get_ndp_max_sessions(psoc, &max_ndp_sessions);
+
 	idx = nan_vdev_priv->num_peer_migrated;
-	if (idx >= MAX_NAN_MIGRATED_PEERS) {
+	if (idx >= max_ndp_sessions) {
 		nan_err("num migrated peers %d more than max migrated peers",
 			nan_vdev_priv->num_peer_migrated);
 		status = QDF_STATUS_E_FAILURE;
@@ -162,6 +168,11 @@ nan_add_peer_in_migrated_addr_list(struct wlan_objmgr_psoc *psoc,
 		     peer_mac_addr->bytes, QDF_MAC_ADDR_SIZE);
 
 	nan_debug("add peer to migrated list at index %d", idx);
+
+	if (!nan_vdev_priv->num_peer_migrated) {
+		qdf_event_reset(&nan_vdev_priv->migration_complete_event);
+		nan_debug("peer migration event reset vdev_id %d", vdev_id);
+	}
 
 	nan_vdev_priv->num_peer_migrated++;
 ref_rel:
@@ -187,6 +198,7 @@ nan_remove_peer_in_migrated_addr_list(struct wlan_objmgr_psoc *psoc,
 	struct nan_vdev_priv_obj *nan_vdev_priv;
 	uint8_t i = 0, idx;
 	QDF_STATUS status = QDF_STATUS_SUCCESS;
+	uint32_t max_ndp_sessions = 0;
 
 	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, vdev_id, WLAN_NAN_ID);
 	if (!vdev) {
@@ -201,8 +213,10 @@ nan_remove_peer_in_migrated_addr_list(struct wlan_objmgr_psoc *psoc,
 		goto ref_rel;
 	}
 
+	cfg_nan_get_ndp_max_sessions(psoc, &max_ndp_sessions);
+
 	idx = nan_vdev_priv->num_peer_migrated;
-	if (idx > MAX_NAN_MIGRATED_PEERS) {
+	if (idx > max_ndp_sessions) {
 		nan_err("idx %d more than max migrated peers", idx);
 		status = QDF_STATUS_E_FAILURE;
 		goto ref_rel;
@@ -233,6 +247,49 @@ nan_remove_peer_in_migrated_addr_list(struct wlan_objmgr_psoc *psoc,
 		  i, idx);
 	nan_vdev_priv->num_peer_migrated--;
 
+	if (!nan_vdev_priv->num_peer_migrated) {
+		qdf_event_set(&nan_vdev_priv->migration_complete_event);
+		nan_debug("peer migration completed for vdev_id %d", vdev_id);
+	}
+
+ref_rel:
+	wlan_objmgr_vdev_release_ref(vdev, WLAN_NAN_ID);
+	return status;
+}
+
+QDF_STATUS
+nan_wait_for_peer_migration_complete(struct wlan_objmgr_psoc *psoc,
+				     uint8_t vdev_id)
+{
+	struct wlan_objmgr_vdev *vdev;
+	struct nan_vdev_priv_obj *nan_vdev_priv;
+	QDF_STATUS status = QDF_STATUS_SUCCESS;
+
+	if (!nan_is_pairing_allowed(psoc)) {
+		nan_debug("NAN pairing is not allowed");
+		return QDF_STATUS_SUCCESS;
+	}
+
+	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, vdev_id, WLAN_NAN_ID);
+	if (!vdev) {
+		nan_err("vdev is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	nan_vdev_priv = nan_get_vdev_priv_obj(vdev);
+	if (!nan_vdev_priv) {
+		nan_err("NAN vdev priv obj is null");
+		status = QDF_STATUS_E_NULL_VALUE;
+		goto ref_rel;
+	}
+
+	if (nan_vdev_priv->num_peer_migrated) {
+		nan_info("NAN Waiting for peer migration to complete");
+		status = qdf_wait_for_event_completion(
+				&nan_vdev_priv->migration_complete_event, 5000);
+		if (QDF_IS_STATUS_ERROR(status))
+			nan_err("peer migration completion failed");
+	}
 ref_rel:
 	wlan_objmgr_vdev_release_ref(vdev, WLAN_NAN_ID);
 	return status;
@@ -254,6 +311,7 @@ nan_is_peer_migrated(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
 	struct nan_vdev_priv_obj *nan_vdev_priv;
 	uint8_t i;
 	bool is_peer_migrated = false;
+	uint32_t max_ndp_sessions = 0;
 
 	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, vdev_id, WLAN_NAN_ID);
 	if (!vdev) {
@@ -267,8 +325,10 @@ nan_is_peer_migrated(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
 		goto ref_rel;
 	}
 
-	if (!nan_vdev_priv->num_peer_migrated &&
-	    nan_vdev_priv->num_peer_migrated > MAX_NAN_MIGRATED_PEERS)
+	cfg_nan_get_ndp_max_sessions(psoc, &max_ndp_sessions);
+
+	if (!nan_vdev_priv->num_peer_migrated ||
+	    nan_vdev_priv->num_peer_migrated > max_ndp_sessions)
 		goto ref_rel;
 
 	for (i = 0; i < nan_vdev_priv->num_peer_migrated; i++) {
@@ -502,6 +562,32 @@ ref_rel:
 
 	return status;
 }
+
+#if defined(WLAN_FEATURE_NAN) && defined(FEATURE_WLAN_SUPPORT_NAN_STANDARD_MODE)
+QDF_STATUS nan_vdev_delete(struct wlan_objmgr_psoc *psoc)
+{
+	struct nan_psoc_priv_obj *psoc_nan_obj;
+
+	if (!ucfg_nan_is_fw_support_standard_mode(psoc))
+		return QDF_STATUS_SUCCESS;
+
+	psoc_nan_obj = nan_get_psoc_priv_obj(psoc);
+	if (!psoc_nan_obj) {
+		nan_err("psoc_nan_obj is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	if (psoc_nan_obj->cb_obj.nan_vdev_destroy_cb)
+		psoc_nan_obj->cb_obj.nan_vdev_destroy_cb(psoc);
+
+	return QDF_STATUS_SUCCESS;
+}
+#else
+QDF_STATUS nan_vdev_delete(struct wlan_objmgr_psoc *psoc)
+{
+	return QDF_STATUS_SUCCESS;
+}
+#endif
 
 QDF_STATUS nan_set_discovery_state(struct wlan_objmgr_psoc *psoc,
 				   enum nan_disc_state new_state)
@@ -1619,7 +1705,10 @@ static QDF_STATUS nan_handle_schedule_update(
 {
 	struct wlan_objmgr_psoc *psoc;
 	struct nan_psoc_priv_obj *psoc_nan_obj;
-	struct wlan_objmgr_peer *peer;
+	struct wlan_objmgr_peer *peer = NULL;
+	struct qdf_mac_addr peer_ndi_addr;
+	QDF_STATUS status;
+	uint8_t i;
 
 	psoc = wlan_vdev_get_psoc(ind->vdev);
 	if (!psoc) {
@@ -1633,12 +1722,52 @@ static QDF_STATUS nan_handle_schedule_update(
 		return QDF_STATUS_E_NULL_VALUE;
 	}
 
-	peer = wlan_objmgr_get_peer_by_mac(psoc, ind->peer_addr.bytes,
-					   WLAN_NAN_ID);
-	if (peer) {
-		wlan_dp_notify_ndp_channel_info(peer, &ind->ch[0],
-						ind->num_channels);
-		wlan_objmgr_peer_release_ref(peer, WLAN_NAN_ID);
+	/*
+	 * peer_addr in schedule update event is the NMI address.
+	 * NDP peers are stored with NDI address. Map the NMI address
+	 * to the corresponding NDI address via the NDP instance ID,
+	 * then look up the peer using the NDI address.
+	 * Iterate through all NDP instances until a peer is found.
+	 *
+	 * Validate num_ndp_instances against the maximum array size to
+	 * guard against out-of-bounds access on malformed firmware events.
+	 */
+	if (ind->num_ndp_instances > NDP_NUM_INSTANCE_ID ||
+	    0 == ind->num_ndp_instances) {
+		nan_debug("invalid num_ndp_instances %d",
+			  ind->num_ndp_instances);
+		ind->num_ndp_instances = NDP_NUM_INSTANCE_ID;
+	}
+
+	for (i = 0; i < ind->num_ndp_instances; i++) {
+		status = nan_get_peer_ndi_addr_by_id(ind->vdev,
+						     ind->ndp_instances[i],
+						     &peer_ndi_addr);
+		if (QDF_IS_STATUS_ERROR(status)) {
+			nan_debug("Failed to get NDI addr for ndp_instance: %d",
+				  ind->ndp_instances[i]);
+			continue;
+		}
+
+		if (qdf_is_macaddr_zero(&peer_ndi_addr)) {
+			nan_debug("Zero NDI addr for ndp_instance: %d",
+				  ind->ndp_instances[i]);
+			continue;
+		}
+
+		peer = wlan_objmgr_get_peer_by_mac(psoc,
+						   peer_ndi_addr.bytes,
+						   WLAN_NAN_ID);
+		if (peer) {
+			wlan_dp_notify_ndp_channel_info(peer,
+							&ind->ch[0],
+							ind->num_channels);
+			wlan_objmgr_peer_release_ref(peer, WLAN_NAN_ID);
+			break;
+		}
+
+		nan_debug("Peer not found for NDI: " QDF_MAC_ADDR_FMT,
+			  QDF_MAC_ADDR_REF(peer_ndi_addr.bytes));
 	}
 
 	ndi_update_ndp_session(ind->vdev, &ind->peer_addr, &ind->ch[0]);
@@ -1981,6 +2110,16 @@ QDF_STATUS nan_discovery_pre_enable(struct wlan_objmgr_pdev *pdev,
 
 	nan_handle_emlsr_concurrency(psoc, true);
 
+	/*
+	 * Record concurrency teardown stats for all connected TDLS peers
+	 * before initiating the teardown due to NAN enable.
+	 */
+	wlan_tdls_stats_record_peers_teardown(
+		psoc, WLAN_UMAC_VDEV_ID_MAX,
+		policy_mgr_is_mcc_on_any_sta_vdev(psoc) ?
+			TDLS_STATS_REASON_CONC_DIFF_BAND :
+			TDLS_STATS_REASON_CONC_SAME_BAND);
+
 	/* Try to teardown TDLS links, but do not wait */
 	status = ucfg_tdls_teardown_links(psoc);
 	if (QDF_IS_STATUS_ERROR(status)) {
@@ -2066,6 +2205,27 @@ static QDF_STATUS nan_discovery_enable_req(struct nan_enable_req *req)
 	return tx_ops->nan_discovery_req_tx(req, NAN_ENABLE_REQ);
 }
 
+static QDF_STATUS nan_discovery_change_conf_req(
+					struct nan_change_conf_req *req)
+{
+	struct nan_psoc_priv_obj *psoc_nan_obj;
+	struct wlan_nan_tx_ops *tx_ops;
+
+	psoc_nan_obj = nan_get_psoc_priv_obj(req->psoc);
+	if (!psoc_nan_obj) {
+		nan_err("psoc_nan_obj is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	tx_ops = &psoc_nan_obj->tx_ops;
+	if (!tx_ops->nan_discovery_req_tx) {
+		nan_err("NAN Discovery tx op is NULL");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	return tx_ops->nan_discovery_req_tx(req, NAN_CHANGE_CONF_REQ);
+}
+
 static QDF_STATUS nan_discovery_generic_req(struct nan_generic_req *req)
 {
 	struct nan_psoc_priv_obj *psoc_nan_obj;
@@ -2102,6 +2262,9 @@ QDF_STATUS nan_discovery_flush_callback(struct scheduler_msg *msg)
 	case NAN_DISABLE_REQ:
 		psoc = ((struct nan_disable_req *)msg->bodyptr)->psoc;
 		break;
+	case NAN_CHANGE_CONF_REQ:
+		psoc = ((struct nan_change_conf_req *)msg->bodyptr)->psoc;
+		break;
 	case NAN_GENERIC_REQ:
 		psoc = ((struct nan_generic_req *)msg->bodyptr)->psoc;
 		break;
@@ -2135,6 +2298,9 @@ QDF_STATUS nan_discovery_scheduled_handler(struct scheduler_msg *msg)
 		break;
 	case NAN_GENERIC_REQ:
 		status = nan_discovery_generic_req(msg->bodyptr);
+		break;
+	case NAN_CHANGE_CONF_REQ:
+		status = nan_discovery_change_conf_req(msg->bodyptr);
 		break;
 	default:
 		nan_err("Unsupported request type: %d", msg->type);
@@ -2242,19 +2408,17 @@ bool wlan_nan_get_sap_conc_support(struct wlan_objmgr_psoc *psoc)
 		ucfg_is_nan_conc_control_supported(psoc));
 }
 
-bool wlan_nan_is_beamforming_supported(struct wlan_objmgr_psoc *psoc)
+bool nan_is_beamforming_supported(struct wlan_objmgr_psoc *psoc)
 {
-	return ucfg_nan_is_beamforming_supported(psoc);
-}
+	struct nan_psoc_priv_obj *nan_obj = nan_get_psoc_priv_obj(psoc);
 
-/*
- * The NAN Cluster ID is a MAC address that takes a value from
- * 50-6F-9A-01-00-00 to 50-6F-9A-01-FF-FF and is carried in the A3 field of
- * some of the NAN frames. The NAN Cluster ID is randomly chosen by the device
- * that initiates the NAN Cluster.
- */
-#define NAN_CLUSTER_MATCH      "\x50\x6F\x9A\x01"
-#define NAN_CLUSTER_MATCH_SIZE 4
+	if (!nan_obj) {
+		nan_err("nan psoc priv object is NULL");
+		return false;
+	}
+
+	return nan_obj->nan_caps.ndi_txbf_supported;
+}
 
 /**
  * wlan_nan_is_bssid_in_cluster() - to check whether BSSID is a part of NAN
@@ -2905,3 +3069,10 @@ end:
 	wlan_objmgr_vdev_release_ref(vdev, WLAN_NAN_ID);
 	return status;
 }
+
+#if defined(WLAN_FEATURE_NAN) && defined(FEATURE_WLAN_SUPPORT_NAN_STANDARD_MODE)
+bool nan_is_fw_support_standard_mode(struct wlan_objmgr_psoc *psoc)
+{
+	return tgt_nan_is_fw_support_standard_mode(psoc);
+}
+#endif /* FEATURE_WLAN_SUPPORT_NAN_STANDARD_MODE */

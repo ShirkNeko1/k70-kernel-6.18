@@ -119,7 +119,7 @@ void ucfg_reg_restore_cached_channels(struct wlan_objmgr_pdev *pdev)
  *                                               connection flag
  * @pdev: The physical pdev to get keep_6ghz_sta_cli_connection
  *
- * Return: Return true if keep 6ghz sta cli connection set else return flase
+ * Return: Return true if keep 6ghz sta cli connection set else return false
  */
 bool ucfg_reg_get_keep_6ghz_sta_cli_connection(
 					struct wlan_objmgr_pdev *pdev);
@@ -188,14 +188,6 @@ QDF_STATUS ucfg_reg_set_default_country(struct wlan_objmgr_psoc *psoc,
  */
 QDF_STATUS ucfg_reg_set_country(struct wlan_objmgr_pdev *pdev,
 				uint8_t *country);
-
-/**
- * ucfg_reg_reset_country() - Reset the regulatory country to default
- * @psoc: The physical SoC to reset country for
- *
- * Return: QDF_STATUS
- */
-QDF_STATUS ucfg_reg_reset_country(struct wlan_objmgr_psoc *psoc);
 
 /**
  * ucfg_reg_enable_dfs_channels() - Enable the use of DFS channels
@@ -955,4 +947,35 @@ void ucfg_reg_txpb_unregister_callback(struct wlan_objmgr_psoc *psoc)
 {
 }
 #endif
+
+/**
+ * ucfg_reg_disable_unii_1_2a_for_current_cc() - Check if disable of UNII 1 and
+ * 2A bands  applicable to current country
+ *
+ * @pdev: Pointer to pdev
+ *
+ * Return: True if current country is CA else false
+ */
+bool ucfg_reg_disable_unii_1_2a_for_current_cc(struct wlan_objmgr_pdev *pdev);
+
+/**
+ * ucfg_reg_set_disable_unii_1_2a() - apply disable unii 1 and 2A
+ * @pdev: The physical pdev to reduce tx power for
+ * @disable_unii_1_2a: true to disable UNII 1/2A band, false to enable
+ *
+ * This function sets disable_unii_1_2a flag to enable/disable
+ * UNII 1/2A band.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS ucfg_reg_set_disable_unii_1_2a(struct wlan_objmgr_pdev *pdev,
+					  bool disable_unii_1_2a);
+
+/**
+ * ucfg_reg_get_disable_unii_1_2a() - Get disable unii 1 and 2A
+ * @pdev: Pointer to pdev
+ *
+ * Return: disable_unii_1_2a
+ */
+bool ucfg_reg_get_disable_unii_1_2a(struct wlan_objmgr_pdev *pdev);
 #endif

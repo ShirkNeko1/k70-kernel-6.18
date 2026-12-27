@@ -33,6 +33,7 @@
 /**
  * struct mlme_cm_ops: connection manager osif callbacks
  * @mlme_cm_connect_active_notify_cb: Connect active notify callback
+ * @mlme_cm_connect_start_notify_cb: Connect start notify callback
  * @mlme_cm_connect_complete_cb: Connect done callback
  * @vdev: vdev pointer
  * @rsp: connect response
@@ -72,6 +73,13 @@
  * @mlme_cm_link_reconfig_notify_cb:
  * @vdev: vdev object
  *
+ * @mlme_cm_mgmt_tx_status_cb: callback to indicate mgmt frame tx status
+ * @vdev: vdev pointer
+ * @cookie: nl80211 cookie for mgmt tx status
+ * @buf: management frame buffer
+ * @len: frame length
+ * @ack: true if acked by peer
+ *
  * @mlme_cm_roam_start_cb: Roam start callback
  * @vdev: vdev pointer
  *
@@ -92,6 +100,9 @@
  *
  * @mlme_cm_roam_connect_complete_cb: Roam complete cb
  * @vdev: vdev object
+ *
+ * @mlme_cm_reset_scan_reject_params_cb: Reset scan reject params cb
+ * @vdev: vdev pointer
  *
  * @mlme_cm_ft_preauth_cmpl_cb: Roam ft preauth complete cb
  * @vdev: vdev pointer
@@ -121,6 +132,7 @@
  */
 struct mlme_cm_ops {
 	void (*mlme_cm_connect_active_notify_cb)(uint8_t vdev_id);
+	void (*mlme_cm_connect_start_notify_cb)(uint8_t vdev_id);
 	QDF_STATUS (*mlme_cm_connect_complete_cb)(
 					struct wlan_objmgr_vdev *vdev,
 					struct wlan_cm_connect_resp *rsp);
@@ -147,6 +159,11 @@ struct mlme_cm_ops {
 					   enum wlan_crypto_cipher_type cipher_type);
 	QDF_STATUS (*mlme_cm_link_reconfig_notify_cb)(
 					struct wlan_objmgr_vdev *vdev);
+	QDF_STATUS (*mlme_cm_mgmt_tx_status_cb)(struct wlan_objmgr_vdev *vdev,
+						uint64_t cookie,
+						const uint8_t *buf,
+						uint32_t len,
+						bool ack);
 #ifdef WLAN_FEATURE_ROAM_OFFLOAD
 	QDF_STATUS (*mlme_cm_roam_start_cb)(struct wlan_objmgr_vdev *vdev);
 	QDF_STATUS (*mlme_cm_roam_abort_cb)(struct wlan_objmgr_vdev *vdev);
@@ -158,6 +175,7 @@ struct mlme_cm_ops {
 					 uint8_t idx);
 	QDF_STATUS (*mlme_cm_roam_connect_complete_cb)
 					(struct wlan_objmgr_vdev *vdev);
+	QDF_STATUS (*mlme_cm_reset_scan_reject_params_cb)(struct wlan_objmgr_vdev *vdev);
 #endif
 #ifdef WLAN_FEATURE_PREAUTH_ENABLE
 	QDF_STATUS (*mlme_cm_ft_preauth_cmpl_cb)(
@@ -769,6 +787,15 @@ QDF_STATUS mlme_cm_connect_req(struct wlan_objmgr_vdev *vdev,
 void mlme_cm_osif_connect_active_notify(uint8_t vdev_id);
 
 /**
+ * mlme_cm_osif_connect_start_notify() - CNX manager ext connect start
+ * notification.
+ * @vdev_id: VDEV ID
+ *
+ * Return: void
+ */
+void mlme_cm_osif_connect_start_notify(uint8_t vdev_id);
+
+/**
  * mlme_cm_connect_complete_ind() - Connection manager ext connect complete
  * indication
  * @vdev: VDEV object
@@ -890,14 +917,6 @@ QDF_STATUS mlme_ext_hdl_get_acs_in_progress(struct wlan_objmgr_vdev *vdev,
 QDF_STATUS mlme_cm_osif_connect_complete(struct wlan_objmgr_vdev *vdev,
 					 struct wlan_cm_connect_resp *rsp);
 
-/*
- * mlme_cm_osif_roam_connect_complete() - Roaming complete resp to osif
- * @vdev: pointer to vdev object
- *
- * Return: QDF_STATUS
- */
-QDF_STATUS mlme_cm_osif_roam_connect_complete(struct wlan_objmgr_vdev *vdev);
-
 /**
  * mlme_cm_osif_failed_candidate_ind() - Failed Candidate indication to osif
  * @vdev: vdev pointer
@@ -996,6 +1015,22 @@ QDF_STATUS mlme_cm_osif_send_keys(struct wlan_objmgr_vdev *vdev,
  */
 QDF_STATUS mlme_cm_osif_link_reconfig_notify(struct wlan_objmgr_vdev *vdev);
 
+/**
+ * mlme_cm_osif_mgmt_tx_status() - OSIF indication for mgmt tx status
+ * @vdev: vdev pointer
+ * @cookie: cookie from userspace mgmt-tx request
+ * @buf: management frame buffer
+ * @len: buffer length
+ * @ack: whether FW reports ACK success
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS mlme_cm_osif_mgmt_tx_status(struct wlan_objmgr_vdev *vdev,
+				       uint64_t cookie,
+				       const uint8_t *buf,
+				       uint32_t len,
+				       bool ack);
+
 #ifdef WLAN_FEATURE_ROAM_OFFLOAD
 /**
  * mlme_cm_osif_roam_start_ind() - osif Roam start indication
@@ -1043,6 +1078,28 @@ QDF_STATUS
 mlme_cm_osif_roam_get_scan_params(struct wlan_objmgr_vdev *vdev,
 				  struct element_info *scan_ie,
 				  enum dot11_mode_filter *dot11mode_filter);
+
+/*
+ * mlme_cm_osif_roam_connect_complete() - Roaming complete resp to osif
+ * @vdev: pointer to vdev object
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS mlme_cm_osif_roam_connect_complete(struct wlan_objmgr_vdev *vdev);
+
+/**
+ * mlme_cm_osif_reset_scan_reject_params - osif reset scan reject params
+ * @vdev: vdev pointer
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS mlme_cm_osif_reset_scan_reject_params(struct wlan_objmgr_vdev *vdev);
+#else
+static inline QDF_STATUS
+mlme_cm_osif_roam_connect_complete(struct wlan_objmgr_vdev *vdev)
+{
+	return QDF_STATUS_SUCCESS;
+}
 #endif
 
 #ifdef WLAN_FEATURE_PREAUTH_ENABLE

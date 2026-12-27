@@ -50,7 +50,7 @@ struct hif_execution_ops {
  * struct hif_exec_context - only ever allocated as a subtype eg.
  *					hif_tasklet_exec_context
  *
- * @sched_ops: HIF executon ops
+ * @sched_ops: HIF execution ops
  * @hif: HIF context
  * @numirq: number of IRQs
  * @irq: irq handle corresponding to hw block
@@ -90,6 +90,7 @@ struct hif_execution_ops {
  * @total_irq_time: total time this group spent in irq/softirq processing
  *			in nanoseconds
  * @ksoftirqd_time: total time this group spent in ksoftirqd processing in ns
+ * @dal_napi_scheduled: A bit mask indicating NAPI on DAL rings is scheduled
  */
 struct hif_exec_context {
 	struct hif_execution_ops *sched_ops;
@@ -112,8 +113,8 @@ struct hif_exec_context {
 	uint64_t tstamp;
 
 	uint8_t cpu;
-	struct qca_napi_stat stats[NR_CPUS];
-	bool inited;
+	struct qca_napi_stat stats[QDF_MAX_AVAILABLE_CPU];
+	qdf_atomic_t inited;
 	bool configured;
 	bool irq_requested;
 	bool irq_enabled;
@@ -123,18 +124,23 @@ struct hif_exec_context {
 	bool force_break;
 #if defined(FEATURE_IRQ_AFFINITY) || defined(HIF_CPU_PERF_AFFINE_MASK) || \
 	defined(HIF_CPU_CLEAR_AFFINITY) || \
+	defined(WLAN_DP_AFFINITY_OVERRIDE_FEATURE) || \
 	defined(WLAN_DP_LOAD_BALANCE_SUPPORT)
 	qdf_cpu_mask new_cpu_mask[HIF_MAX_GRP_IRQ];
 #endif
 #if defined(FEATURE_IRQ_AFFINITY) || \
-	defined(WLAN_DP_LOAD_BALANCE_SUPPORT)
+	defined(WLAN_DP_LOAD_BALANCE_SUPPORT) || \
+	defined(WLAN_DP_AFFINITY_OVERRIDE_FEATURE)
 	qdf_atomic_t force_napi_complete;
 #endif
 	unsigned long long irq_disabled_start_time;
 #ifdef WLAN_DP_LOAD_BALANCE_SUPPORT
 	uint64_t irq_start_time;
-	uint64_t total_irq_time[NR_CPUS];
-	uint64_t ksoftirqd_time[NR_CPUS];
+	uint64_t total_irq_time[QDF_MAX_AVAILABLE_CPU];
+	uint64_t ksoftirqd_time[QDF_MAX_AVAILABLE_CPU];
+#endif
+#ifdef FEATURE_DAL_DP_SUPPORT
+	unsigned long dal_napi_scheduled;
 #endif
 };
 
@@ -189,6 +195,18 @@ irqreturn_t hif_ext_group_interrupt_handler(int irq, void *context);
 struct hif_exec_context *hif_exec_get_ctx(struct hif_opaque_softc *hif,
 					  uint8_t id);
 void hif_exec_kill(struct hif_opaque_softc *scn);
+
+#ifdef FEATURE_NAPI
+QDF_STATUS hif_exec_set_threaded_napi(struct hif_opaque_softc *hif_ctx,
+				      uint8_t grp_id, bool enable);
+#else
+static inline QDF_STATUS
+hif_exec_set_threaded_napi(struct hif_opaque_softc *hif_ctx, uint8_t grp_id,
+			   bool enable)
+{
+	return QDF_STATUS_SUCCESS;
+}
+#endif /* FEATURE_NAPI */
 
 #if defined(HIF_CPU_PERF_AFFINE_MASK) || defined(FEATURE_IRQ_AFFINITY)
 /**

@@ -144,14 +144,6 @@ bool reg_is_us_alpha2(uint8_t *alpha2)
 	return false;
 }
 
-bool reg_is_etsi_alpha2(uint8_t *alpha2)
-{
-	if ((alpha2[0] == 'G') && (alpha2[1] == 'B'))
-		return true;
-
-	return false;
-}
-
 static QDF_STATUS reg_set_non_offload_country(struct wlan_objmgr_pdev *pdev,
 					      struct set_country *cc)
 {
@@ -638,6 +630,107 @@ vlp_support_check:
 	reg_err_rl("AP power type = %d, not supported", ap_pwr_type);
 	return QDF_STATUS_E_NOSUPPORT;
 }
+
+static bool
+reg_is_6g_power_type_supp_for_bonded_channel(
+			struct wlan_objmgr_pdev *pdev,
+			qdf_freq_t freq, enum phy_ch_width chwidth,
+			qdf_freq_t cen320_freq,
+			enum reg_6g_ap_type pwr_type_6g)
+{
+	const struct bonded_channel_freq *bonded_freq;
+	qdf_freq_t start_freq;
+	enum channel_enum chan_idx;
+
+	bonded_freq = wlan_reg_get_bonded_chan_entry(freq, chwidth,
+						     cen320_freq);
+	if (!bonded_freq)
+		return false;
+
+	/* Validate frequency range */
+	if (bonded_freq->end_freq < bonded_freq->start_freq ||
+	    !bonded_freq->end_freq || !bonded_freq->start_freq) {
+		reg_debug_rl("invalid bonded freq range: start=%d end=%d",
+			     bonded_freq->start_freq,
+			     bonded_freq->end_freq);
+		return false;
+	}
+
+	for (start_freq = bonded_freq->start_freq;
+			start_freq <= bonded_freq->end_freq;) {
+		chan_idx = reg_get_chan_enum_for_freq(start_freq);
+		if (chan_idx == INVALID_CHANNEL) {
+			reg_debug_rl("invalid freq %d", start_freq);
+
+			return false;
+		}
+		if (QDF_IS_STATUS_ERROR(
+			reg_check_if_6g_pwr_type_supp_for_chan(
+					pdev, pwr_type_6g, chan_idx))) {
+			reg_debug_rl("AP power type = %d is not supp by freq %d",
+				     pwr_type_6g, start_freq);
+			return false;
+		}
+
+		start_freq += BW_20_MHZ;
+	}
+
+	return true;
+}
+
+QDF_STATUS
+reg_get_best_6g_power_type_for_bw(struct wlan_objmgr_psoc *psoc,
+				  struct wlan_objmgr_pdev *pdev,
+				  enum reg_6g_ap_type *best_pwr_type_6g,
+				  enum reg_6g_ap_type ap_pwr_type,
+				  uint32_t chan_freq,
+				  qdf_freq_t cen320_freq,
+				  enum phy_ch_width chwidth)
+{
+	QDF_STATUS status;
+	enum reg_6g_ap_type selected_pwr_type_6g = ap_pwr_type;
+
+	reg_debug("ap_pwr_type %d chan_freq %d, chwidth %d cen320 %d",
+		  ap_pwr_type, chan_freq, chwidth, cen320_freq);
+	status = reg_get_best_6g_power_type(psoc, pdev, &selected_pwr_type_6g,
+					    ap_pwr_type, chan_freq);
+	if (QDF_IS_STATUS_ERROR(status))
+		return status;
+
+	if (reg_get_bw_value(chwidth) <= 20 ||
+	    selected_pwr_type_6g == REG_VERY_LOW_POWER_AP) {
+		*best_pwr_type_6g = selected_pwr_type_6g;
+		reg_debug("AP power type = %d, selected power type = %d",
+			  ap_pwr_type, *best_pwr_type_6g);
+		return QDF_STATUS_SUCCESS;
+	}
+
+	/* If BW > 20Mhz and non-vlp, to check the bonded channel support
+	 * the selected best 6g ap power type or not.
+	 */
+	if (reg_is_6g_power_type_supp_for_bonded_channel(
+		pdev, chan_freq, chwidth, cen320_freq,
+		selected_pwr_type_6g)) {
+		*best_pwr_type_6g = selected_pwr_type_6g;
+		return QDF_STATUS_SUCCESS;
+	}
+	reg_debug("not all bonded chan supp ap power mode %d, try vlp",
+		  selected_pwr_type_6g);
+
+	selected_pwr_type_6g = REG_VERY_LOW_POWER_AP;
+	if (reg_is_6g_power_type_supp_for_bonded_channel(
+		pdev, chan_freq, chwidth, cen320_freq,
+		selected_pwr_type_6g)) {
+		*best_pwr_type_6g = selected_pwr_type_6g;
+		reg_debug("AP power type = %d, selected power type = %d",
+			  ap_pwr_type, *best_pwr_type_6g);
+		return QDF_STATUS_SUCCESS;
+	}
+
+	reg_debug("not all bonded chan supp ap power mode REG_VERY_LOW_POWER_AP");
+
+	return QDF_STATUS_E_INVAL;
+}
 #else
 QDF_STATUS
 reg_get_best_6g_power_type(struct wlan_objmgr_psoc *psoc,
@@ -645,6 +738,18 @@ reg_get_best_6g_power_type(struct wlan_objmgr_psoc *psoc,
 			   enum reg_6g_ap_type *pwr_type_6g,
 			   enum reg_6g_ap_type ap_pwr_type,
 			   uint32_t chan_freq)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+QDF_STATUS
+reg_get_best_6g_power_type_for_bw(struct wlan_objmgr_psoc *psoc,
+				  struct wlan_objmgr_pdev *pdev,
+				  enum reg_6g_ap_type *best_pwr_type_6g,
+				  enum reg_6g_ap_type ap_pwr_type,
+				  uint32_t chan_freq,
+				  qdf_freq_t cen320_freq,
+				  enum phy_ch_width chwidth)
 {
 	return QDF_STATUS_SUCCESS;
 }
@@ -1151,6 +1256,8 @@ static void reg_change_pdev_for_config(struct wlan_objmgr_psoc *psoc,
 		psoc_priv_obj->sta_sap_scc_on_indoor_channel;
 	pdev_priv_obj->p2p_indoor_ch_support =
 		psoc_priv_obj->p2p_indoor_ch_support;
+	pdev_priv_obj->enable_social_channels_on_2g_disable =
+		psoc_priv_obj->enable_social_channels_on_2g_disable;
 
 	reg_compute_pdev_current_chan_list(pdev_priv_obj);
 
@@ -1215,6 +1322,8 @@ QDF_STATUS reg_set_config_vars(struct wlan_objmgr_psoc *psoc,
 		config_vars.sta_sap_scc_on_indoor_channel;
 	psoc_priv_obj->p2p_indoor_ch_support =
 		config_vars.p2p_indoor_ch_support;
+	psoc_priv_obj->enable_social_channels_on_2g_disable =
+		config_vars.enable_social_channels_on_2g_disable;
 
 	reg_set_afc_vars(psoc_priv_obj, &config_vars);
 
@@ -1322,6 +1431,13 @@ QDF_STATUS reg_set_curr_country(struct wlan_regulatory_psoc_priv_obj *soc_reg,
 	uint8_t phy_num;
 	struct set_country country_code;
 	QDF_STATUS status;
+
+	/* Validate firmware num_phy to prevent out-of-bounds writes. */
+	if (regulat_info->num_phy > PSOC_MAX_PHY_REG_CAP) {
+		reg_err("psoc %u: num_phy %u exceeds PSOC_MAX_PHY_REG_CAP",
+			wlan_psoc_get_id(psoc), regulat_info->num_phy);
+		return QDF_STATUS_E_INVAL;
+	}
 
 	/*
 	 * During SSR/WLAN restart ignore master channel list
@@ -1458,3 +1574,118 @@ reg_is_indoor_ap_detected(struct wlan_objmgr_pdev *pdev)
 	return pdev_priv_obj->is_indoor_ap_found;
 }
 #endif
+
+bool reg_disable_unii_1_2a_for_current_cc(struct wlan_objmgr_pdev *pdev)
+{
+	struct wlan_objmgr_psoc *psoc;
+	struct wlan_regulatory_psoc_priv_obj *psoc_priv_obj;
+
+	psoc = wlan_pdev_get_psoc(pdev);
+	if (!psoc) {
+		reg_err("psoc is NULL");
+		return false;
+	}
+
+	psoc_priv_obj = reg_get_psoc_obj(psoc);
+	if (!IS_VALID_PSOC_REG_OBJ(psoc_priv_obj)) {
+		reg_err("psoc reg component is NULL");
+		return false;
+	}
+
+	if (psoc_priv_obj->cur_country[0] == 'C' &&
+	    psoc_priv_obj->cur_country[1] == 'A')
+		return true;
+
+	return false;
+}
+
+QDF_STATUS reg_set_disable_unii_1_2a(struct wlan_objmgr_pdev *pdev,
+				     bool disable_unii_1_2a)
+{
+	struct wlan_regulatory_pdev_priv_obj *pdev_priv_obj;
+	struct wlan_regulatory_psoc_priv_obj *psoc_priv_obj;
+	struct wlan_objmgr_psoc *psoc;
+
+	pdev_priv_obj = reg_get_pdev_obj(pdev);
+	if (!IS_VALID_PDEV_REG_OBJ(pdev_priv_obj)) {
+		reg_err("pdev reg component is NULL");
+		return QDF_STATUS_E_INVAL;
+	}
+
+	if (pdev_priv_obj->disable_unii_1_2a == disable_unii_1_2a) {
+		reg_debug("same disable UNII 1 and 2A set already %d",
+			  disable_unii_1_2a);
+		return QDF_STATUS_SUCCESS;
+	}
+
+	reg_debug("set disable_unii_1_2a: %d", disable_unii_1_2a);
+
+	psoc = wlan_pdev_get_psoc(pdev);
+	if (!psoc) {
+		reg_err("psoc is NULL");
+		return QDF_STATUS_E_INVAL;
+	}
+
+	psoc_priv_obj = reg_get_psoc_obj(psoc);
+	if (!IS_VALID_PSOC_REG_OBJ(psoc_priv_obj)) {
+		reg_err("psoc reg component is NULL");
+		return QDF_STATUS_E_INVAL;
+	}
+
+	psoc_priv_obj->disable_unii_1_2a = disable_unii_1_2a;
+	pdev_priv_obj->disable_unii_1_2a = disable_unii_1_2a;
+
+	return QDF_STATUS_SUCCESS;
+}
+
+bool reg_get_disable_unii_1_2a(struct wlan_objmgr_pdev *pdev)
+{
+	struct wlan_regulatory_pdev_priv_obj *pdev_priv_obj;
+
+	pdev_priv_obj = reg_get_pdev_obj(pdev);
+	if (!IS_VALID_PDEV_REG_OBJ(pdev_priv_obj)) {
+		reg_err("pdev reg component is NULL");
+		return false;
+	}
+
+	return pdev_priv_obj->disable_unii_1_2a;
+}
+
+#ifdef WLAN_FEATURE_11BE
+static enum behav_limit
+reg_get_behav_limit_from_11be_phymode(enum wlan_phymode phymode)
+{
+	switch (phymode) {
+	case WLAN_PHYMODE_11BEG_EHT40PLUS:
+		return BEHAV_BW40_LOW_PRIMARY;
+	case WLAN_PHYMODE_11BEG_EHT40MINUS:
+		return BEHAV_BW40_HIGH_PRIMARY;
+	default:
+		return BEHAV_NONE;
+	}
+}
+#else
+static enum behav_limit
+reg_get_behav_limit_from_11be_phymode(enum wlan_phymode phymode)
+{
+	return BEHAV_NONE;
+}
+#endif
+
+enum behav_limit
+reg_get_behav_limit_from_phymode(enum wlan_phymode phymode)
+{
+	switch (phymode) {
+	case WLAN_PHYMODE_11NG_HT40PLUS:
+	case WLAN_PHYMODE_11AC_VHT40PLUS_2G:
+	case WLAN_PHYMODE_11AXG_HE40PLUS:
+		return BEHAV_BW40_LOW_PRIMARY;
+	case WLAN_PHYMODE_11NG_HT40MINUS:
+	case WLAN_PHYMODE_11AC_VHT40MINUS_2G:
+	case WLAN_PHYMODE_11AC_VHT80_80:
+	case WLAN_PHYMODE_11AXA_HE80_80:
+		return BEHAV_BW80_PLUS;
+	default:
+		return reg_get_behav_limit_from_11be_phymode(phymode);
+	}
+}

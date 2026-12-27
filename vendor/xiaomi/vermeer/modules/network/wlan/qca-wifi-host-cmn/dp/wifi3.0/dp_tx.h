@@ -99,6 +99,7 @@ void dp_tx_update_eapol_comp_status_stats(struct dp_soc *soc,
 #define DP_TX_DESC_FLAG_SPECIAL         0x80000
 #define DP_TX_DESC_FLAG_BCAST           0x100000
 #define DP_TX_DESC_FLAG_OPT_DP_CTRL           0x200000
+#define DP_TX_DESC_FLAG_REAPED		0x400000
 
 #define DP_TX_EXT_DESC_FLAG_METADATA_VALID 0x1
 
@@ -249,6 +250,13 @@ struct dp_tx_queue {
  * @is_s_vlan: Outer VLAN tag is present in the packet header
  * @is_c_vlan: Inner VLAN tag is present in the packet header
  * @l4_dport: destination port
+ * @is_unicast: whether unicast frame or not
+ * @frame_type: 802.11 frame type
+ * @is_custom_txpt_sel_valid: is custom_txpt_classif_info_sel valid
+ * @custom_txpt_classify_info_sel: Txpt classify info index override
+ * @is_custom_flow_sel_valid: is custom_flow_sel valid
+ * @custom_flow_sel: custom flow selection
+ * @orig_nbuf: Original nbuf
  *
  * This structure holds the complete MSDU information needed to program the
  * Hardware TCL and MSDU extension descriptors for different frame types
@@ -299,6 +307,13 @@ struct dp_tx_msdu_info_s {
 	uint8_t is_s_vlan;
 	uint8_t is_c_vlan;
 	uint16_t l4_dport;
+	bool is_custom_txpt_sel_valid;
+	uint8_t custom_txpt_classify_info_sel;
+	bool is_custom_flow_sel_valid;
+	uint8_t custom_flow_sel;
+#endif
+#ifdef DP_FEATURE_TX_PAGE_POOL
+	qdf_nbuf_t orig_nbuf;
 #endif
 };
 
@@ -658,6 +673,97 @@ QDF_STATUS dp_tso_soc_detach(struct cdp_soc_t *txrx_soc);
 qdf_nbuf_t dp_tx_send(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 		      qdf_nbuf_t nbuf);
 
+#ifdef DRIVER_PASSTHRU_MODE
+/**
+ * dp_tx_send_passthru() - Simplified TX send function for passthrough mode
+ * @soc_hdl: CDP SoC handle
+ * @vdev_id: Virtual device ID
+ * @nbuf: Network buffer to transmit
+ *
+ * This is a simplified version of dp_tx_send() specifically designed for
+ * passthrough mode. It eliminates many checks and processing steps that
+ * are not needed in passthrough mode.
+ *
+ * Return: Network buffer on error, NULL on success
+ */
+qdf_nbuf_t dp_tx_send_passthru(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
+			       qdf_nbuf_t nbuf);
+
+/**
+ * dp_tx_comp_process_desc_passthru() - Process tx descriptor and free
+ *  associated nbuf
+ * @soc: DP Soc handle
+ * @desc: software Tx descriptor
+ * @ts: Tx completion status from HAL/HTT descriptor
+ * @txrx_peer: DP peer context
+ *
+ * Return: none
+ */
+void dp_tx_comp_process_desc_passthru(struct dp_soc *soc,
+				      struct dp_tx_desc_s *desc,
+				      struct hal_tx_completion_status *ts,
+				      struct dp_txrx_peer *txrx_peer);
+
+/**
+ * dp_tx_comp_process_tx_status_passthru() - Process TX completion status
+ * in passthrough mode
+ * @soc: DP soc handle
+ * @tx_desc: TX descriptor
+ * @ts: TX completion status from HAL
+ * @txrx_peer: DP peer handle
+ * @ring_id: Completion ring ID
+ *
+ * This is a streamlined version of dp_tx_comp_process_tx_status() optimized
+ * for passthrough mode. It skips various statistics collection and monitoring
+ * functions to reduce processing overhead.
+ *
+ * Return: None
+ */
+void dp_tx_comp_process_tx_status_passthru(struct dp_soc *soc,
+					   struct dp_tx_desc_s *tx_desc,
+					   struct hal_tx_completion_status *ts,
+					   struct dp_txrx_peer *txrx_peer,
+					   uint8_t ring_id);
+
+static inline
+void dp_tx_comp_process_tx_status_n_desc_wrapper(struct dp_soc *soc,
+						 struct dp_vdev *vdev,
+						 struct dp_tx_desc_s *tx_desc,
+						 struct hal_tx_completion_status *ts,
+						 struct dp_txrx_peer *txrx_peer,
+						 uint8_t ring_id)
+{
+	if (qdf_unlikely(vdev && vdev->opmode == wlan_op_mode_passthru)) {
+		dp_tx_comp_process_tx_status_passthru(soc, tx_desc, ts,
+						      txrx_peer, ring_id);
+		dp_tx_comp_process_desc_passthru(soc, tx_desc, ts, txrx_peer);
+		return;
+	}
+
+	dp_tx_comp_process_tx_status(soc, tx_desc, ts, txrx_peer, ring_id);
+	dp_tx_comp_process_desc(soc, tx_desc, ts, txrx_peer);
+}
+#else
+static inline
+qdf_nbuf_t dp_tx_send_passthru(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
+			       qdf_nbuf_t nbuf)
+{
+	return nbuf;
+}
+
+static inline
+void dp_tx_comp_process_tx_status_n_desc_wrapper(struct dp_soc *soc,
+						 struct dp_vdev *vdev,
+						 struct dp_tx_desc_s *tx_desc,
+						 struct hal_tx_completion_status *ts,
+						 struct dp_txrx_peer *txrx_peer,
+						 uint8_t ring_id)
+{
+	dp_tx_comp_process_tx_status(soc, tx_desc, ts, txrx_peer, ring_id);
+	dp_tx_comp_process_desc(soc, tx_desc, ts, txrx_peer);
+}
+#endif
+
 /**
  * dp_tx_send_vdev_id_check() - Transmit a frame on a given VAP in special
  *      case to avoid check in per-packet path.
@@ -772,6 +878,28 @@ dp_tx_send_msdu_multiple(struct dp_vdev *vdev, qdf_nbuf_t nbuf,
 qdf_nbuf_t dp_tx_send_msdu_multiple(struct dp_vdev *vdev, qdf_nbuf_t nbuf,
 				    struct dp_tx_msdu_info_s *msdu_info);
 #endif
+
+#if defined(DP_TRAFFIC_END_INDICATION) && defined(WLAN_SUPPORT_LAPB)
+/**
+ * dp_trigger_traffic_end_indication - Trigger traffic end for TWT SP
+ * @soc: DP soc reference
+ * @vdev_id: vdev id
+ * @mac_addr: Peer mac address
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+dp_trigger_traffic_end_indication(struct cdp_soc_t *soc, uint8_t vdev_id,
+				  struct qdf_mac_addr *mac_addr);
+#else
+static inline QDF_STATUS
+dp_trigger_traffic_end_indication(struct cdp_soc_t *soc, uint8_t vdev_id,
+				  struct qdf_mac_addr *mac_addr)
+{
+	return QDF_STATUS_SUCCESS;
+}
+#endif
+
 #ifdef FEATURE_WLAN_TDLS
 /**
  * dp_tx_non_std() - Allow the control-path SW to send data frames
@@ -1104,7 +1232,12 @@ static inline void dp_tx_get_queue(struct dp_vdev *vdev,
 static inline void dp_tx_get_queue(struct dp_vdev *vdev,
 				   qdf_nbuf_t nbuf, struct dp_tx_queue *queue)
 {
-	queue->ring_id = qdf_get_cpu();
+	struct dp_soc *soc = vdev->pdev->soc;
+
+	if (qdf_unlikely(!soc->num_tcl_data_rings))
+		queue->ring_id = 0;
+	else
+		queue->ring_id = qdf_get_cpu() % soc->num_tcl_data_rings;
 	queue->desc_pool_id = queue->ring_id;
 }
 #endif
@@ -1150,6 +1283,21 @@ static inline void dp_tx_get_queue(struct dp_vdev *vdev,
 				  vdev->pdev->soc->num_tcl_data_rings);
 }
 #elif defined(IPA_OFFLOAD)
+#ifdef CONFIG_MDM_PLATFORM
+static inline void dp_tx_get_queue(struct dp_vdev *vdev,
+				   qdf_nbuf_t nbuf, struct dp_tx_queue *queue)
+{
+	/* get flow id */
+	queue->desc_pool_id = DP_TX_GET_DESC_POOL_ID(vdev);
+	if (vdev->pdev->soc->wlan_cfg_ctx->ipa_enabled &&
+	    !wlan_ipa_config_is_opt_wifi_dp_enabled() &&
+	    vdev->pdev->soc->num_embedded_tx_paths == 1)
+		queue->ring_id = DP_TX_GET_RING_ID(vdev);
+	else
+		queue->ring_id = (qdf_nbuf_get_queue_mapping(nbuf) %
+					vdev->pdev->soc->num_embedded_tx_paths);
+}
+#else
 static inline void dp_tx_get_queue(struct dp_vdev *vdev,
 				   qdf_nbuf_t nbuf, struct dp_tx_queue *queue)
 {
@@ -1162,6 +1310,7 @@ static inline void dp_tx_get_queue(struct dp_vdev *vdev,
 		queue->ring_id = (qdf_nbuf_get_queue_mapping(nbuf) %
 					vdev->pdev->soc->num_tcl_data_rings);
 }
+#endif
 #elif defined(WLAN_SUPPORT_LAPB)
 static inline void dp_tx_get_queue(struct dp_vdev *vdev,
 				   qdf_nbuf_t nbuf, struct dp_tx_queue *queue)
@@ -1834,6 +1983,25 @@ QDF_STATUS dp_set_tsf_ul_delay_report(struct cdp_soc_t *soc_hdl,
  */
 QDF_STATUS dp_get_uplink_delay(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 			       uint32_t *val);
+
+/**
+ * dp_txrx_enable_ul_delay() - Enable UL delay calculation
+ * @soc_hdl: cdp soc pointer
+ * @vdev_id: vdev id
+ * @enable: 0 - disable, 1 - enable
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS dp_txrx_enable_ul_delay(struct cdp_soc_t *soc_hdl,
+				   uint8_t vdev_id, bool enable);
+
+/**
+ * dp_tx_average_ul_delay() - calculate average ul delay
+ * @vdev: vdev handle
+ * @client: ul delay for client_id
+ * @val: pointer to store average delay
+ */
+int dp_tx_average_ul_delay(struct dp_vdev *vdev, uint8_t client, uint32_t *val);
 #endif /* WLAN_FEATURE_TSF_UPLINK_TSF */
 
 #ifdef WLAN_TRACEPOINTS
@@ -2017,13 +2185,13 @@ bool dp_tx_desc_set_ktimestamp(struct dp_vdev *vdev,
  *
  * @vdev: dp vdev
  * @index: index to decide offset in payload
- * @time: timestamp to add in data payload
+ * @qtime: timestamp to add in data payload
  * @nbuf: network buffer
  *
  * Return: none
  */
 void dp_pkt_add_timestamp(struct dp_vdev *vdev,
-			  enum qdf_pkt_timestamp_index index, uint64_t time,
+			  enum qdf_pkt_timestamp_index index, uint64_t qtime,
 			  qdf_nbuf_t nbuf);
 /**
  * dp_pkt_get_timestamp() - get current system time
@@ -2034,7 +2202,7 @@ void dp_pkt_add_timestamp(struct dp_vdev *vdev,
  */
 void dp_pkt_get_timestamp(uint64_t *time);
 #else
-#define dp_pkt_add_timestamp(vdev, index, time, nbuf)
+#define dp_pkt_add_timestamp(vdev, index, qtime, nbuf)
 
 static inline
 void dp_pkt_get_timestamp(uint64_t *time)
@@ -2758,7 +2926,6 @@ static inline
 void dp_tx_msdu_info_set_eth_type_fields(struct dp_tx_msdu_info_s *msdu_info,
 					 uint16_t eth_type)
 {
-	dp_err("%s-%d eth_type 0x%x", __func__, __LINE__, eth_type);
 	msdu_info->l3_type = eth_type;
 	msdu_info->type_or_length = eth_type > 0x600 ? 1 : 0;
 
@@ -2797,4 +2964,113 @@ void dp_tx_msdu_info_set_eth_type_fields(struct dp_tx_msdu_info_s *msdu_info,
 {
 }
 #endif /* !CONFIG_BORON */
+
+#ifndef WLAN_SOFTUMAC_SUPPORT
+#ifdef DP_TX_COMP_RING_DESC_SANITY_CHECK
+void
+dp_tx_comp_reset_stale_entry_detection(struct dp_soc *soc, uint32_t ring_num);
+
+QDF_STATUS
+dp_tx_comp_stale_entry_handle(struct dp_soc *soc, uint32_t ring_num,
+			      QDF_STATUS status);
+#else
+static inline void
+dp_tx_comp_reset_stale_entry_detection(struct dp_soc *soc, uint32_t ring_num)
+{
+}
+
+static inline QDF_STATUS
+dp_tx_comp_stale_entry_handle(struct dp_soc *soc, uint32_t ring_num,
+			      QDF_STATUS status)
+{
+	return QDF_STATUS_SUCCESS;
+}
+#endif /* DP_TX_COMP_RING_DESC_SANITY_CHECK */
+#endif /* WLAN_SOFTUMAC_SUPPORT */
+
+#ifdef FEATURE_DAL_DP_SUPPORT
+/**
+ * dp_tx_hw_enqueue_post_process() - Handle post-processing after hw_enqueue
+ * @soc: DP SOC handle
+ * @vdev: DP VDEV handle
+ * @tx_desc: TX descriptor
+ * @msdu_info: MSDU information
+ * @hw_enqueue_result: Result from hw_enqueue operation
+ *
+ * This function handles both success and failure cases after TX hw_enqueue.
+ * It replicates the handling logic that is normally done immediately after
+ * hw_enqueue in the regular TX path, but is needed for DAL flush operations
+ * where the original context has been split across suspend/resume.
+ *
+ * Return: QDF_STATUS_SUCCESS for success, QDF_STATUS_E_FAILURE for failure
+ */
+void dp_tx_hw_enqueue_post_process(struct dp_soc *soc,
+				   struct dp_vdev *vdev,
+				   struct dp_tx_desc_s *tx_desc,
+				   struct dp_tx_msdu_info_s *msdu_info,
+				   int hw_enqueue_result);
+#endif /* FEATURE_DAL_DP_SUPPORT */
+#ifdef DP_FEATURE_TX_PAGE_POOL
+/**
+ * dp_tx_trigger_page_pool_shrink() - Trigger shrink monitor for all vdevs
+ * @soc_hdl: soc handle
+ * @pdev_id: pdev id
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+dp_tx_trigger_page_pool_shrink(struct cdp_soc_t *soc_hdl, uint8_t pdev_id);
+#else
+static inline QDF_STATUS
+dp_tx_trigger_page_pool_shrink(struct cdp_soc_t *soc_hdl, uint8_t pdev_id)
+{
+	return QDF_STATUS_SUCCESS;
+}
+#endif /* DP_FEATURE_TX_PAGE_POOL */
+#ifdef WLAN_FEATURE_RX_SOFTIRQ_TIME_LIMIT
+static inline
+bool dp_tx_comp_loop_pkt_limit_hit(struct dp_soc *soc, int num_reaped,
+				   int max_reap_limit)
+{
+	bool limit_hit = false;
+
+	limit_hit =
+		(num_reaped >= max_reap_limit) ? true : false;
+
+	if (limit_hit)
+		DP_STATS_INC(soc, tx.tx_comp_loop_pkt_limit_hit, 1);
+
+	return limit_hit;
+}
+
+static inline bool dp_tx_comp_enable_eol_data_check(struct dp_soc *soc)
+{
+	return soc->wlan_cfg_ctx->tx_comp_enable_eol_data_check;
+}
+
+static inline int dp_tx_comp_get_loop_pkt_limit(struct dp_soc *soc)
+{
+	struct wlan_cfg_dp_soc_ctxt *cfg = soc->wlan_cfg_ctx;
+
+	return cfg->tx_comp_loop_pkt_limit;
+}
+#else
+static inline
+bool dp_tx_comp_loop_pkt_limit_hit(struct dp_soc *soc, int num_reaped,
+				   int max_reap_limit)
+{
+	return false;
+}
+
+static inline bool dp_tx_comp_enable_eol_data_check(struct dp_soc *soc)
+{
+	return false;
+}
+
+static inline int dp_tx_comp_get_loop_pkt_limit(struct dp_soc *soc)
+{
+	return 0;
+}
+#endif
+
 #endif

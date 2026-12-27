@@ -106,26 +106,6 @@ util_scan_get_ev_reason_name(enum scan_completion_reason reason)
 	return reason_name[reason];
 }
 
-qdf_time_t
-util_get_last_scan_time(struct wlan_objmgr_vdev *vdev)
-{
-	uint8_t pdev_id;
-	struct wlan_scan_obj *scan_obj;
-
-	if (!vdev) {
-		scm_warn("null vdev");
-		QDF_ASSERT(0);
-		return 0;
-	}
-	pdev_id = wlan_scan_vdev_get_pdev_id(vdev);
-	scan_obj = wlan_vdev_get_scan_obj(vdev);
-
-	if (scan_obj)
-		return scan_obj->pdev_info[pdev_id].last_scan_time;
-	else
-		return 0;
-}
-
 #ifdef WLAN_FEATURE_11BE_MLO
 uint32_t util_scan_entry_t2lm_len(struct scan_cache_entry *scan_entry)
 {
@@ -352,6 +332,60 @@ util_scan_get_phymode_11be(struct wlan_objmgr_pdev *pdev,
 			   struct scan_cache_entry *scan_params,
 			   enum wlan_phymode phymode,
 			   uint8_t band_mask)
+{
+	return phymode;
+}
+#endif
+
+#ifdef WLAN_FEATURE_11BN
+static enum wlan_phymode
+util_scan_get_phymode_11bn(struct scan_cache_entry *scan_params,
+			   enum wlan_phymode phymode)
+{
+	if (!util_scan_entry_uhrop(scan_params))
+		return phymode;
+
+	switch (phymode) {
+	case WLAN_PHYMODE_11BEA_EHT20:
+		phymode = WLAN_PHYMODE_11BNA_UHR20;
+		break;
+	case WLAN_PHYMODE_11BEG_EHT20:
+		phymode = WLAN_PHYMODE_11BNG_UHR20;
+		break;
+	case WLAN_PHYMODE_11BEA_EHT40:
+		phymode = WLAN_PHYMODE_11BNA_UHR40;
+		break;
+	case WLAN_PHYMODE_11BEG_EHT40PLUS:
+		phymode = WLAN_PHYMODE_11BNG_UHR40PLUS;
+		break;
+	case WLAN_PHYMODE_11BEG_EHT40MINUS:
+		phymode = WLAN_PHYMODE_11BNG_UHR40MINUS;
+		break;
+	case WLAN_PHYMODE_11BEG_EHT40:
+		phymode = WLAN_PHYMODE_11BNG_UHR40;
+		break;
+	case WLAN_PHYMODE_11BEA_EHT80:
+		phymode = WLAN_PHYMODE_11BNA_UHR80;
+		break;
+	case WLAN_PHYMODE_11BEG_EHT80:
+		phymode = WLAN_PHYMODE_11BNG_UHR80;
+		break;
+	case WLAN_PHYMODE_11BEA_EHT160:
+		phymode = WLAN_PHYMODE_11BNA_UHR160;
+		break;
+	case WLAN_PHYMODE_11BEA_EHT320:
+		phymode = WLAN_PHYMODE_11BNA_UHR320;
+		break;
+	default:
+		break;
+	}
+
+	return phymode;
+}
+#else
+static enum wlan_phymode
+util_scan_get_phymode_11bn(struct scan_cache_entry *scan_params,
+			   enum wlan_phymode phymode)
 {
 	return phymode;
 }
@@ -711,6 +745,8 @@ util_scan_get_phymode_6g(struct wlan_objmgr_pdev *pdev,
 	phymode = util_scan_get_phymode_11be(pdev, scan_params,
 					     phymode, band_mask);
 
+	phymode = util_scan_get_phymode_11bn(scan_params, phymode);
+
 	return phymode;
 }
 
@@ -863,6 +899,8 @@ util_scan_get_phymode_5g(struct wlan_objmgr_pdev *pdev,
 	phymode = util_scan_get_phymode_11be(pdev, scan_params,
 					     phymode, band_mask);
 
+	phymode = util_scan_get_phymode_11bn(scan_params, phymode);
+
 	return phymode;
 }
 
@@ -886,6 +924,32 @@ util_scan_get_phymode_2g_11be(struct scan_cache_entry *scan_params,
 #else
 static enum wlan_phymode
 util_scan_get_phymode_2g_11be(struct scan_cache_entry *scan_params,
+			      enum wlan_phymode  phymode)
+{
+	return phymode;
+}
+#endif
+
+#ifdef WLAN_FEATURE_11BN
+static enum wlan_phymode
+util_scan_get_phymode_2g_11bn(struct scan_cache_entry *scan_params,
+			      enum wlan_phymode  phymode)
+{
+	if (!util_scan_entry_uhrop(scan_params))
+		return phymode;
+
+	if (phymode == WLAN_PHYMODE_11BEG_EHT40PLUS)
+		phymode = WLAN_PHYMODE_11BNG_UHR40PLUS;
+	else if (phymode == WLAN_PHYMODE_11BEG_EHT40MINUS)
+		phymode = WLAN_PHYMODE_11BNG_UHR40MINUS;
+	else
+		phymode = WLAN_PHYMODE_11BNG_UHR20;
+
+	return phymode;
+}
+#else
+static enum wlan_phymode
+util_scan_get_phymode_2g_11bn(struct scan_cache_entry *scan_params,
 			      enum wlan_phymode  phymode)
 {
 	return phymode;
@@ -976,6 +1040,8 @@ util_scan_get_phymode_2g(struct scan_cache_entry *scan_params)
 		phymode = WLAN_PHYMODE_11AXG_HE20;
 
 	phymode = util_scan_get_phymode_2g_11be(scan_params, phymode);
+
+	phymode = util_scan_get_phymode_2g_11bn(scan_params, phymode);
 
 	return phymode;
 }
@@ -1291,6 +1357,51 @@ static void util_scan_parse_eht_ie(struct scan_cache_entry *scan_params,
 }
 #endif
 
+#ifdef WLAN_FEATURE_11BN
+static void util_scan_parse_uhr_ie(struct scan_cache_entry *scan_params,
+				   struct extn_ie_header *extn_ie)
+{
+	switch (extn_ie->ie_extn_id) {
+	case WLAN_EXTN_ELEMID_UHRCAP:
+		scan_params->ie_list.uhrcap = (uint8_t *)extn_ie;
+		break;
+	case WLAN_EXTN_ELEMID_UHROP:
+		scan_params->ie_list.uhrop = (uint8_t *)extn_ie;
+		break;
+	default:
+		break;
+	}
+}
+#else
+static void util_scan_parse_uhr_ie(struct scan_cache_entry *scan_params,
+				   struct extn_ie_header *extn_ie)
+{
+}
+#endif
+
+#ifdef WLAN_FEATURE_11BN_SMD
+/**
+ * util_scan_parse_smd_ie() - Parse SMD Information element
+ * @scan_params: Scan cache entry to populate
+ * @extn_ie: Extension IE header
+ *
+ * Return: void
+ */
+static void util_scan_parse_smd_ie(struct scan_cache_entry *scan_params,
+				   struct extn_ie_header *extn_ie)
+{
+	if (extn_ie->ie_extn_id == WLAN_EXTN_ELEMID_SMD_INFO &&
+	    extn_ie->ie_len >= WLAN_SMD_INFO_IE_MIN_LEN)
+		scan_params->ie_list.smd_info = (uint8_t *)extn_ie;
+}
+#else
+static void
+util_scan_parse_smd_ie(struct scan_cache_entry *scan_params,
+		       struct extn_ie_header *extn_ie)
+{
+}
+#endif
+
 static QDF_STATUS
 util_scan_parse_extn_ie(struct scan_cache_entry *scan_params,
 			struct ie_header *ie)
@@ -1336,9 +1447,230 @@ util_scan_parse_extn_ie(struct scan_cache_entry *scan_params,
 		break;
 	}
 	util_scan_parse_eht_ie(scan_params, extn_ie);
+	util_scan_parse_uhr_ie(scan_params, extn_ie);
+	util_scan_parse_smd_ie(scan_params, extn_ie);
 
 	return QDF_STATUS_SUCCESS;
 }
+
+#ifdef OPLUS_FEATURE_WIFI_VENDOR_FT
+static QDF_STATUS
+util_scan_recreate_vendor_ft_rsn(uint8_t *vendor_ft_rsn, uint8_t *frm)
+{
+	uint8_t len = frm[1];
+	int32_t w;
+	int n, n_cnt;
+	uint32_t keymgmt = 0;
+	uint8_t *ori_pos = frm, *keymgmt_pos = frm;
+	uint8_t pos_len = frm[1];
+
+	/* Check the length once for fixed parts: OUI, type & version */
+	if (len < 2)
+		return QDF_STATUS_E_INVAL;
+
+	frm += 2;
+	/* NB: iswapoui already validated the OUI and type */
+	w = LE_READ_2(frm);
+	if (w != RSN_VERSION)
+		return QDF_STATUS_E_INVAL;
+
+	frm += 2, len -= 2;
+
+	if (!len) {
+		return QDF_STATUS_E_EMPTY;
+	} else if (len < 4) {
+		return QDF_STATUS_E_INVAL;
+	}
+
+	/* multicast/group cipher */
+	frm += 4, len -= 4;
+
+	if (!len) {
+		return QDF_STATUS_E_EMPTY;
+	} else if (len < 2) {
+		return QDF_STATUS_E_INVAL;
+	}
+
+	/* unicast ciphers */
+	n = LE_READ_2(frm);
+	frm += 2, len -= 2;
+	if (n) {
+		if (len < n * 4)
+			return QDF_STATUS_E_INVAL;
+
+		for (; n > 0; n--) {
+			frm += 4, len -= 4;
+		}
+	}
+
+	if (!len) {
+		/* default key mgmt 8021x */
+		return QDF_STATUS_E_EMPTY;
+	} else if (len < 2) {
+		return QDF_STATUS_E_INVAL;
+	}
+
+	/* key management algorithms */
+	n = LE_READ_2(frm);
+	frm += 2, len -= 2;
+	n_cnt = n + 1;
+
+	if (n) {
+		if (len < n * 4)
+			return QDF_STATUS_E_INVAL;
+		pos_len -= len;
+		keymgmt_pos = frm;
+		for (; n > 0; n--) {
+			w = wlan_crypto_rsn_suite_to_keymgmt(frm);
+			if (w >= 0) {
+				keymgmt = keymgmt | (1 << w);
+			}
+
+			frm += 4, len -= 4;
+		}
+
+		if (keymgmt & (1 << WLAN_CRYPTO_KEY_MGMT_PSK) ||
+			keymgmt & (1 << WLAN_CRYPTO_KEY_MGMT_PSK_SHA256)) {
+			qdf_mem_copy(vendor_ft_rsn, ori_pos, pos_len);
+			*(vendor_ft_rsn + 1) = ori_pos[1] + 4;
+			wlan_crypto_put_le16(vendor_ft_rsn + pos_len, n_cnt);
+			pos_len += 2;
+			qdf_mem_copy(&vendor_ft_rsn[pos_len], keymgmt_pos, (n_cnt - 1) * 4);
+			pos_len += (n_cnt - 1) * 4;
+			wlan_crypto_put_le32(vendor_ft_rsn + pos_len, RSN_AUTH_KEY_MGMT_FT_PSK);
+			pos_len += 4;
+			qdf_mem_copy(&vendor_ft_rsn[pos_len], frm, len);
+			qdf_trace_hex_dump(QDF_MODULE_ID_SCAN, QDF_TRACE_LEVEL_DEBUG, vendor_ft_rsn,
+			   vendor_ft_rsn[1] + 2);
+
+			return QDF_STATUS_SUCCESS;
+		} else if (keymgmt & (1 << WLAN_CRYPTO_KEY_MGMT_IEEE8021X) ||
+			keymgmt & (1 << WLAN_CRYPTO_KEY_MGMT_IEEE8021X_SHA256)) {
+			qdf_mem_copy(vendor_ft_rsn, ori_pos, pos_len);
+			*(vendor_ft_rsn + 1) = ori_pos[1] + 4;
+			wlan_crypto_put_le16(vendor_ft_rsn + pos_len, n_cnt);
+			pos_len += 2;
+			qdf_mem_copy(vendor_ft_rsn + pos_len, keymgmt_pos, (n_cnt - 1) * 4);
+			pos_len += (n_cnt - 1) * 4;
+			wlan_crypto_put_le32(vendor_ft_rsn + pos_len, RSN_AUTH_KEY_MGMT_FT_802_1X);
+			pos_len += 4;
+			qdf_mem_copy(vendor_ft_rsn + pos_len, frm, len);
+			qdf_trace_hex_dump(QDF_MODULE_ID_SCAN, QDF_TRACE_LEVEL_DEBUG, vendor_ft_rsn,
+			   vendor_ft_rsn[1] + 2);
+
+			return QDF_STATUS_SUCCESS;
+		}
+	}
+
+	return QDF_STATUS_E_INVAL;
+}
+
+static QDF_STATUS
+util_scan_parse_vendor_ft_ie(struct scan_cache_entry *scan_params,
+	struct ie_header *ie)
+{
+	uint8_t *pos_ie;
+
+	if (is_vendor_ft_oui((uint8_t *)ie)) {
+		scan_params->vendor_ft_adaptive = 1;
+		pos_ie = (uint8_t *)ie;
+		pos_ie +=8;
+		if (*pos_ie == WLAN_ELEMID_FT) {
+			pos_ie += *(pos_ie + 1) + 2;
+		}
+		if (*pos_ie == WLAN_ELEMID_MOBILITY_DOMAIN) {
+			qdf_mem_copy(scan_params->vendor_ft_mdie, pos_ie, WLAN_MOBILITY_DOMAIN_IE_MAX_LEN + 2);
+		}
+	}
+
+	return QDF_STATUS_SUCCESS;
+}
+
+static QDF_STATUS
+util_scan_populate_vendor_ft_ie(struct wlan_objmgr_pdev *pdev,
+			       struct scan_cache_entry *scan_params)
+{
+	struct ie_header *ie;
+	uint32_t ie_len;
+	QDF_STATUS status;
+	struct wlan_scan_obj *scan_obj;
+	struct wlan_objmgr_psoc *psoc;
+
+	psoc = wlan_pdev_get_psoc(pdev);
+	if (!psoc) {
+		scm_err("psoc is NULL");
+		return QDF_STATUS_E_INVAL;
+	}
+
+	scan_obj = wlan_psoc_get_scan_obj(psoc);
+	if (!scan_obj) {
+		scm_err("scan_obj is NULL");
+		return QDF_STATUS_E_INVAL;
+	}
+
+	ie_len = util_scan_entry_ie_len(scan_params);
+	ie = (struct ie_header *)
+		  util_scan_entry_ie_data(scan_params);
+
+	while (ie_len >= sizeof(struct ie_header)) {
+		ie_len -= sizeof(struct ie_header);
+
+		if (!ie->ie_len) {
+			ie += 1;
+			continue;
+		}
+
+		if (ie_len < ie->ie_len) {
+			if (scan_obj->allow_bss_with_incomplete_ie) {
+				scm_debug(QDF_MAC_ADDR_FMT": Scan allowed with incomplete corrupted IE:%x, ie_len: %d, ie->ie_len: %d, stop processing further",
+					  QDF_MAC_ADDR_REF(scan_params->bssid.bytes),
+					  ie->ie_id, ie_len, ie->ie_len);
+				break;
+			}
+			scm_debug(QDF_MAC_ADDR_FMT": Scan not allowed with incomplete corrupted IE:%x, ie_len: %d, ie->ie_len: %d, stop processing further",
+				  QDF_MAC_ADDR_REF(scan_params->bssid.bytes),
+				  ie->ie_id, ie_len, ie->ie_len);
+			return QDF_STATUS_E_INVAL;
+		}
+
+		switch (ie->ie_id) {
+		case WLAN_ELEMID_RSN:
+			if (ie->ie_len >= WLAN_RSN_IE_MIN_LEN) {
+				scan_params->vendor_ft_rsn_offset = util_scan_entry_frame_len(scan_params) -
+				                                        ie_len - sizeof(struct ie_header);
+			}
+			break;
+		case WLAN_ELEMID_VENDOR:
+			status = util_scan_parse_vendor_ft_ie(scan_params,
+							   ie);
+			if (QDF_IS_STATUS_ERROR(status))
+				goto err_status;
+			break;
+		default:
+			break;
+		}
+
+		/* Consume info element */
+		ie_len -= ie->ie_len;
+		/* Go to next IE */
+		ie = (struct ie_header *)
+			(((uint8_t *) ie) +
+			sizeof(struct ie_header) +
+			ie->ie_len);
+	}
+
+	return QDF_STATUS_SUCCESS;
+
+err_status:
+	scm_debug(QDF_MAC_ADDR_FMT ": failed to parse IE - id: %d, len: %d",
+		  QDF_MAC_ADDR_REF(scan_params->bssid.bytes),
+		  ie->ie_id, ie->ie_len);
+
+	return status;
+}
+
+
+#endif /* OPLUS_FEATURE_WIFI_VENDOR_FT */
 
 static QDF_STATUS
 util_scan_parse_vendor_ie(struct scan_cache_entry *scan_params,
@@ -1482,7 +1814,7 @@ util_scan_override_rsnxo_ie(struct scan_cache_entry *scan_params)
 		scan_params->ie_list.rsnxo = NULL;
 }
 
-static QDF_STATUS
+QDF_STATUS
 util_scan_populate_bcn_ie_list(struct wlan_objmgr_pdev *pdev,
 			       struct scan_cache_entry *scan_params,
 			       qdf_freq_t *chan_freq, uint8_t band_mask)
@@ -2563,6 +2895,47 @@ static inline void util_scan_update_ml_info(struct wlan_objmgr_pdev *pdev,
 }
 #endif
 
+#ifdef OPLUS_FEATURE_WIFI_VENDOR_FT
+static QDF_STATUS
+util_scan_refill_vendor_ft_entry(uint8_t *realloc_frame, struct scan_cache_entry *scan_entry)
+{
+	uint32_t rsn_len;
+	uint8_t *pos_realloc, *pos_raw;
+	struct ie_header *rsn_header;
+
+	if (scan_entry->vendor_ft_rsn_offset == 0) {
+		scm_err("scan_entry rsn is NULL.");
+		return QDF_STATUS_E_INVAL;
+	}
+
+	qdf_mem_copy(realloc_frame, scan_entry->raw_frame.ptr,
+	                scan_entry->vendor_ft_rsn_offset);
+
+	pos_realloc = realloc_frame + scan_entry->vendor_ft_rsn_offset;
+	pos_raw = scan_entry->raw_frame.ptr + scan_entry->vendor_ft_rsn_offset;
+	rsn_header = (struct ie_header *) pos_raw;
+
+	if (util_scan_recreate_vendor_ft_rsn(pos_realloc, pos_raw) != QDF_STATUS_SUCCESS) {
+		scm_err("scan_entry rsn parse failed.");
+		return QDF_STATUS_E_INVAL;
+	}
+
+	if (rsn_header->ie_id != WLAN_ELEMID_RSN) {
+		scm_err("scan_entry rsn offset record error.");
+		return QDF_STATUS_E_INVAL;
+	}
+
+	rsn_len = rsn_header->ie_len + sizeof(struct ie_header);
+	pos_realloc = pos_realloc + rsn_len + 4;
+	pos_raw = pos_raw + rsn_len;
+
+	qdf_mem_copy(pos_realloc, pos_raw,
+	                scan_entry->raw_frame.len - scan_entry->vendor_ft_rsn_offset - rsn_len);
+
+	return QDF_STATUS_SUCCESS;
+}
+#endif /* OPLUS_FEATURE_WIFI_VENDOR_FT */
+
 #ifdef CONFIG_BAND_6GHZ
 static void util_scan_get_ap_pwr_type_6g(struct scan_cache_entry *scan_params)
 {
@@ -2606,6 +2979,16 @@ util_scan_gen_scan_entry(struct wlan_objmgr_pdev *pdev,
 	bool is_6g_dup_bcon = false;
 	uint8_t band_mask;
 	qdf_freq_t recv_freq = 0;
+#ifdef OPLUS_FEATURE_WIFI_VENDOR_FT
+	uint8_t *realloc_frame;
+	struct wlan_objmgr_psoc *psoc = NULL;
+
+	psoc = wlan_pdev_get_psoc(pdev);
+	if (!psoc) {
+		scm_debug_rl("psoc is null");
+		return false;
+	}
+#endif /* OPLUS_FEATURE_WIFI_VENDOR_FT */
 
 	scan_entry = qdf_mem_malloc_atomic(sizeof(*scan_entry));
 	if (!scan_entry) {
@@ -2671,7 +3054,7 @@ util_scan_gen_scan_entry(struct wlan_objmgr_pdev *pdev,
 
 	/*
 	 * In case if the beacon doesn't have
-	 * valid beacon interval falback to def
+	 * valid beacon interval fallback to def
 	 */
 	if (!scan_entry->bcn_int)
 		scan_entry->bcn_int = 100;
@@ -2686,6 +3069,27 @@ util_scan_gen_scan_entry(struct wlan_objmgr_pdev *pdev,
 	scan_entry->raw_frame.len = frame_len;
 	qdf_mem_copy(scan_entry->raw_frame.ptr,
 		frame, frame_len);
+#ifdef OPLUS_FEATURE_WIFI_VENDOR_FT
+	util_scan_populate_vendor_ft_ie(pdev, scan_entry);
+	if (ucfg_scan_is_vendor_ft_enabled(psoc) && scan_entry->vendor_ft_adaptive && scan_entry->vendor_ft_rsn_offset) {
+		realloc_frame =	qdf_mem_malloc_atomic(frame_len + 4);
+		if (!realloc_frame) {
+			scm_err("failed to allocate memory for realloc_frame");
+		} else {
+			if (util_scan_refill_vendor_ft_entry(realloc_frame, scan_entry) != QDF_STATUS_SUCCESS) {
+				scm_err("failed to refill vendor ft.");
+				qdf_mem_free(realloc_frame);
+			} else {
+				scm_debug("Success to refill vendor ft." QDF_MAC_ADDR_FMT, QDF_MAC_ADDR_REF(scan_entry->bssid.bytes));
+				qdf_mem_free(scan_entry->raw_frame.ptr);
+
+				scan_entry->raw_frame.len = frame_len + 4;
+				scan_entry->raw_frame.ptr = realloc_frame;
+			}
+		}
+	}
+#endif /* OPLUS_FEATURE_WIFI_VENDOR_FT */
+
 	status = util_scan_populate_bcn_ie_list(pdev, scan_entry, &chan_freq,
 						band_mask);
 	if (QDF_IS_STATUS_ERROR(status)) {
@@ -2693,6 +3097,13 @@ util_scan_gen_scan_entry(struct wlan_objmgr_pdev *pdev,
 		qdf_mem_free(scan_entry);
 		return QDF_STATUS_E_FAILURE;
 	}
+#ifdef OPLUS_FEATURE_WIFI_VENDOR_FT
+	if (ucfg_scan_is_vendor_ft_enabled(psoc) && scan_entry->vendor_ft_adaptive && scan_entry->vendor_ft_rsn_offset) {
+		if (scan_entry->ie_list.mdie == NULL) {
+			scan_entry->ie_list.mdie = scan_entry->vendor_ft_mdie;
+		}
+	}
+#endif /* OPLUS_FEATURE_WIFI_VENDOR_FT */
 
 	ssid = (struct ie_ssid *)
 		scan_entry->ie_list.ssid;
@@ -2768,12 +3179,13 @@ util_scan_gen_scan_entry(struct wlan_objmgr_pdev *pdev,
 		return QDF_STATUS_E_FAILURE;
 	}
 
-	if (!IS_WLAN_PHYMODE_EHT(scan_entry->phy_mode) &&
+	if (!IS_WLAN_PHYMODE_ALLOW_MLO(scan_entry->phy_mode) &&
 	    (util_scan_entry_ehtcap(scan_entry) ||
 	     util_scan_entry_bv_ml_ie(scan_entry))) {
-		scm_debug("EHT cap present but phymode %d not EHT, reset eht info",
+		scm_debug("MLO cap present but phymode %d does not allow MLO, reset eht/uhr info",
 			  scan_entry->phy_mode);
 		util_scan_entry_reset_11be_caps(scan_entry);
+		util_scan_entry_reset_11bn_caps(scan_entry);
 	}
 
 	util_scan_update_ml_info(pdev, scan_entry);
@@ -3194,13 +3606,20 @@ static uint8_t *util_copy_reporting_ap_vendor_ies(struct wlan_objmgr_psoc *psoc,
 	enum action_oui_id oui_id1 = ACTION_OUI_RESTRICT_MAX_MLO_LINKS;
 	enum action_oui_id oui_id2 = ACTION_OUI_DISABLE_DYNAMIC_SMPS;
 	enum action_oui_id oui_id3 = ACTION_OUI_EXT_MLD_CAP_OP;
+	enum action_oui_id oui_id4 = ACTION_OUI_ALLOW_NSS_GREATER_THAN_2;
+	enum action_oui_id oui_id5 = ACTION_OUI_DISALLOW_NSS_GREATER_THAN_2;
+	enum action_oui_id oui_id6 = ACTION_OUI_ALLOW_UL_TX_BEAMFORMER;
 
 	attr.ie_data = (uint8_t *)ie;
 	attr.ie_length = ie_len;
+	attr.ignore_wildcards = true;
 
 	if (wlan_action_oui_search(psoc, &attr, oui_id1) ||
 	    wlan_action_oui_search(psoc, &attr, oui_id2) ||
-	    wlan_action_oui_search(psoc, &attr, oui_id3)) {
+	    wlan_action_oui_search(psoc, &attr, oui_id3) ||
+	    wlan_action_oui_search(psoc, &attr, oui_id4) ||
+	    wlan_action_oui_search(psoc, &attr, oui_id5) ||
+	    wlan_action_oui_search(psoc, &attr, oui_id6)) {
 		qdf_mem_copy(buf_ie, ie, ie_len);
 		buf_ie += ie_len;
 	}
@@ -4338,6 +4757,17 @@ bool util_is_bssid_non_tx(struct wlan_objmgr_psoc *psoc,
 	return ret;
 }
 
+bool util_is_scan_entry_non_tx_bssid(struct scan_cache_entry *scan_entry)
+{
+	if (scan_entry->mbssid_info.profile_num &&
+	    qdf_mem_cmp(scan_entry->mbssid_info.trans_bssid,
+			scan_entry->mbssid_info.non_trans_bssid,
+			QDF_MAC_ADDR_SIZE))
+		return true;
+
+	return false;
+}
+
 void
 util_scan_entry_renew_timestamp(struct wlan_objmgr_pdev *pdev,
 				struct scan_cache_entry *scan_entry)
@@ -4441,4 +4871,85 @@ util_scan_is_valid_rsn_present(struct scan_cache_entry *entry,
 	}
 
 	return QDF_STATUS_E_INVAL;
+}
+
+QDF_STATUS scm_validate_6ghz_security_and_policy(
+	struct wlan_objmgr_psoc *psoc,
+	struct scan_cache_entry *scan_entry,
+	bool is_connection_time)
+{
+	struct wlan_crypto_params sec_params = {0};
+	QDF_STATUS status;
+	const char *context = is_connection_time ? "connection" : "scan";
+
+	/* Sanity check */
+	if (!psoc || !scan_entry) {
+		scm_err_rl("Invalid parameters: psoc %pK scan_entry %pK",
+			   psoc, scan_entry);
+		return QDF_STATUS_E_INVAL;
+	}
+
+	if (!wlan_reg_is_6ghz_chan_freq(scan_entry->channel.chan_freq))
+		return QDF_STATUS_SUCCESS;
+
+	/*
+	 * Check 1: HE Capability and Operation IEs (MANDATORY for 6GHz)
+	 * This check is always enforced regardless of configuration
+	 */
+	if (!scan_entry->ie_list.hecap || !scan_entry->ie_list.heop) {
+		scm_info_rl("6GHz AP " QDF_MAC_ADDR_FMT " at %s: missing HE cap/op IE",
+			    QDF_MAC_ADDR_REF(scan_entry->bssid.bytes), context);
+		return QDF_STATUS_E_INVAL;
+	}
+
+	/* Check 2: RSN IE presence */
+	if (!util_scan_entry_rsn(scan_entry)) {
+		scm_info_rl("6GHz AP " QDF_MAC_ADDR_FMT " at %s: no RSN IE",
+			    QDF_MAC_ADDR_REF(scan_entry->bssid.bytes), context);
+		return QDF_STATUS_E_PROTO;
+	}
+
+	/* Check 3: RSN IE validation */
+	status = util_scan_is_valid_rsn_present(scan_entry, &sec_params);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		scm_info_rl("6GHz AP " QDF_MAC_ADDR_FMT " at %s: invalid RSN IE, status %d",
+			    QDF_MAC_ADDR_REF(scan_entry->bssid.bytes),
+			    context, status);
+		return status;
+	}
+
+	/*
+	 * Check 4: Cipher suite validation
+	 * 6GHz requires strong ciphers - no TKIP, WEP, or None
+	 */
+	if ((QDF_HAS_PARAM(sec_params.ucastcipherset,
+			   WLAN_CRYPTO_CIPHER_NONE)) ||
+	    (QDF_HAS_PARAM(sec_params.ucastcipherset,
+			   WLAN_CRYPTO_CIPHER_TKIP)) ||
+	    (QDF_HAS_PARAM(sec_params.ucastcipherset,
+			   WLAN_CRYPTO_CIPHER_WEP_40)) ||
+	    (QDF_HAS_PARAM(sec_params.ucastcipherset,
+			   WLAN_CRYPTO_CIPHER_WEP_104))) {
+		scm_info_rl("6GHz AP " QDF_MAC_ADDR_FMT " at %s: weak cipher (TKIP/WEP/None)",
+			    QDF_MAC_ADDR_REF(scan_entry->bssid.bytes), context);
+		return QDF_STATUS_E_NOSUPPORT;
+	}
+
+	/*
+	 * Check 5: AKM suite validation
+	 * Validates:
+	 * - AKM is in allowed mask
+	 * - PMF (Management Frame Protection) is enabled
+	 * - For SAE: H2E (Hash-to-Element) capability present
+	 */
+	if (!wlan_cm_6ghz_allowed_for_akm(psoc,
+					  sec_params.key_mgmt,
+					  sec_params.rsn_caps,
+					  util_scan_entry_rsnxe(scan_entry),
+					  0, false)) {
+		scm_info_rl("6GHz AP " QDF_MAC_ADDR_FMT " at %s: invalid AKM suite or missing PMF/H2E",
+			    QDF_MAC_ADDR_REF(scan_entry->bssid.bytes), context);
+		return QDF_STATUS_E_NOSUPPORT;
+	}
+	return QDF_STATUS_SUCCESS;
 }

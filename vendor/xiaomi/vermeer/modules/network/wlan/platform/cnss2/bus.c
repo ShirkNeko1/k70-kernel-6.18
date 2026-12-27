@@ -341,7 +341,7 @@ int cnss_bus_qmi_send_put(struct cnss_plat_data *plat_priv)
 void cnss_bus_fw_boot_timeout_hdlr(struct timer_list *t)
 {
 	struct cnss_plat_data *plat_priv =
-		timer_container_of(plat_priv, t, fw_boot_timer);
+		from_timer(plat_priv, t, fw_boot_timer);
 
 	if (!plat_priv)
 		return;
@@ -727,20 +727,6 @@ void cnss_bus_soc_reset_cause_reg_dump(struct cnss_plat_data *plat_priv)
 	}
 }
 
-void cnss_bus_notify_mhi_error(struct cnss_plat_data *plat_priv)
-{
-	if (!plat_priv)
-		return;
-
-	switch (plat_priv->bus_type) {
-	case CNSS_BUS_PCI:
-		cnss_pci_notify_mhi_error(plat_priv->bus_priv);
-		break;
-	default:
-		cnss_pr_dbg("Unsupported bus type: %d\n", plat_priv->bus_type);
-	}
-}
-
 int cnss_bus_get_iova(struct cnss_plat_data *plat_priv, u64 *addr, u64 *size)
 {
 	if (!plat_priv)
@@ -875,5 +861,70 @@ void cnss_bus_start_xdump_timer(struct cnss_plat_data *plat_priv)
 		break;
 	default:
 		cnss_pr_dbg("Unsupported bus type: %d\n", plat_priv->bus_type);
+	}
+}
+
+int cnss_bus_get_msi_address(struct cnss_plat_data *plat_priv,
+			     u32 *msi_addr_low, u32 *msi_addr_high)
+{
+	if (!plat_priv)
+		return -ENODEV;
+
+	switch (plat_priv->bus_type) {
+	case CNSS_BUS_PCI:
+		return cnss_pci_get_msi_address(plat_priv->bus_priv,
+						msi_addr_low,
+						msi_addr_high);
+	default:
+		cnss_pr_err("Unsupported bus type: %d\n",
+			    plat_priv->bus_type);
+		return -EINVAL;
+	}
+}
+
+void cnss_bus_notify_mhi_error(struct cnss_plat_data *plat_priv)
+{
+	if (!plat_priv)
+		return;
+
+	switch (plat_priv->bus_type) {
+	case CNSS_BUS_PCI:
+		cnss_pci_notify_mhi_error(plat_priv->bus_priv);
+		break;
+	default:
+		cnss_pr_dbg("Unsupported bus type: %d\n", plat_priv->bus_type);
+	}
+}
+
+u8 **cnss_bus_collect_rddm_seg_info(struct cnss_plat_data *plat_priv,
+				    u32 *rddm_entries,
+				    u32 *rddm_seg_len)
+{
+	if (!plat_priv || !rddm_entries || !rddm_seg_len)
+		return NULL;
+
+	switch (plat_priv->bus_type) {
+	case CNSS_BUS_PCI:
+		return cnss_pci_collect_rddm_seg_info(plat_priv->bus_priv,
+						      rddm_entries,
+						      rddm_seg_len);
+	default:
+		cnss_pr_dbg("Unsupported bus type: %d\n", plat_priv->bus_type);
+	}
+
+	return NULL;
+}
+
+int cnss_bus_lookup_board_id(struct cnss_plat_data *plat_priv, u32 *board_id)
+{
+	if (!plat_priv)
+		return -ENODEV;
+
+	switch (plat_priv->bus_type) {
+	case CNSS_BUS_PCI:
+		return cnss_pci_lookup_board_id(plat_priv->bus_priv, board_id);
+	default:
+		cnss_pr_err("Unsupported bus type: %d\n", plat_priv->bus_type);
+		return -EINVAL;
 	}
 }

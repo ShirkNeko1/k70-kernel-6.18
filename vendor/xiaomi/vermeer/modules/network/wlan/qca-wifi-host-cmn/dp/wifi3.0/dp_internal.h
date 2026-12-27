@@ -253,6 +253,12 @@ struct dp_rx_defrag_cipher {
 /*  Reserve for HTT Stats Tx NSS support: 7th bit*/
 #define DBG_STATS_COOKIE_HTT_TX_NSS BIT(7)
 
+/* Reserve for HTT RX tid stats support by pdev RX query */
+#define DBG_STATS_HTT_COOKIE_RX_TID_PDEV_RX BIT(8)
+
+/* Reserve for HTT RX tid stats support by EXT stats query */
+#define DBG_STATS_HTT_COOKIE_RX_TID_EXT_STATS BIT(9)
+
 /*
  * Bitmap of HTT PPDU TLV types for Default mode
  */
@@ -355,6 +361,11 @@ static const enum cdp_packet_type hal_2_dp_pkt_type_map[HAL_DOT11_MAX] = {
 #endif
 	[HAL_DOT11AZ] = DOT11_MAX,
 	[HAL_DOT11N_GF] = DOT11_MAX,
+#ifdef WLAN_FEATURE_11BN
+	[HAL_DOT11BN] = DOT11_BN,
+#else
+	[HAL_DOT11BN] = DOT11_MAX,
+#endif
 };
 
 #ifdef GLOBAL_ASSERT_AVOIDANCE
@@ -385,7 +396,7 @@ static inline bool __dp_assert_always_internal(bool expr)
 				dp_assert_always_internal(_expr)
 #endif
 
-#ifdef WLAN_FEATURE_11BE
+#if defined(WLAN_FEATURE_11BN)
 /**
  * dp_get_mcs_array_index_by_pkt_type_mcs() - get the destination mcs index
  *					      in array
@@ -395,6 +406,47 @@ static inline bool __dp_assert_always_internal(bool expr)
  * Return: succeeded - valid index in mcs array
  *	   fail - same value as MCS_MAX
  */
+static inline uint8_t
+dp_get_mcs_array_index_by_pkt_type_mcs(uint32_t pkt_type, uint32_t mcs)
+{
+	uint8_t dst_mcs_idx = MCS_INVALID_ARRAY_INDEX;
+
+	switch (pkt_type) {
+	case DOT11_A:
+		dst_mcs_idx =
+			mcs >= MAX_MCS_11A ? (MAX_MCS - 1) : mcs;
+		break;
+	case DOT11_B:
+		dst_mcs_idx =
+			mcs >= MAX_MCS_11B ? (MAX_MCS - 1) : mcs;
+		break;
+	case DOT11_N:
+		dst_mcs_idx =
+			mcs >= MAX_MCS_11N ? (MAX_MCS - 1) : mcs;
+		break;
+	case DOT11_AC:
+		dst_mcs_idx =
+			mcs >= MAX_MCS_11AC ? (MAX_MCS - 1) : mcs;
+		break;
+	case DOT11_AX:
+		dst_mcs_idx =
+			mcs >= MAX_MCS_11AX ? (MAX_MCS - 1) : mcs;
+		break;
+	case DOT11_BE:
+		dst_mcs_idx =
+			mcs >= MAX_MCS_11BE ? (MAX_MCS - 1) : mcs;
+		break;
+	case DOT11_BN:
+		dst_mcs_idx = (mcs >= UHR_STATS_MCS_MAX) ?
+				(MAX_MCS - 1) : uhr_stats_mcs_to_idx[mcs];
+		break;
+	default:
+		break;
+	}
+
+	return dst_mcs_idx;
+}
+#elif defined(WLAN_FEATURE_11BE)
 static inline uint8_t
 dp_get_mcs_array_index_by_pkt_type_mcs(uint32_t pkt_type, uint32_t mcs)
 {
@@ -608,17 +660,6 @@ static inline QDF_STATUS dp_monitor_pdev_deinit(struct dp_pdev *pdev)
 	return QDF_STATUS_SUCCESS;
 }
 
-static inline QDF_STATUS dp_monitor_soc_cfg_init(struct dp_soc *soc)
-{
-	return QDF_STATUS_SUCCESS;
-}
-
-static inline QDF_STATUS dp_monitor_config_debug_sniffer(struct dp_pdev *pdev,
-							 int val)
-{
-	return QDF_STATUS_E_FAILURE;
-}
-
 static inline void
 dp_monitor_flush_rings(struct dp_soc *soc, struct dp_vdev *vdev)
 {
@@ -765,29 +806,6 @@ void dp_monitor_set_atf_stats_enable(struct dp_pdev *pdev, bool value)
 }
 
 static inline
-void dp_monitor_set_bsscolor(struct dp_pdev *pdev, uint8_t bsscolor)
-{
-}
-
-static inline
-bool dp_monitor_pdev_get_filter_mcast_data(struct cdp_pdev *pdev_handle)
-{
-	return false;
-}
-
-static inline
-bool dp_monitor_pdev_get_filter_non_data(struct cdp_pdev *pdev_handle)
-{
-	return false;
-}
-
-static inline
-bool dp_monitor_pdev_get_filter_ucast_data(struct cdp_pdev *pdev_handle)
-{
-	return false;
-}
-
-static inline
 int dp_monitor_set_pktlog_wifi3(struct dp_pdev *pdev, uint32_t event,
 				bool enable)
 {
@@ -796,12 +814,6 @@ int dp_monitor_set_pktlog_wifi3(struct dp_pdev *pdev, uint32_t event,
 
 static inline void dp_monitor_pktlogmod_exit(struct dp_pdev *pdev)
 {
-}
-
-static inline
-QDF_STATUS dp_monitor_vdev_set_monitor_mode_buf_rings(struct dp_pdev *pdev)
-{
-	return QDF_STATUS_E_FAILURE;
 }
 
 static inline
@@ -1225,14 +1237,6 @@ dp_mon_mode_local_pkt_capture(struct dp_soc *soc)
 	return false;
 }
 
-static inline QDF_STATUS
-dp_mon_config_mon_fcs_cap(struct dp_soc *soc,
-			  struct dp_pdev *pdev,
-			  uint8_t value)
-{
-	return QDF_STATUS_E_FAILURE;
-}
-
 static inline void
 dp_monitor_update_mac_vdev_map(struct dp_vdev *vdev)
 {
@@ -1246,8 +1250,11 @@ dp_mon_rx_config_packet_type_subtype(struct dp_soc *soc,
 {
 }
 
-static inline void
-dp_set_monitor_version(struct dp_pdev *pdev, uint8_t version) {
+
+static inline bool
+dp_is_local_pkt_capture_allowed(struct dp_soc *soc)
+{
+	return false;
 }
 #endif /* !WIFI_MONITOR_SUPPORT */
 
@@ -1349,6 +1356,15 @@ void DP_PRINT_STATS(const char *fmt, ...);
 { \
 	if (likely(_handle)) \
 		_handle->stats._field += _delta; \
+}
+
+#define DP_STATS_SEL_INCC(_handle, _field_0, _field_1, _delta, _cond) \
+{\
+	if (_cond) { \
+		DP_STATS_INC(_handle, _field_0, _delta); \
+	} else { \
+		DP_STATS_INC(_handle, _field_1, _delta); \
+	} \
 }
 
 #ifdef QCA_DP_PROTOCOL_STATS
@@ -1459,6 +1475,7 @@ void DP_PRINT_STATS(const char *fmt, ...);
 }
 
 #else
+#define DP_STATS_SEL_INCC(_handle, _field_0, _field_1, _delta, _cond)
 #define DP_STATS_INC(_handle, _field, _delta)
 #define DP_PEER_LINK_STATS_INC(_handle, _field, _delta, _link)
 #define DP_PEER_STATS_FLAT_INC(_handle, _field, _delta)
@@ -1615,6 +1632,11 @@ void DP_PRINT_STATS(const char *fmt, ...);
 		++num_of_packets[_pdev_id]; \
 }
 
+#define DP_HIST_PACKET_COUNT_ADD(_pdev_id, cnt) \
+{ \
+		num_of_packets[_pdev_id] += cnt; \
+}
+
 #define DP_TX_HISTOGRAM_UPDATE(_pdev, _p_cntrs) \
 	do {                                                              \
 		if (_p_cntrs == 1) {                                      \
@@ -1697,6 +1719,7 @@ void DP_PRINT_STATS(const char *fmt, ...);
 #else
 #define DP_HIST_INIT()
 #define DP_HIST_PACKET_COUNT_INC(_pdev_id)
+#define DP_HIST_PACKET_COUNT_ADD(_pdev_id, cnt)
 #define DP_TX_HISTOGRAM_UPDATE(_pdev, _p_cntrs)
 #define DP_RX_HISTOGRAM_UPDATE(_pdev, _p_cntrs)
 #define DP_RX_HIST_STATS_PER_PDEV()
@@ -1928,30 +1951,6 @@ void dp_txrx_clear_tso_stats(struct dp_soc *soc)
 {
 }
 #endif /* FEATURE_TSO_STATS */
-
-/**
- * dp_txrx_get_peer_per_pkt_stats_param() - Get peer per pkt stats param
- * @peer: DP peer handle
- * @type: Requested stats type
- * @buf: Buffer to hold the value
- *
- * Return: status success/failure
- */
-QDF_STATUS dp_txrx_get_peer_per_pkt_stats_param(struct dp_peer *peer,
-						enum cdp_peer_stats_type type,
-						cdp_peer_stats_param_t *buf);
-
-/**
- * dp_txrx_get_peer_extd_stats_param() - Get peer extd stats param
- * @peer: DP peer handle
- * @type: Requested stats type
- * @buf: Buffer to hold the value
- *
- * Return: status success/failure
- */
-QDF_STATUS dp_txrx_get_peer_extd_stats_param(struct dp_peer *peer,
-					     enum cdp_peer_stats_type type,
-					     cdp_peer_stats_param_t *buf);
 
 #define DP_HTT_T2H_HP_PIPE 5
 /**
@@ -2243,7 +2242,7 @@ void dp_update_vdev_stats_on_peer_unmap(struct dp_vdev *vdev,
 #define DP_UPDATE_PROTOCOL_STATS(_tgtobj, _srcobj)
 #endif /* QCA_DP_PROTOCOL_STATS */
 
-#ifdef WLAN_FEATURE_11BE
+#if defined(WLAN_FEATURE_11BE) || defined(WLAN_FEATURE_11BN)
 #define DP_UPDATE_11BE_STATS(_tgtobj, _srcobj) \
 	do { \
 		uint8_t i, mu_type; \
@@ -2435,6 +2434,7 @@ void dp_update_vdev_stats_on_peer_unmap(struct dp_vdev *vdev,
 					_srcobj->rx.err.rxdma_wifi_parse_err; \
 		_tgtobj->rx.non_amsdu_cnt += _srcobj->rx.non_amsdu_cnt; \
 		_tgtobj->rx.amsdu_cnt += _srcobj->rx.amsdu_cnt; \
+		_tgtobj->rx.mpdu_cnt += _srcobj->rx.mpdu_cnt; \
 		_tgtobj->rx.rx_retries += _srcobj->rx.rx_retries; \
 		_tgtobj->rx.multipass_rx_pkt_drop += \
 					_srcobj->rx.multipass_rx_pkt_drop; \
@@ -2507,7 +2507,8 @@ void dp_update_vdev_stats_on_peer_unmap(struct dp_vdev *vdev,
 		_tgtobj->tx.pream_punct_cnt += _srcobj->tx.pream_punct_cnt; \
 		_tgtobj->tx.ru_start = _srcobj->tx.ru_start; \
 		_tgtobj->tx.ru_tones = _srcobj->tx.ru_tones; \
-		_tgtobj->tx.last_ack_rssi = _srcobj->tx.last_ack_rssi; \
+		if (_srcobj->tx.last_ack_rssi) \
+		    _tgtobj->tx.last_ack_rssi = _srcobj->tx.last_ack_rssi; \
 		_tgtobj->tx.avg_ack_rssi = _srcobj->tx.avg_ack_rssi; \
 		_tgtobj->tx.nss_info = _srcobj->tx.nss_info; \
 		_tgtobj->tx.mcs_info = _srcobj->tx.mcs_info; \
@@ -3730,6 +3731,7 @@ void dp_htt_stats_print_tag(struct dp_pdev *pdev,
  */
 void dp_htt_stats_copy_tag(struct dp_pdev *pdev, uint8_t tag_type, uint32_t *tag_buf);
 
+#ifndef QCA_HOST2FW_RXBUF_RING
 /**
  * dp_h2t_3tuple_config_send(): function to construct 3 tuple configuration
  * HTT message to pass to FW
@@ -3748,8 +3750,10 @@ void dp_htt_stats_copy_tag(struct dp_pdev *pdev, uint8_t tag_type, uint32_t *tag
  */
 QDF_STATUS dp_h2t_3tuple_config_send(struct dp_pdev *pdev, uint32_t tuple_mask,
 				     uint8_t mac_id);
+#endif
 
 #ifdef IPA_OFFLOAD
+#if defined(ATH_SUPPORT_EXT_STAT)
 /**
  * dp_peer_update_tid_stats_from_reo() - update rx pkt and byte count from reo
  * @soc: soc handle
@@ -3763,6 +3767,7 @@ void dp_peer_update_tid_stats_from_reo(struct dp_soc *soc, void *cb_ctxt,
 
 int dp_peer_get_rxtid_stats_ipa(struct dp_peer *peer,
 				dp_rxtid_stats_cmd_cb dp_stats_cmd_cb);
+#endif /* ATH_SUPPORT_EXT_STAT */
 #ifdef IPA_OPT_WIFI_DP
 void dp_ipa_wdi_opt_dpath_notify_flt_rlsd(int flt0_rslt,
 					  int flt1_rslt);
@@ -3955,6 +3960,16 @@ void dp_print_peer_stats(struct dp_peer *peer,
 			 struct cdp_peer_stats *peer_stats);
 
 /**
+ * dp_print_common_ppdu_rates_info(): Print ppdu rate for tx or rx
+ * @pkt_type_array: rate type array contains rate info
+ * @pkt_type: packet type
+ *
+ * Return: void
+ */
+void dp_print_common_ppdu_rates_info(struct cdp_pkt_type *pkt_type_array,
+				     enum cdp_packet_type pkt_type);
+
+/**
  * dp_print_pdev_tx_stats(): Print Pdev level TX stats
  * @pdev: DP_PDEV Handle
  *
@@ -4058,6 +4073,8 @@ void dp_print_tx_ppeds_stats(struct dp_soc *soc);
 
 /* REO destination ring's watermark mask */
 #define DP_SRNG_WM_MASK_REO_DST  BIT(REO_DST)
+/* REO exception ring's watermark mask */
+#define DP_SRNG_WM_MASK_REO_EXCEPTION  BIT(REO_EXCEPTION)
 /* TX completion ring's watermark mask */
 #ifdef CONFIG_BORON
 #define DP_SRNG_WM_MASK_TX_COMP  BIT(TQM2SW_RELEASE)
@@ -4308,13 +4325,10 @@ static inline bool dp_is_subtype_data(uint16_t frame_ctrl)
 	return false;
 }
 
-#ifdef WLAN_HAPS_ENBALE
-void dp_haps_handle_ind(ol_osif_vdev_handle osif_vdev, haps_state new_state,
-			qdf_ktime_t time_rcvd, bool is_one_shot,
-			bool is_direct_reg_write);
-#endif
-
-#ifdef WDI_EVENT_ENABLE
+#if (defined(WDI_EVENT_ENABLE) && !defined(REMOVE_PKT_LOG)) || \
+	defined(QCA_ENHANCED_STATS_SUPPORT) || \
+	defined(QCA_TX_CAPTURE_SUPPORT) || \
+	defined(QCA_SUPPORT_BPR)
 /**
  * dp_h2t_cfg_stats_msg_send(): function to construct HTT message to pass to FW
  * @pdev: DP PDEV handle
@@ -4326,7 +4340,17 @@ void dp_haps_handle_ind(ol_osif_vdev_handle osif_vdev, haps_state new_state,
 QDF_STATUS dp_h2t_cfg_stats_msg_send(struct dp_pdev *pdev,
 				uint32_t stats_type_upload_mask,
 				uint8_t mac_id);
+#else
+static inline
+QDF_STATUS dp_h2t_cfg_stats_msg_send(struct dp_pdev *pdev,
+				     uint32_t stats_type_upload_mask,
+				     uint8_t mac_id)
+{
+	return QDF_STATUS_SUCCESS;
+}
+#endif
 
+#ifdef WDI_EVENT_ENABLE
 /**
  * dp_wdi_event_unsub() - WDI event unsubscribe
  * @soc: soc handle
@@ -4437,12 +4461,6 @@ static inline int dp_wdi_event_detach(struct dp_pdev *txrx_pdev)
 	return 0;
 }
 
-static inline QDF_STATUS dp_h2t_cfg_stats_msg_send(struct dp_pdev *pdev,
-		uint32_t stats_type_upload_mask, uint8_t mac_id)
-{
-	return 0;
-}
-
 static inline void
 dp_hif_update_pipe_callback(struct dp_soc *dp_soc, void *cb_context,
 			    QDF_STATUS (*callback)(void *, qdf_nbuf_t, uint8_t),
@@ -4545,6 +4563,13 @@ void dp_tx_ndp_update_bw_thresholds(struct dp_txrx_peer *peer,
 #endif
 #else
 static inline void dp_tx_dump_flow_pool_info_compact(struct dp_soc *soc)
+{
+}
+
+static inline
+void dp_tx_ndp_update_bw_thresholds(struct dp_txrx_peer *peer,
+				    enum cdp_peer_bw old_bw,
+				    enum cdp_peer_bw new_bw)
 {
 }
 #endif /* QCA_LL_TX_FLOW_CONTROL_V2 */
@@ -4846,7 +4871,7 @@ struct cdp_soc_t *dp_soc_to_cdp_soc_t(struct dp_soc *psoc)
  * @rx_flow_info: flow information in the Rx FST
  * @stats: stats to update
  *
- * Return: Success when flow statistcs is updated, error on failure
+ * Return: Success when flow statistics is updated, error on failure
  */
 QDF_STATUS dp_rx_flow_get_fse_stats(struct dp_pdev *pdev,
 				    struct cdp_rx_flow_info *rx_flow_info,
@@ -4895,7 +4920,7 @@ void dp_rx_fst_detach(struct dp_soc *soc, struct dp_pdev *pdev);
  * @pdev: pdev handle
  * @flow_id: flow index (truncated hash) in the Rx FST
  *
- * Return: Success when flow statistcs is updated, error on failure
+ * Return: Success when flow statistics is updated, error on failure
  */
 QDF_STATUS
 dp_mon_rx_update_rx_flow_tag_stats(struct dp_pdev *pdev, uint32_t flow_id);
@@ -5131,6 +5156,35 @@ static inline uint32_t dp_history_get_next_index(qdf_atomic_t *curr_idx,
  * Return: None
  */
 void dp_rx_skip_tlvs(struct dp_soc *soc, qdf_nbuf_t nbuf, uint32_t l3_padding);
+
+#ifdef IPA_OPT_WIFI_DP
+/**
+ * __dp_ipa_rx_print_opt_dp_pkt() - Print the packet if it matches a filter
+ * @soc: DP soc
+ * @nbuf: packet
+ * @rx_path_tag: TAG indicating which RX path the packet arrived.
+ *
+ * Return: None
+ */
+void __dp_ipa_rx_print_opt_dp_pkt(struct dp_soc *soc, qdf_nbuf_t nbuf,
+				  enum dp_rx_path_tag rx_path_tag);
+
+static inline
+void dp_ipa_rx_print_opt_dp_pkt(struct dp_soc *soc, qdf_nbuf_t nbuf,
+				enum dp_rx_path_tag rx_path_tag)
+{
+	if (qdf_likely(!soc->is_opt_dp_filter_active))
+		return;
+
+	__dp_ipa_rx_print_opt_dp_pkt(soc, nbuf, rx_path_tag);
+}
+#else
+static inline
+void dp_ipa_rx_print_opt_dp_pkt(struct dp_soc *soc, qdf_nbuf_t nbuf,
+				enum dp_rx_path_tag rx_path_tag)
+{
+}
+#endif
 
 #ifndef FEATURE_WDS
 static inline void
@@ -5653,17 +5707,6 @@ void dp_peer_flush_frags(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 void dp_soc_reset_mon_intr_mask(struct dp_soc *soc);
 
 /**
- * dp_txrx_get_soc_stats() - will return cdp_soc_stats
- * @soc_hdl: soc handle
- * @soc_stats: buffer to hold the values
- *
- * Return: QDF_STATUS_SUCCESS: Success
- *         QDF_STATUS_E_FAILURE: Error
- */
-QDF_STATUS dp_txrx_get_soc_stats(struct cdp_soc_t *soc_hdl,
-				 struct cdp_soc_stats *soc_stats);
-
-/**
  * dp_txrx_get_peer_delay_stats() - to get peer delay stats per TIDs
  * @soc_hdl: soc handle
  * @vdev_id: id of vdev handle
@@ -5957,6 +6000,10 @@ void dp_rx_send_pktlog(struct dp_soc *soc, struct dp_pdev *pdev,
 		       qdf_nbuf_t nbuf, enum qdf_dp_tx_rx_status status)
 {
 	ol_txrx_pktdump_cb packetdump_cb = pdev->dp_rx_packetdump_cb;
+
+	/* Non-linear SKBs are not supported in this path. */
+	if (qdf_nbuf_is_nonlinear((nbuf)))
+		return;
 
 	if (qdf_unlikely(packetdump_cb)) {
 		packetdump_cb((ol_txrx_soc_handle)soc, pdev->pdev_id,
@@ -6572,7 +6619,6 @@ dp_tx_latency_stats_update_cca(struct dp_soc *soc, uint16_t peer_id,
  */
 void dp_tx_latency_stats_report(struct dp_soc *soc, struct dp_pdev *pdev);
 #endif
-
 #ifndef WLAN_SUPPORT_FLOW_PRIORTIZATION
 static inline bool wlan_dp_fpm_is_tid_override(qdf_nbuf_t nbuf, uint8_t *tid)
 {
@@ -6808,4 +6854,57 @@ dp_mlo_latency_req(struct dp_soc *soc, uint8_t vdev_id,
 {
 }
 #endif /* WLAN_FEATURE_TSF_UPLINK_DELAY */
+
+#ifdef WLAN_FEATURE_DP_EVENT_HISTORY
+void dp_srng_record_timer_entry(struct dp_soc *dp_soc, uint8_t hist_group_id);
+
+void dp_srng_record_timer_exit(struct dp_soc *dp_soc, uint8_t hist_group_id);
+#else
+
+static inline void dp_srng_record_timer_entry(struct dp_soc *dp_soc,
+					      uint8_t hist_group_id)
+{
+}
+
+static inline void dp_srng_record_timer_exit(struct dp_soc *dp_soc,
+					     uint8_t hist_group_id)
+{
+}
+#endif
+
+/**
+ * dp_is_rxdma2sw_rings_supported() - Check if RXDMA2SW rings can be supported
+ *                                    by the target
+ * @soc: DP SoC Handle
+ *
+ * Host should initialize the resources for RXDMA2SW rings if it can be
+ * supported, it includes the case RXDMA2SW ring exist in HW or the case
+ * RXDAM2SW ring not exist but some other rings can be repurposed to it.
+ *
+ * Returns: true if RXDMA2SW rings can be supported, false otherwise
+ */
+static inline bool
+dp_is_rxdma2sw_rings_supported(struct dp_soc *soc)
+{
+	return !soc->rxdma2sw_rings_not_supported ||
+		soc->repurpose_to_rxdma2sw_supported;
+}
+
+/**
+ * dp_is_rxdma2sw_rings_enabled() - Check if RXDMA2SW rings are enabled
+ *                                  in target side
+ * @soc: DP SoC Handle
+ *
+ * Check if RXDMA2SW ring has been enabled in target side, then host can
+ * reap the rings.
+ *
+ * Returns: true if RXDMA2SW rings are enabled, false otherwise
+ */
+static inline bool
+dp_is_rxdma2sw_rings_enabled(struct dp_soc *soc)
+{
+	return !soc->rxdma2sw_rings_not_supported ||
+		(soc->repurpose_to_rxdma2sw_supported &&
+		 soc->repurpose_to_rxdma2sw_done);
+}
 #endif /* #ifndef _DP_INTERNAL_H_ */

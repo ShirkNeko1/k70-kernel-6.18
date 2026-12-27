@@ -89,6 +89,16 @@ QDF_STATUS ucfg_twt_teardown_req(struct wlan_objmgr_psoc *psoc,
 	return wlan_twt_teardown_req(psoc, params, context);
 }
 
+#if defined(WLAN_SUPPORT_TWT) && defined(WLAN_TWT_CONV_SUPPORTED)
+QDF_STATUS
+ucfg_twt_early_terminate_ind(struct wlan_objmgr_vdev *vdev,
+			     struct twt_early_terminate_param *params,
+			     void *context)
+{
+	return wlan_twt_early_terminate_ind(vdev, params, context);
+}
+#endif
+
 QDF_STATUS
 ucfg_twt_pause_req(struct wlan_objmgr_psoc *psoc,
 		   struct twt_pause_dialog_cmd_param *params,
@@ -146,19 +156,6 @@ bool ucfg_twt_is_setup_in_progress(struct wlan_objmgr_psoc *psoc,
 bool ucfg_twt_cfg_is_twt_enabled(struct wlan_objmgr_psoc *psoc)
 {
 	return wlan_twt_cfg_is_twt_enabled(psoc);
-}
-
-QDF_STATUS
-ucfg_twt_cfg_get_congestion_timeout(struct wlan_objmgr_psoc *psoc,
-				    uint32_t *val)
-{
-	return wlan_twt_cfg_get_congestion_timeout(psoc, val);
-}
-
-QDF_STATUS
-ucfg_twt_cfg_set_congestion_timeout(struct wlan_objmgr_psoc *psoc, uint32_t val)
-{
-	return wlan_twt_cfg_set_congestion_timeout(psoc, val);
 }
 
 QDF_STATUS
@@ -315,4 +312,29 @@ ucfg_twt_send_responder_disable_per_vdev(struct wlan_objmgr_psoc *psoc,
 					 uint8_t vdev_id)
 {
 	return wlan_twt_send_responder_disable_per_vdev(psoc, vdev_id);
+}
+
+QDF_STATUS
+ucfg_twt_cfg_get_congestion_timeout_per_mac(struct wlan_objmgr_psoc *psoc,
+					    uint8_t mac_id,
+					    uint32_t *val)
+{
+	return wlan_twt_cfg_get_congestion_timeout_per_mac(psoc, mac_id, val);
+}
+
+QDF_STATUS
+ucfg_twt_cfg_set_congestion_timeout_per_mac(struct wlan_objmgr_psoc *psoc,
+					    uint8_t mac_id,
+					    uint32_t val)
+{
+	return wlan_twt_cfg_set_congestion_timeout_per_mac(psoc, mac_id, val);
+}
+
+QDF_STATUS
+ucfg_twt_cfg_reset_congestion_timeout_per_mac_to_ini(
+					struct wlan_objmgr_psoc *psoc,
+					uint8_t mac_id)
+{
+	return wlan_twt_cfg_reset_congestion_timeout_per_mac_to_ini(psoc,
+								     mac_id);
 }

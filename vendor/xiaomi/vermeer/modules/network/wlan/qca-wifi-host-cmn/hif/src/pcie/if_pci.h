@@ -129,7 +129,6 @@ struct hif_pci_softc {
 
 	struct device *dev;	/* For efficiency, should be first in struct */
 	struct pci_dev *pdev;
-	bool vermeer_dp_irqs_masked;
 	int num_msi_intrs;      /* number of MSI interrupts granted */
 	/* 0 --> using legacy PCI line interrupts */
 	struct tasklet_struct intr_tq;  /* tasklet */

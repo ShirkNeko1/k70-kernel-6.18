@@ -84,11 +84,24 @@ hif_rx_thread_napi_get_netdev_ptr(struct qca_napi_info *napii)
 {
 	return napii->rx_thread_netdev;
 }
+
+static inline void
+hif_rx_thread_napi_set_netdev_ptr(struct qca_napi_info *napii,
+				  struct net_device *nd)
+{
+	napii->rx_thread_netdev = nd;
+}
 #else
 static inline struct net_device *
 hif_rx_thread_napi_get_netdev_ptr(struct qca_napi_info *napii)
 {
 	return &napii->rx_thread_netdev;
+}
+
+static inline void
+hif_rx_thread_napi_set_netdev_ptr(struct qca_napi_info *napii,
+				  struct net_device *nd)
+{
 }
 #endif
 
@@ -103,6 +116,7 @@ static void hif_init_rx_thread_napi(struct qca_napi_info *napii)
 	struct net_device *nd = hif_rx_thread_napi_get_netdev_ptr(napii);
 
 	qdf_net_if_create_dummy_if((struct qdf_net_if **)&nd);
+	hif_rx_thread_napi_set_netdev_ptr(napii, nd);
 	qdf_netif_napi_add(nd, &napii->rx_thread_napi,
 			   hif_rxthread_napi_poll, 64);
 	qdf_napi_enable(&napii->rx_thread_napi);
@@ -118,8 +132,10 @@ static void hif_deinit_rx_thread_napi(struct qca_napi_info *napii)
 {
 	struct net_device *nd = hif_rx_thread_napi_get_netdev_ptr(napii);
 
-	qdf_net_if_destroy_dummy_if((struct qdf_net_if *)nd);
+	qdf_napi_disable(&napii->rx_thread_napi);
 	qdf_netif_napi_del(&napii->rx_thread_napi);
+	qdf_net_if_destroy_dummy_if((struct qdf_net_if *)nd);
+	hif_rx_thread_napi_set_netdev_ptr(napii, NULL);
 }
 #else /* RECEIVE_OFFLOAD */
 static void hif_init_rx_thread_napi(struct qca_napi_info *napii)
@@ -143,11 +159,24 @@ hif_napi_get_dummy_netdev_ptr(struct qca_napi_info *napii)
 {
 	return napii->netdev;
 }
+
+static inline void
+hif_napi_set_dummy_netdev_ptr(struct qca_napi_info *napii,
+			      struct net_device *nd)
+{
+	napii->netdev = nd;
+}
 #else
 static inline struct net_device *
 hif_napi_get_dummy_netdev_ptr(struct qca_napi_info *napii)
 {
 	return &napii->netdev;
+}
+
+static inline void
+hif_napi_set_dummy_netdev_ptr(struct qca_napi_info *napii,
+			      struct net_device *nd)
+{
 }
 #endif
 
@@ -248,6 +277,7 @@ int hif_napi_create(struct hif_opaque_softc   *hif_ctx,
 
 		dummy_netdev = hif_napi_get_dummy_netdev_ptr(napii);
 		qdf_net_if_create_dummy_if((struct qdf_net_if **)&dummy_netdev);
+		hif_napi_set_dummy_netdev_ptr(napii, dummy_netdev);
 
 		NAPI_DEBUG("adding napi=%pK to netdev=%pK (poll=%pK, bdgt=%d)",
 			   &napii->napi, dummy_netdev, poll, budget);
@@ -432,7 +462,7 @@ int hif_napi_destroy(struct hif_opaque_softc *hif_ctx,
 			qdf_netif_napi_del(&(napii->napi));
 			hif_deinit_rx_thread_napi(napii);
 			qdf_net_if_destroy_dummy_if((struct qdf_net_if *)dummy_nd);
-
+			hif_napi_set_dummy_netdev_ptr(napii, NULL);
 			napid->ce_map &= ~(0x01 << ce);
 			napid->napis[ce] = NULL;
 			napii->scale  = 0;
@@ -1468,7 +1498,7 @@ void hif_napi_stats(struct qca_napi_data *napid)
 	qdf_debug("NAPI CPU TABLE");
 	qdf_debug("lilclhead=%d, bigclhead=%d",
 		  napid->lilcl_head, napid->bigcl_head);
-	for (i = 0; i < NR_CPUS; i++) {
+	for (i = 0; i < QDF_MAX_AVAILABLE_CPU; i++) {
 		qdf_debug("CPU[%02d]: state:%d crid=%02d clid=%02d crmk:0x%0lx thmk:0x%0lx frq:%d napi = 0x%08x lnk:%d",
 			  i,
 			  cpu[i].state, cpu[i].core_id, cpu[i].cluster_id,
@@ -1535,7 +1565,7 @@ static int hnc_link_clusters(struct qca_napi_data *napid)
 	do {
 		more = 0;
 		it++; curcl = -1;
-		for (i = 0; i < NR_CPUS; i++) {
+		for (i = 0; i < QDF_MAX_AVAILABLE_CPU; i++) {
 			cl = cpus[i].cluster_id;
 			NAPI_DEBUG("Processing cpu[%d], cluster=%d\n",
 				   i, cl);
@@ -1613,7 +1643,7 @@ static void hnc_cpu_online_cb(void *context, uint32_t cpu)
 	struct hif_softc *hif = context;
 	struct qca_napi_data *napid = &hif->napi_data;
 
-	if (cpu >= NR_CPUS)
+	if (cpu >= QDF_MAX_AVAILABLE_CPU)
 		return;
 
 	NAPI_DEBUG("-->%s(act=online, cpu=%u)", __func__, cpu);
@@ -1640,7 +1670,7 @@ static void hnc_cpu_before_offline_cb(void *context, uint32_t cpu)
 	struct hif_softc *hif = context;
 	struct qca_napi_data *napid = &hif->napi_data;
 
-	if (cpu >= NR_CPUS)
+	if (cpu >= QDF_MAX_AVAILABLE_CPU)
 		return;
 
 	NAPI_DEBUG("-->%s(act=before_offline, cpu=%u)", __func__, cpu);
@@ -1792,7 +1822,7 @@ lab_err_hotplug:
 	hnc_tput_hook(0);
 	hnc_hotplug_unregister(HIF_GET_SOFTC(hif));
 lab_err_topology:
-	memset(napid->napi_cpu, 0, sizeof(struct qca_napi_cpu) * NR_CPUS);
+	memset(napid->napi_cpu, 0, sizeof(napid->napi_cpu));
 lab_rss_init:
 	NAPI_DEBUG("<-- [rc=%d]", rc);
 	return rc;
@@ -1821,7 +1851,7 @@ int hif_napi_cpu_deinit(struct hif_opaque_softc *hif)
 	hnc_hotplug_unregister(HIF_GET_SOFTC(hif));
 
 	/* clear the topology table */
-	memset(napid->napi_cpu, 0, sizeof(struct qca_napi_cpu) * NR_CPUS);
+	memset(napid->napi_cpu, 0, sizeof(napid->napi_cpu));
 
 	NAPI_DEBUG("<--%s[rc=%d]", __func__, rc);
 
@@ -1990,7 +2020,7 @@ int hif_napi_cpu_migrate(struct qca_napi_data *napid, int cpu, int action)
 		else
 			napis = cpup[cpu].napis;
 		/* then clear the napi bitmap on each CPU */
-		for (i = 0; i < NR_CPUS; i++)
+		for (i = 0; i < QDF_MAX_AVAILABLE_CPU; i++)
 			cpup[i].napis = 0;
 		/* then for each of the NAPIs to disperse: */
 		for (i = 0; i < CE_COUNT_MAX; i++)

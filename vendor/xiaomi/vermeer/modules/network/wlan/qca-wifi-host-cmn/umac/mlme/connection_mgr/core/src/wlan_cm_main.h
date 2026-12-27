@@ -65,6 +65,12 @@
  * @WLAN_CM_SS_ROAM_SYNC:               Roam sync indication from FW
  * @WLAN_CM_SS_IDLE_DUE_TO_LINK_SWITCH: Substate when VDEV moves to INIT state
  *                                      due to link switch.
+ * @WLAN_CM_SS_SMD_ROAM_SYNC:           Substate of CONNECTED. Vdev completed
+ *                                      link switch during SMD roaming and is
+ *                                      awaiting EV_SMD_EXEC_COMPLETE to clean
+ *                                      up the old link. RSO state changes,
+ *                                      link reconfig, and new roam triggers
+ *                                      are all blocked in this sub-state.
  * @WLAN_CM_SS_MAX:                     Max Substate
  */
 enum wlan_cm_sm_state {
@@ -83,7 +89,8 @@ enum wlan_cm_sm_state {
 	WLAN_CM_SS_ROAM_STARTED = 12,
 	WLAN_CM_SS_ROAM_SYNC = 13,
 	WLAN_CM_SS_IDLE_DUE_TO_LINK_SWITCH = 14,
-	WLAN_CM_SS_MAX = 15,
+	WLAN_CM_SS_SMD_ROAM_SYNC = 15,
+	WLAN_CM_SS_MAX = 16,
 };
 
 /**
@@ -94,11 +101,7 @@ enum wlan_cm_sm_state {
  * @cm_substate: current substate
  */
 struct cm_state_sm {
-#ifdef WLAN_CM_USE_SPINLOCK
-	qdf_spinlock_t cm_sm_lock;
-#else
 	qdf_mutex_t cm_sm_lock;
-#endif
 	struct wlan_sm *sm_hdl;
 	enum wlan_cm_sm_state cm_state;
 	enum wlan_cm_sm_state cm_substate;
@@ -136,6 +139,7 @@ struct cm_nontx_mbssid_scan_params {
  * @num_bss: bss number in original candidate list
  * @cur_candidate: current candidate
  * @cur_candidate_retries: attempts for current candidate
+ * @inval_pmkid_retry_cnt: retries due to invalid pmkid
  * @connect_attempts: number of connect attempts tried
  * @connect_active_time: timestamp when connect became active
  * @first_candidate_rsp: connect response for first candidate
@@ -149,6 +153,7 @@ struct cm_connect_req {
 	uint32_t num_bss;
 	struct scan_cache_node *cur_candidate;
 	uint8_t cur_candidate_retries;
+	uint8_t inval_pmkid_retry_cnt;
 	uint8_t connect_attempts;
 	qdf_time_t connect_active_time;
 	struct wlan_cm_connect_resp *first_candidate_rsp;
@@ -288,11 +293,7 @@ struct cnx_mgr {
 	wlan_cm_id active_cm_id;
 	bool preauth_in_progress;
 	qdf_list_t req_list;
-#ifdef WLAN_CM_USE_SPINLOCK
-	qdf_spinlock_t cm_req_lock;
-#else
 	qdf_mutex_t cm_req_lock;
-#endif
 	uint8_t disconnect_count;
 	uint8_t connect_count;
 	bool force_rsne_override;

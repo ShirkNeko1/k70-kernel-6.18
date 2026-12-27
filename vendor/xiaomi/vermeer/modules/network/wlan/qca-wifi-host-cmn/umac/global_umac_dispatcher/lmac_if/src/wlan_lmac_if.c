@@ -347,6 +347,8 @@ wlan_lmac_if_cfr_rx_ops_register(struct wlan_lmac_if_rx_ops *rx_ops)
 	/* CFR rx ops */
 	cfr_rx_ops->cfr_support_set = tgt_cfr_support_set;
 	cfr_rx_ops->cfr_info_send  = tgt_cfr_info_send;
+	cfr_rx_ops->cfr_info_send_v3  = tgt_cfr_info_send_v3;
+	cfr_rx_ops->cfr_send_stop  = tgt_cfr_send_stop;
 	cfr_rx_ops->cfr_capture_count_support_set =
 		tgt_cfr_capture_count_support_set;
 	cfr_rx_ops->cfr_mo_marking_support_set = tgt_cfr_mo_marking_support_set;
@@ -383,6 +385,8 @@ wlan_lmac_if_wifi_pos_rx_ops(struct wlan_lmac_if_rx_ops *rx_ops)
 			wifi_pos_handle_ranging_peer_delete;
 	wifi_pos_rx_ops->wifi_pos_vdev_delete_all_ranging_peers_rsp_cb =
 			wifi_pos_vdev_delete_all_ranging_peers_rsp;
+	wifi_pos_rx_ops->wifi_pos_rtt_peer_meas_report_cb =
+			wifi_pos_rtt_peer_meas_report;
 }
 #else
 static inline void
@@ -582,12 +586,6 @@ static void wlan_lmac_if_umac_reg_rx_ops_register(
 
 	rx_ops->reg_rx_ops.reg_enable_dfs_channels =
 		ucfg_reg_enable_dfs_channels;
-
-	rx_ops->reg_rx_ops.reg_modify_pdev_chan_range =
-		wlan_reg_modify_pdev_chan_range;
-
-	rx_ops->reg_rx_ops.reg_update_pdev_wireless_modes =
-		wlan_reg_update_pdev_wireless_modes;
 
 	rx_ops->reg_rx_ops.reg_is_range_only6g =
 		wlan_reg_is_range_only6g;
@@ -1097,6 +1095,8 @@ wlan_lmac_if_mlo_mgr_rx_ops_register(struct wlan_lmac_if_rx_ops *rx_ops)
 		wlan_handle_ml_link_state_info_event;
 	rx_ops->mlo_rx_ops.mlo_link_disable_request_handler =
 		wlan_mlo_link_disable_request_handler;
+	rx_ops->mlo_rx_ops.mlo_link_removal_handler =
+			wlan_mlo_link_remove_event_handler;
 
 	wlan_lmac_if_mlo_rx_link_switch_ops_register(rx_ops);
 }

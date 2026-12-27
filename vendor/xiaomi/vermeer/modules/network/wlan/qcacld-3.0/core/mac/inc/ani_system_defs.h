@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2011-2019, 2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -60,6 +60,10 @@ typedef enum eAniAuthType {
 	SIR_FILS_SK_WITH_PFS = 5,
 	SIR_FILS_PK_AUTH = 6,
 	eSIR_AUTH_TYPE_PASN = 7,
+	/* IEEE 802.1x over Authentication frames */
+	eSIR_AUTH_TYPE_8021X_IN_AUTH = 8,
+	/* EPPKE Authentication */
+	eSIR_AUTH_TYPE_EPPKE = 9,
 	eSIR_AUTH_TYPE_OWE,
 	eSIR_AUTO_SWITCH,
 	eSIR_DONOT_USE_AUTH_TYPE = SIR_MAX_ENUM_SIZE
@@ -90,6 +94,7 @@ enum ani_akm_type {
 	ANI_AKM_TYPE_WPA_PSK,
 	ANI_AKM_TYPE_SAE_EXT_KEY,
 	ANI_AKM_TYPE_FT_SAE_EXT_KEY,
+	ANI_AKM_TYPE_EPPKE,
 	ANI_NUM_OF_SUPPORT_AKM_TYPE,
 	ANI_AKM_TYPE_UNKNOWN = 0xff,
 };
@@ -174,7 +179,7 @@ typedef struct sBcnReportFields {
 
 /* struct ssirrnrie - RNR IE
  * @length: rnrie data buffer actual length
- * @rnriedata: ponit to rnrie data buffer
+ * @rnriedata: point to rnrie data buffer
  */
 struct ssirrnrie {
 	uint16_t length;

@@ -504,6 +504,94 @@ static int htt_h2t_ver_req_msg(struct htt_soc *soc)
 	return status;
 }
 
+#ifdef FEATURE_DAL_DP_SUPPORT
+QDF_STATUS dp_h2t_dal_mode_info_send(struct dp_soc *dp_soc,
+				     struct htt_h2t_msg_dal_suspend_info *info)
+{
+	struct htt_soc *soc = dp_soc->htt_handle;
+	struct dp_htt_htc_pkt *pkt;
+	uint8_t *htt_logger_bufp;
+	qdf_nbuf_t msg;
+	uint32_t *msg_word;
+	QDF_STATUS status;
+	qdf_size_t size;
+
+	size = sizeof(struct htt_h2t_msg_dal_suspend_info);
+	msg = dp_htt_htc_msg_alloc(
+			soc->osdev, HTT_MSG_BUF_SIZE(size),
+			HTC_HEADER_LEN + HTC_HDR_ALIGNMENT_PADDING,
+			4, TRUE);
+	if (!msg)
+		return QDF_STATUS_E_NOMEM;
+
+	if (!qdf_nbuf_put_tail(msg, size)) {
+		dp_htt_err("Failed to expand head");
+		qdf_nbuf_free(msg);
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	msg_word = (uint32_t *)qdf_nbuf_data(msg);
+	memset(msg_word, 0, size);
+
+	qdf_nbuf_push_head(msg, HTC_HDR_ALIGNMENT_PADDING);
+	htt_logger_bufp = (uint8_t *)msg_word;
+
+	HTT_H2T_MSG_TYPE_SET(*msg_word, HTT_H2T_MSG_TYPE_DAL_MODE_INFO);
+	HTT_H2T_MSG_DAL_MODE_INFO_PDEV_ID_SET(*msg_word, info->pdev_id);
+	HTT_H2T_MSG_DAL_MODE_INFO_MODE_SET(*msg_word, info->mode);
+
+	msg_word++;
+	*msg_word = info->write_data_addr_lo;
+
+	msg_word++;
+	*msg_word = info->write_data_addr_hi;
+
+	msg_word++;
+	*msg_word = info->write_msi_addr_lo;
+
+	msg_word++;
+	*msg_word = info->write_msi_addr_hi;
+
+	msg_word++;
+	*msg_word = info->write_msi_data;
+
+	pkt = htt_htc_pkt_alloc(soc);
+	if (!pkt) {
+		dp_htt_err("Fail to allocate dp_htt_htc_pkt buffer");
+		/* Pop the HTC header padding before freeing */
+		qdf_nbuf_pull_head(msg, HTC_HDR_ALIGNMENT_PADDING);
+		qdf_nbuf_free(msg);
+		return QDF_STATUS_E_NOMEM;
+	}
+
+	pkt->soc_ctxt = NULL;
+
+	SET_HTC_PACKET_INFO_TX(
+			&pkt->htc_pkt,
+			dp_htt_h2t_send_complete_free_netbuf,
+			qdf_nbuf_data(msg),
+			qdf_nbuf_len(msg),
+			soc->htc_endpoint,
+			HTC_TX_PACKET_TAG_RUNTIME_PUT);
+
+	SET_HTC_PACKET_NET_BUF_CONTEXT(&pkt->htc_pkt, msg);
+
+	status = DP_HTT_SEND_HTC_PKT(
+			soc, pkt,
+			HTT_H2T_MSG_TYPE_DAL_MODE_INFO,
+			htt_logger_bufp);
+
+	if (QDF_IS_STATUS_ERROR(status)) {
+		qdf_nbuf_free(msg);
+		htt_htc_pkt_free(soc, pkt);
+	}
+
+	return status;
+}
+
+qdf_export_symbol(dp_h2t_dal_mode_info_send);
+#endif /* FEATURE_DAL_DP_SUPPORT */
+
 #ifdef IPA_OPT_WIFI_DP
 QDF_STATUS htt_h2t_rx_cce_super_rule_setup(struct htt_soc *soc, void *param)
 {
@@ -898,10 +986,11 @@ int htt_srng_setup(struct htt_soc *soc, int mac_id,
 			goto fail1;
 	}
 
-	dp_info("ring_type %d ring_id %d htt_ring_id %d hp_addr 0x%llx tp_addr 0x%llx",
+	dp_info("ring_type %d ring_id %d htt_ring_id %d hp_addr 0x%llx tp_addr 0x%llx flags 0x%x",
 		hal_ring_type, srng_params.ring_id, htt_ring_id,
 		(uint64_t)hp_addr,
-		(uint64_t)tp_addr);
+		(uint64_t)tp_addr,
+		srng_params.flags);
 	/*
 	 * Set the length of the message.
 	 * The contribution from the HTC_HDR_ALIGNMENT_PADDING is added
@@ -1032,6 +1121,10 @@ int htt_srng_setup(struct htt_soc *soc, int mac_id,
 		HTT_SRING_SETUP_INTR_LOW_TH_SET(*msg_word,
 			srng_params.low_threshold);
 	}
+
+	if (srng_params.flags & HAL_SRNG_FLAGS_DIRECT_REFILL)
+		HTT_SRING_SETUP_DIRECT_REFILL_SET(*msg_word, 1);
+
 	/* "response_required" field should be set if a HTT response message is
 	 * required after setting up the ring.
 	 */
@@ -2223,6 +2316,127 @@ dp_htt_set_vdev_nss_stats(struct dp_pdev *pdev, uint32_t tag_type,
 	dp_vdev_unref_delete(pdev->soc, vdev, DP_MOD_ID_HTT);
 }
 
+#ifdef CONFIG_BORON
+/**
+ * dp_htt_set_rx_tid_pdev_rx_stats() - Set Pdev RX stats per TID RX TLV
+ * @pdev: dp pdev handle
+ * @tag_type: HTT TLV tag type
+ * @tag_buf: TLV buffer pointer
+ *
+ * Return: None
+ */
+static void
+dp_htt_set_rx_tid_pdev_rx_stats(struct dp_pdev *pdev, uint32_t tag_type,
+				uint32_t *tag_buf)
+{
+	struct dp_soc *soc = pdev->soc;
+	htt_stats_rx_peer_tid_reo_queue_ba_tlv *rx_tid_tlv;
+
+	if (tag_type != HTT_STATS_RX_PEER_TID_REO_QUEUE_BA_TAG) {
+		dp_err("Tag mismatch, received tag %d", tag_type);
+		return;
+	}
+
+	if (!soc)
+		return;
+
+	if (!qdf_atomic_read(&soc->cmn_init_done))
+		return;
+
+	rx_tid_tlv = (htt_stats_rx_peer_tid_reo_queue_ba_tlv *)tag_buf;
+	pdev->stats.rx.bar_recv_cnt += rx_tid_tlv->bar_received_cnt;
+}
+
+/**
+ * dp_htt_stats_rx_tid_pdev_rx_set_complete() - Set Pdev RX stats completion
+ * @pdev: dp pdev handle
+ * @msg_word: Pointer to htt msg word.
+ *
+ * Return: None
+ */
+static inline void
+dp_htt_stats_rx_tid_pdev_rx_set_complete(struct dp_pdev *pdev,
+					 uint32_t *msg_word)
+{
+	int done = 0;
+
+	done = HTT_T2H_EXT_STATS_CONF_TLV_DONE_GET(*(msg_word + 3));
+	if (done)
+		qdf_atomic_set(&pdev->stats_cmd_complete, 1);
+}
+#else
+static inline void
+dp_htt_set_rx_tid_pdev_rx_stats(struct dp_pdev *pdev, uint32_t tag_type,
+				uint32_t *tag_buf)
+{
+}
+
+static inline void
+dp_htt_stats_rx_tid_pdev_rx_set_complete(struct dp_pdev *pdev,
+					 uint32_t *msg_word)
+{
+}
+#endif
+
+#if defined(WLAN_FEATURE_STATS_EXT) && defined(CONFIG_BORON)
+/**
+ * dp_htt_set_rx_tid_ext_stats() - Set EXT stats per TID RX TLV
+ * @pdev: dp pdev handle
+ * @tag_type: HTT TLV tag type
+ * @tag_buf: TLV buffer pointer
+ *
+ * Return: None
+ */
+static void
+dp_htt_set_rx_tid_ext_stats(struct dp_pdev *pdev, uint32_t tag_type,
+			    uint32_t *tag_buf)
+{
+	struct dp_soc *soc = pdev->soc;
+	bool is_query_timeout;
+	htt_stats_rx_peer_tid_reo_queue_ba_tlv *rx_tid_tlv;
+
+	if (tag_type != HTT_STATS_RX_PEER_TID_REO_QUEUE_BA_TAG) {
+		dp_err("Tag mismatch, received tag %d", tag_type);
+		return;
+	}
+
+	if (!soc)
+		return;
+
+	rx_tid_tlv = (htt_stats_rx_peer_tid_reo_queue_ba_tlv *)tag_buf;
+	dp_info("mpdu_frames_processed_cnt %d",
+		rx_tid_tlv->mpdu_frames_processed_cnt);
+
+	qdf_spin_lock_bh(&soc->rx_hw_stats_lock);
+	if (!soc->rx_hw_stats) {
+		qdf_spin_unlock_bh(&soc->rx_hw_stats_lock);
+		return;
+	}
+
+	is_query_timeout = soc->rx_hw_stats->is_query_timeout;
+	/* free the cb_ctxt if all pending tid stats query is received */
+	if (qdf_atomic_dec_and_test(&soc->rx_hw_stats->pending_tid_stats_cnt)) {
+		if (!is_query_timeout)
+			qdf_event_set(&soc->rx_hw_stats_event);
+
+		qdf_mem_free(soc->rx_hw_stats);
+		soc->rx_hw_stats = NULL;
+	}
+
+	if (!is_query_timeout)
+		soc->ext_stats.rx_mpdu_received +=
+				rx_tid_tlv->mpdu_frames_processed_cnt;
+
+	qdf_spin_unlock_bh(&soc->rx_hw_stats_lock);
+}
+#else
+static inline void
+dp_htt_set_rx_tid_ext_stats(struct dp_pdev *pdev, uint32_t tag_type,
+			    uint32_t *tag_buf)
+{
+}
+#endif
+
 /**
  * dp_process_htt_stat_msg(): Process the list of buffers of HTT EXT stats
  * @htt_stats: htt stats info
@@ -2260,6 +2474,7 @@ static inline void dp_process_htt_stat_msg(struct htt_stats_context *htt_stats,
 	int pdev_id;
 	bool copy_stats = false;
 	struct dp_pdev *pdev;
+	bool is_print;
 
 	/* Process node in the HTT message queue */
 	while ((htt_msg = qdf_nbuf_queue_remove(&htt_stats->msg))
@@ -2293,6 +2508,12 @@ static inline void dp_process_htt_stat_msg(struct htt_stats_context *htt_stats,
 
 		if (cookie_msb & DBG_STATS_COOKIE_DP_STATS)
 			copy_stats = true;
+
+		if (cookie_msb & DBG_STATS_HTT_COOKIE_RX_TID_PDEV_RX ||
+		    cookie_msb & DBG_STATS_HTT_COOKIE_RX_TID_EXT_STATS)
+			is_print = false;
+		else
+			is_print = true;
 
 		/* read 5th word */
 		msg_word = msg_word + 4;
@@ -2342,7 +2563,7 @@ static inline void dp_process_htt_stat_msg(struct htt_stats_context *htt_stats,
 					dp_htt_stats_copy_tag(pdev,
 							      tlv_type,
 							      tlv_start);
-				else
+				else if (is_print)
 					dp_htt_stats_print_tag(pdev,
 							       tlv_type,
 							       tlv_start);
@@ -2362,6 +2583,16 @@ static inline void dp_process_htt_stat_msg(struct htt_stats_context *htt_stats,
 					dp_htt_set_vdev_nss_stats(pdev,
 								  tlv_type,
 								  tlv_start);
+
+				if (cookie_msb &
+				    DBG_STATS_HTT_COOKIE_RX_TID_PDEV_RX)
+					dp_htt_set_rx_tid_pdev_rx_stats(
+						pdev, tlv_type, tlv_start);
+
+				if (cookie_msb &
+				    DBG_STATS_HTT_COOKIE_RX_TID_EXT_STATS)
+					dp_htt_set_rx_tid_ext_stats(
+						pdev, tlv_type, tlv_start);
 
 				msg_remain_len -= tlv_remain_len;
 
@@ -2407,6 +2638,11 @@ static inline void dp_process_htt_stat_msg(struct htt_stats_context *htt_stats,
 		/* indicate event completion in case the event is done */
 		if (!cookie_val && (cookie_msb & DBG_SYSFS_STATS_COOKIE))
 			dp_htt_stats_sysfs_set_event(soc, msg_word);
+
+		if (!cookie_val && (cookie_msb &
+				    DBG_STATS_HTT_COOKIE_RX_TID_PDEV_RX))
+			dp_htt_stats_rx_tid_pdev_rx_set_complete(pdev,
+								 msg_word);
 
 		qdf_nbuf_free(htt_msg);
 	}
@@ -3133,64 +3369,12 @@ static inline bool dp_validate_ring_num(int ring_num)
 	return false;
 }
 
-static void
-dp_queue_mon_ring_stats(struct dp_pdev *pdev,
-			int lmac_id, uint32_t *num_srng,
-			struct dp_soc_srngs_state *soc_srngs_state)
-{
-	QDF_STATUS status;
-
-	if (pdev->soc->wlan_cfg_ctx->rxdma1_enable) {
-		status = dp_get_srng_ring_state_from_hal
-			(pdev->soc, pdev,
-			 &pdev->soc->rxdma_mon_buf_ring[lmac_id],
-			 RXDMA_MONITOR_BUF,
-			 &soc_srngs_state->ring_state[*num_srng]);
-
-		if (status == QDF_STATUS_SUCCESS) {
-			++(*num_srng);
-			if (dp_validate_ring_num(*num_srng))
-				return;
-		}
-
-		status = dp_get_srng_ring_state_from_hal
-			(pdev->soc, pdev,
-			 &pdev->soc->rxdma_mon_dst_ring[lmac_id],
-			 RXDMA_MONITOR_DST,
-			 &soc_srngs_state->ring_state[*num_srng]);
-
-		if (status == QDF_STATUS_SUCCESS) {
-			++(*num_srng);
-			if (dp_validate_ring_num(*num_srng))
-				return;
-		}
-
-		status = dp_get_srng_ring_state_from_hal
-			(pdev->soc, pdev,
-			 &pdev->soc->rxdma_mon_desc_ring[lmac_id],
-			 RXDMA_MONITOR_DESC,
-			 &soc_srngs_state->ring_state[*num_srng]);
-
-		if (status == QDF_STATUS_SUCCESS) {
-			++(*num_srng);
-			qdf_assert_always(*num_srng < DP_MAX_SRNGS);
-			if (dp_validate_ring_num(*num_srng))
-				return;
-		}
-	}
-}
 #else /* !QCA_MONITOR_PKT_SUPPORT */
 static inline bool dp_validate_ring_num(int ring_num)
 {
 	return false;
 }
 
-static inline void
-dp_queue_mon_ring_stats(struct dp_pdev *pdev,
-			int lmac_id, uint32_t *num_srng,
-			struct dp_soc_srngs_state *soc_srngs_state)
-{
-}
 #endif /* QCA_MONITOR_PKT_SUPPORT */
 
 #ifndef WLAN_DP_DISABLE_TCL_CMD_CRED_SRNG
@@ -3484,9 +3668,6 @@ static void dp_queue_ring_stats(struct dp_pdev *pdev)
 		lmac_id = dp_get_lmac_id_for_pdev_id(pdev->soc,
 						     mac_id, pdev->pdev_id);
 
-		dp_queue_mon_ring_stats(pdev, lmac_id, &j,
-					soc_srngs_state);
-
 		status = dp_get_srng_ring_state_from_hal
 			(pdev->soc, pdev,
 			 &pdev->soc->rxdma_mon_status_ring[lmac_id],
@@ -3500,7 +3681,7 @@ static void dp_queue_ring_stats(struct dp_pdev *pdev)
 		}
 	}
 
-	if (!soc->rxdma2sw_rings_not_supported) {
+	if (dp_is_rxdma2sw_rings_enabled(soc)) {
 		for (i = 0; i < soc->wlan_cfg_ctx->num_rxdma_dst_rings_per_pdev; i++) {
 			lmac_id = dp_get_lmac_id_for_pdev_id(pdev->soc,
 							     i, pdev->pdev_id);
@@ -3792,6 +3973,9 @@ static void dp_htt_mlo_peer_map_handler(struct htt_soc *soc,
 		dp_peer_set_tx_classify_idx(soc->dp_soc, ml_peer_id,
 					    DP_VDEV_ALL,
 					    peer_classify_info_idx);
+		dp_vdev_check_n_set_tx_classify_idx(soc->dp_soc, DP_VDEV_ALL,
+						    peer_classify_info_idx,
+						    ml_peer_id);
 	}
 }
 
@@ -3931,62 +4115,6 @@ static void dp_htt_t2h_primary_link_migration(struct htt_soc *soc,
 }
 #endif
 
-/*
- * k618: Wi-Fi 1. An RX ADDBA of the firmware's new peer can come with its early peer map (see
- * dp_k618_map_stash() in dp_peer.c); it is kept until that map is replayed (then replayed itself)
- * or the id is unmapped or the DP soc goes away.
- */
-#include <linux/bottom_half.h>
-#include <linux/spinlock.h>
-
-#define K618_EARLY_ADDBA_KEEP 16
-
-struct k618_early_addba {
-	struct dp_soc *soc;
-	uint32_t seq;
-	uint16_t peer_id;
-	uint16_t win_sz;
-	uint8_t tid;
-};
-
-static struct k618_early_addba k618_early_addbas[K618_EARLY_ADDBA_KEEP];
-static uint32_t k618_early_addba_seq;
-static DEFINE_SPINLOCK(k618_early_addba_lock);
-
-void dp_k618_addba_stash(struct dp_soc *soc, uint16_t peer_id, uint8_t tid,
-						 uint16_t win_sz)
-{
-	struct k618_early_addba *e, *slot = NULL, *free = NULL, *oldest = NULL;
-	int i;
-
-	spin_lock_bh(&k618_early_addba_lock);
-	for (i = 0; i < K618_EARLY_ADDBA_KEEP; i++) {
-		e = &k618_early_addbas[i];
-		if (!e->soc) {
-			if (!free)
-				free = e;
-			continue;
-		}
-		if (e->soc == soc && e->peer_id == peer_id && e->tid == tid) {
-			slot = e;
-			break;
-		}
-		if (!oldest || (int32_t)(e->seq - oldest->seq) < 0)
-			oldest = e;
-	}
-	if (!slot)
-		slot = free ? free : oldest;
-	slot->soc = soc;
-	slot->seq = ++k618_early_addba_seq;
-	slot->peer_id = peer_id;
-	slot->tid = tid;
-	slot->win_sz = win_sz;
-	spin_unlock_bh(&k618_early_addba_lock);
-
-	dp_err("k618: RX ADDBA of peer_id %u tid %u win %u before its peer map, kept",
-		   peer_id, tid, win_sz);
-}
-
 /**
  * dp_htt_rx_addba_handler() - RX Addba HTT msg handler
  * @soc: DP Soc handler
@@ -4007,7 +4135,6 @@ dp_htt_rx_addba_handler(struct dp_soc *soc, uint16_t peer_id,
 
 	if (!peer) {
 		dp_err("Peer not found peer id %d", peer_id);
-		dp_k618_addba_stash(soc, peer_id, tid, win_sz);	/* k618: Wi-Fi 1 */
 		return;
 	}
 
@@ -4026,38 +4153,6 @@ dp_htt_rx_addba_handler(struct dp_soc *soc, uint16_t peer_id,
 
 	dp_info("PeerID %d BAW %d TID %d stat %d",
 		peer_id, win_sz, tid, status);
-}
-
-/*
- * k618: Wi-Fi 1 -- the kept RX ADDBAs of peer_id (HTT_INVALID_PEER: all of this soc's): replayed
- * (apply, after the id's early map was) or dropped
- */
-void dp_k618_addba_flush(struct dp_soc *soc, uint16_t peer_id, bool apply)
-{
-	struct k618_early_addba todo[K618_EARLY_ADDBA_KEEP];
-	int i, n = 0;
-
-	spin_lock_bh(&k618_early_addba_lock);
-	for (i = 0; i < K618_EARLY_ADDBA_KEEP; i++) {
-		struct k618_early_addba *e = &k618_early_addbas[i];
-
-		if (e->soc != soc ||
-			(peer_id != HTT_INVALID_PEER && e->peer_id != peer_id))
-			continue;
-		if (apply)
-			todo[n++] = *e;
-		e->soc = NULL;
-	}
-	spin_unlock_bh(&k618_early_addba_lock);
-
-	for (i = 0; i < n; i++) {
-		dp_err("k618: replaying the early RX ADDBA: peer_id %u tid %u win %u",
-			   todo[i].peer_id, todo[i].tid, todo[i].win_sz);
-		local_bh_disable();
-		dp_htt_rx_addba_handler(soc, todo[i].peer_id, todo[i].tid,
-								todo[i].win_sz);
-		local_bh_enable();
-	}
 }
 
 /**
@@ -4300,9 +4395,9 @@ static inline void dp_htt_rx_nbuf_free(qdf_nbuf_t nbuf)
  * @peer_mac_addr: peer mac address
  * @is_wds: wds flag
  *
- * Return: None
+ * Return: false in case wds is not supported and is_wds is set else true
  */
-static inline void dp_check_is_wds_valid(struct dp_soc *soc, uint16_t peer_id,
+static inline bool dp_check_is_wds_valid(struct dp_soc *soc, uint16_t peer_id,
 					 uint16_t hw_peer_id, uint8_t vdev_id,
 					 uint8_t *peer_mac_addr,
 					 uint8_t is_wds)
@@ -4312,14 +4407,16 @@ static inline void dp_check_is_wds_valid(struct dp_soc *soc, uint16_t peer_id,
 		       soc, peer_id, hw_peer_id,
 		       QDF_MAC_ADDR_REF(peer_mac_addr), vdev_id);
 		qdf_assert_always(0);
+		return false;
 	}
+	return true;
 }
 
 #ifdef WLAN_HAPS_ENABLE
 static void dp_haps_indication(struct dp_soc *soc, uint32_t *msg_word)
 {
 	uint8_t vdev_id;
-	uint64_t time_rcvd;
+	qdf_ktime_t time_rcvd;
 	uint32_t timer_high, timer_low;
 	struct dp_vdev *vdev;
 	struct cdp_haps_ops *haps_ops;
@@ -4363,18 +4460,18 @@ static void dp_haps_indication(struct dp_soc *soc, uint32_t *msg_word)
 
 	switch (action_code) {
 	case HTT_T2H_HAPS_ACTION_PAUSE:
-		haps_ops->haps_handle_ind(vdev->osif_vdev, 1, time_rcvd,
-					  false, false);
+		haps_ops->haps_handle_ind(vdev->osif_vdev, STATE_PAUSE,
+					  time_rcvd, false, false);
 		break;
 
 	case HTT_T2H_HAPS_ACTION_PAUSE_WITH_ONESHOT_UNPAUSE:
-		haps_ops->haps_handle_ind(vdev->osif_vdev, 1, time_rcvd,
-					  true, false);
+		haps_ops->haps_handle_ind(vdev->osif_vdev, STATE_PAUSE,
+					  time_rcvd, true, false);
 		break;
 
 	case HTT_T2H_HAPS_ACTION_UNPAUSE:
-		haps_ops->haps_handle_ind(vdev->osif_vdev, 0, time_rcvd,
-					  false, false);
+		haps_ops->haps_handle_ind(vdev->osif_vdev, STATE_UNPAUSE,
+					  time_rcvd, false, false);
 		break;
 
 	default:
@@ -4682,8 +4779,13 @@ void dp_htt_t2h_msg_handler(void *context, HTC_PACKET *pkt)
 			 * peer ast_list.
 			 */
 			is_wds = !!(dpsoc->peer_id_to_obj_map[peer_id]);
-			dp_check_is_wds_valid(soc->dp_soc, peer_id, hw_peer_id,
-					      vdev_id, peer_mac_addr, is_wds);
+			if (!dp_check_is_wds_valid(soc->dp_soc, peer_id,
+						   hw_peer_id, vdev_id,
+						   peer_mac_addr, is_wds)) {
+				dp_err("invalid peer map trigger self recovery");
+				qdf_trigger_self_recovery(NULL, QDF_DP_INVALID_PEER_MAP);
+				break;
+			}
 			dp_rx_peer_map_handler(soc->dp_soc, peer_id, hw_peer_id,
 					       vdev_id, peer_mac_addr, 0,
 					       is_wds);
@@ -5040,6 +5142,10 @@ void dp_htt_t2h_msg_handler(void *context, HTC_PACKET *pkt)
 			dp_peer_set_tx_classify_idx(soc->dp_soc, peer_id,
 						    vdev_id,
 						    peer_classify_info_idx);
+			dp_vdev_check_n_set_tx_classify_idx(
+						soc->dp_soc, vdev_id,
+						peer_classify_info_idx,
+						peer_id);
 		}
 
 
@@ -5533,6 +5639,7 @@ QDF_STATUS dp_h2t_hw_vdev_stats_config_send(struct dp_soc *dpsoc,
 }
 #endif
 
+#ifndef QCA_HOST2FW_RXBUF_RING
 /**
  * dp_h2t_3tuple_config_send(): function to construct 3 tuple configuration
  * HTT message to pass to FW
@@ -5559,6 +5666,7 @@ QDF_STATUS dp_h2t_3tuple_config_send(struct dp_pdev *pdev,
 	uint8_t *htt_logger_bufp;
 	int mac_for_pdev;
 	int target_pdev_id;
+	QDF_STATUS status;
 
 	msg = dp_htt_htc_msg_alloc(
 			soc->osdev,
@@ -5619,16 +5727,24 @@ QDF_STATUS dp_h2t_3tuple_config_send(struct dp_pdev *pdev,
 			HTC_TX_PACKET_TAG_RUNTIME_PUT);
 
 	SET_HTC_PACKET_NET_BUF_CONTEXT(&pkt->htc_pkt, msg);
-	DP_HTT_SEND_HTC_PKT(soc, pkt, HTT_H2T_MSG_TYPE_3_TUPLE_HASH_CFG,
-			    htt_logger_bufp);
+	status = DP_HTT_SEND_HTC_PKT(soc, pkt,
+				     HTT_H2T_MSG_TYPE_3_TUPLE_HASH_CFG,
+				     htt_logger_bufp);
+
+	if (status != QDF_STATUS_SUCCESS)
+		return status;
 
 	return QDF_STATUS_SUCCESS;
 }
+#endif
 
 /* This macro will revert once proper HTT header will define for
  * HTT_H2T_MSG_TYPE_PPDU_STATS_CFG in htt.h file
  * */
-#if defined(WDI_EVENT_ENABLE)
+#if (defined(WDI_EVENT_ENABLE) && !defined(REMOVE_PKT_LOG)) || \
+	defined(QCA_ENHANCED_STATS_SUPPORT) || \
+	defined(QCA_TX_CAPTURE_SUPPORT) || \
+	defined(QCA_SUPPORT_BPR)
 QDF_STATUS dp_h2t_cfg_stats_msg_send(struct dp_pdev *pdev,
 		uint32_t stats_type_upload_mask, uint8_t mac_id)
 {

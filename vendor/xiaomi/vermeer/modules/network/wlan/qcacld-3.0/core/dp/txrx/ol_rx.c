@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2011-2020 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -410,7 +410,7 @@ static void process_reorder(ol_txrx_pdev_handle pdev,
 			    qdf_nbuf_t tail_msdu,
 			    int num_mpdu_ranges,
 			    int num_mpdus,
-			    bool rx_ind_release)
+			    bool *rx_ind_release)
 {
 	htt_pdev_handle htt_pdev = pdev->htt_pdev;
 	enum htt_rx_status mpdu_status;
@@ -470,7 +470,7 @@ static void process_reorder(ol_txrx_pdev_handle pdev,
 		 * The MPDU was not stored in the rx reorder array, so
 		 * there's nothing to release.
 		 */
-		rx_ind_release = false;
+		*rx_ind_release = false;
 	} else {
 		ol_rx_reorder_store(pdev, peer, tid,
 				    reorder_idx, head_msdu, tail_msdu);
@@ -685,7 +685,7 @@ ol_rx_indication_handler(ol_txrx_pdev_handle pdev,
 							head_msdu, tail_msdu,
 							num_mpdu_ranges,
 							num_mpdus,
-							rx_ind_release);
+							&rx_ind_release);
 				}
 
 			}
@@ -1780,7 +1780,7 @@ ol_rx_in_order_deliver(struct ol_txrx_vdev_t *vdev,
 			QDF_DP_TRACE_RX_TXRX_PACKET_PTR_RECORD,
 			QDF_TRACE_DEFAULT_PDEV_ID,
 			qdf_nbuf_data_addr(msdu),
-			sizeof(qdf_nbuf_data(msdu)), QDF_RX));
+			qdf_nbuf_len(msdu), QDF_RX));
 
 		OL_RX_PEER_STATS_UPDATE(peer, msdu);
 		OL_RX_ERR_STATISTICS_1(vdev->pdev, vdev, peer, rx_desc,
@@ -1834,12 +1834,12 @@ ol_rx_offload_paddr_deliver_ind_handler(htt_pdev_handle htt_pdev,
 			qdf_dp_trace_log_pkt(peer->vdev->vdev_id,
 				head_buf, QDF_RX,
 				QDF_TRACE_DEFAULT_PDEV_ID,
-				peer->vdev->qdf_opmode);
+				peer->vdev->qdf_opmode, 0);
 			DPTRACE(qdf_dp_trace(head_buf,
 				QDF_DP_TRACE_RX_OFFLOAD_HTT_PACKET_PTR_RECORD,
 				QDF_TRACE_DEFAULT_PDEV_ID,
 				qdf_nbuf_data_addr(head_buf),
-				sizeof(qdf_nbuf_data(head_buf)), QDF_RX));
+				qdf_nbuf_len(head_buf), QDF_RX));
 			ol_rx_data_process(peer, head_buf);
 		} else {
 			buf = head_buf;

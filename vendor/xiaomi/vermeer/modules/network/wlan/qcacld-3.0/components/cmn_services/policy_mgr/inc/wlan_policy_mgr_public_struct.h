@@ -58,6 +58,8 @@
 #define WEIGHT_OF_NON_PCL_CHANNELS 1
 #define WEIGHT_OF_DISALLOWED_CHANNELS 0
 
+#define MAC0_ID 0
+#define MAC1_ID 1
 #define MAX_MAC 2
 #define DEFAULT_MAC_ID 255
 
@@ -83,7 +85,7 @@
 /* Policy manager default request id */
 #define POLICY_MGR_DEF_REQ_ID 0
 
-typedef int (*send_mode_change_event_cb)(void);
+typedef int (*send_mode_change_event_cb)(bool is_hwmode_change);
 
 /**
  * enum sap_csa_reason_code - SAP channel switch reason code
@@ -105,6 +107,9 @@ typedef int (*send_mode_change_event_cb)(void);
  * @CSA_REASON_SAP_FIX_CH_CONC_WITH_GO: SAP fix channel start
  * @CSA_REASON_LL_LT_SAP_EVENT: LL_LT_SAP csa event
  *  and move GO to other band
+ * @CSA_REASON_PUNCTURE_UPDATE_FOR_NOL: puncture bitmap update for NOL
+ * @CSA_REASON_RADAR_DETECT: radar detect
+ * @CSA_REASON_LTE_MARK_SAFE: move SAP to 5 GHz band due to unsafe ch changed
  */
 enum sap_csa_reason_code {
 	CSA_REASON_UNKNOWN,
@@ -123,7 +128,10 @@ enum sap_csa_reason_code {
 	CSA_REASON_GO_BSS_STARTED,
 	CSA_REASON_SAP_ACS,
 	CSA_REASON_SAP_FIX_CH_CONC_WITH_GO,
-	CSA_REASON_LL_LT_SAP_EVENT
+	CSA_REASON_LL_LT_SAP_EVENT,
+	CSA_REASON_PUNCTURE_UPDATE_FOR_NOL,
+	CSA_REASON_RADAR_DETECT,
+	CSA_REASON_LTE_MARK_SAFE,
 };
 
 /*
@@ -146,6 +154,10 @@ enum sap_csa_reason_code {
  * @link_ctrl_f_dont_reschedule_workqueue: don't reschedule force scc workqueue
  * after set link response
  * @link_ctrl_f_link_recfg: link recfg set link. It will not be serialized
+ * @link_ctrl_f_smd_link_recfg: link recfg set link issued from the SMD roam
+ * path. Like @link_ctrl_f_link_recfg it will not be serialized, but the
+ * SMD path never queues a WLAN_SER_CMD_LINK_RECFG command, so downstream
+ * active-cmd guards must be skipped for this flag as well.
  */
 enum link_control_flags {
 	link_ctrl_f_overwrite_active_bitmap =   1 << 0,
@@ -156,6 +168,7 @@ enum link_control_flags {
 	link_ctrl_f_dont_update_disallow_bitmap = 1 << 5,
 	link_ctrl_f_dont_reschedule_workqueue = 1 << 6,
 	link_ctrl_f_link_recfg =                1 << 7,
+	link_ctrl_f_smd_link_recfg =             1 << 8,
 };
 
 /* Define the max number of consecutive re-evaluate number. usually, we have
@@ -419,6 +432,7 @@ enum policy_mgr_conc_priority_mode {
  * @PM_NDI_MODE: NDI mode
  * @PM_NAN_DISC_MODE: NAN Discovery mode
  * @PM_LL_LT_SAP_MODE: Low latency low throughput SAP
+ * @PM_PASSTHRU_MODE: Passthrough mode
  * @PM_MAX_NUM_OF_MODE: max value place holder
  */
 enum policy_mgr_con_mode {
@@ -429,6 +443,7 @@ enum policy_mgr_con_mode {
 	PM_NDI_MODE,
 	PM_NAN_DISC_MODE,
 	PM_LL_LT_SAP_MODE,
+	PM_PASSTHRU_MODE,
 	PM_MAX_NUM_OF_MODE
 };
 
@@ -611,6 +626,10 @@ enum policy_mgr_pcl_type {
  * @PM_NDI_5_2x2:  NAN Datapath using 2x2@5 Ghz
  * @PM_LL_LT_SAP_5_1x1: Low latency low throughput SAP using 1x1@5 Ghz
  * @PM_LL_LT_SAP_5_2x2: Low latency low throughput SAP using 2x2@5 Ghz
+ * @PM_PASSTHRU_24_1x1_2x2: Passthrough mode connection on 2.4 GHz band
+ *   supporting both 1x1 and 2x2 spatial streams
+ * @PM_PASSTHRU_5_1x1_2x2: Passthrough mode connection on 5 GHz band
+ *   supporting both 1x1 and 2x2 spatial streams
  * @PM_MAX_ONE_CONNECTION_MODE: Max place holder
  *
  * These are generic IDs that identify the various roles
@@ -641,6 +660,8 @@ enum policy_mgr_one_connection_mode {
 	PM_NDI_5_2x2,
 	PM_LL_LT_SAP_5_1x1,
 	PM_LL_LT_SAP_5_2x2 = PM_LL_LT_SAP_5_1x1,
+	PM_PASSTHRU_24_1x1_2x2,
+	PM_PASSTHRU_5_1x1_2x2,
 
 	PM_MAX_ONE_CONNECTION_MODE
 };
@@ -1234,7 +1255,9 @@ enum policy_mgr_two_connection_mode {
  * @PM_NAN_DISC_NDI_24_NDI_5_DBS: NDI and NAN Disc on 2.4Ghz and second NDI in
  * 5ghz DBS
  * @PM_SAP_SAP_SAP_SCC_24_SMM: AP+AP+AP on 2.4Ghz in SMM mode
+ * @PM_SAP_SAP_STA_SCC_24_SMM: AP+AP+STA on 2.4Ghz in SMM mode
  * @PM_SAP_SAP_SAP_SCC_5_SMM: AP+AP+AP on 5Ghz in SMM mode
+ * @PM_SAP_SAP_STA_SCC_5_SMM: AP+AP+STA on 5Ghz in SMM mode
  * @PM_SAP_SAP_SCC_5_STA_24_DBS: Both SAP on 5Ghz and another STA on 2.4Ghz DBS
  * @PM_SAP_SAP_STA_SCC_5_DBS: Both SAP on 5Ghz and another STA on 5Ghz DBS
  * @PM_STA_STA_5_NAN_DISC_24_DBS: Both STA on 5Ghz and NAN Disc on 2.4Ghz DBS
@@ -1355,7 +1378,9 @@ enum policy_mgr_three_connection_mode {
 	PM_NAN_DISC_NDI_P2P_SCC_MCC_24_DBS = PM_NAN_NDI_P2P_SCC_MCC_DBS,
 
 	PM_SAP_SAP_SAP_SCC_24_SMM,
+	PM_SAP_SAP_STA_SCC_24_SMM = PM_SAP_SAP_SAP_SCC_24_SMM,
 	PM_SAP_SAP_SAP_SCC_5_SMM,
+	PM_SAP_SAP_STA_SCC_5_SMM = PM_SAP_SAP_SAP_SCC_5_SMM,
 	PM_SAP_SAP_SCC_5_STA_24_DBS,
 	PM_SAP_SAP_STA_SCC_5_DBS,
 	PM_STA_STA_5_NAN_DISC_24_DBS,
@@ -2190,6 +2215,19 @@ struct weighed_pcl {
 	uint32_t freq;
 	uint32_t weight;
 	uint32_t flag;
+};
+
+/**
+ * enum policy_mgr_indoor_sta_scc_mode: Bitmask for cfg_sta_indoor_ch_peer_scc
+ *
+ * @PM_INDOOR_STA_P2P_SCC: STA and P2P SCC
+ * @PM_INDOOR_STA_NAN_SCC: STA and NAN SCC
+ * @PM_INDOOR_STA_SAP_SCC: STA and SAP SCC
+ */
+enum policy_mgr_indoor_sta_scc_mode {
+	PM_INDOOR_STA_P2P_SCC = BIT(0),
+	PM_INDOOR_STA_NAN_SCC = BIT(1),
+	PM_INDOOR_STA_SAP_SCC = BIT(2),
 };
 
 #endif /* __WLAN_POLICY_MGR_PUBLIC_STRUCT_H */

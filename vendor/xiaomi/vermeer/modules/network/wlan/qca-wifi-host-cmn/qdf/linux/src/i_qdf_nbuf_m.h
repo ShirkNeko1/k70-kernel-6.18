@@ -78,6 +78,7 @@
  * @u.rx.dev.priv_cb_m.to_ds: to DS bit in RX packet
  * @u.rx.dev.priv_cb_m.logical_link_id: link id of RX packet
  * @u.rx.dev.priv_cb_m.audio_smmu_map: audio smmu map
+ * @u.rx.dev.priv_cb_m.pp_track_id: RX page pool track id for tracking buffers
  * @u.rx.dev.priv_cb_m.reserved1: reserved bits
  * @u.rx.dev.priv_cb_m.dp_ext: Union of tcp and ext structs
  * @u.rx.dev.priv_cb_m.dp_ext.tcp: TCP structs
@@ -113,7 +114,7 @@
  * @u.rx.flag_chfrag_cont: middle or part of MSDU in an AMSDU
  * @u.rx.flag_chfrag_end: last MSDU in an AMSDU
  * @u.rx.flag_retry: flag to indicate MSDU is retried
- * @u.rx.flag_da_mcbc: flag to indicate mulicast or broadcast packets
+ * @u.rx.flag_da_mcbc: flag to indicate multicast or broadcast packets
  * @u.rx.flag_da_valid: flag to indicate DA is valid for RX packet
  * @u.rx.flag_sa_valid: flag to indicate SA is valid for RX packet
  * @u.rx.flag_is_frag: flag to indicate skb has frag list
@@ -159,7 +160,8 @@
  * @peer_bw: peer bandwidth
  * @txpt_idx_value: Tx msdu flow pointer start idx
  * @txpt_idx_valid: Is txpt_idx_value is valid
- * @u.tx.dev.priv_cb_m.reserved: reserved
+ * @u.tx.dev.priv_cb_m.tx_page_pool_id: TX page pool ID (6 bits, 0-63)
+ * @u.tx.dev.priv_cb_m.reserved: reserved bit
  *
  * @u.tx.ftype: mcast2ucast, TSO, SG, MESH
  * @u.tx.vdev_id: vdev (for protocol trace)
@@ -219,7 +221,7 @@ struct qdf_nbuf_cb {
 					 * control block and tx control block.
 					 * Do not change location of this bit.
 					 */
-					uint32_t ipa_owned:1,
+					uint32_t ipa_or_dal_owned:1,
 						 peer_cached_buf_frm:1,
 						 flush_ind:1,
 						 packet_buf_pool:1,
@@ -234,7 +236,8 @@ struct qdf_nbuf_cb {
 						 logical_link_id:4,
 						 band:3,
 						 audio_smmu_map:1,
-						 reserved1:6;
+						 pp_track_id:4,
+						 reserved1:2;
 					union {
 						struct {
 							uint32_t tcp_seq_num;
@@ -319,9 +322,10 @@ struct qdf_nbuf_cb {
 						band:3,
 						flag_ts_valid:1,
 						peer_bw:3;
-					uint8_t txpt_idx_value;
-					uint8_t	txpt_idx_valid:1,
-						reserved:7;
+					uint8_t peer_search_idx_value;
+					uint8_t peer_search_idx_valid:1,
+						tx_page_pool_id:6,
+						reserved:1;
 				} priv_cb_m;
 			} dev;
 			uint8_t ftype;
@@ -601,6 +605,10 @@ QDF_COMPILE_TIME_ASSERT(qdf_nbuf_cb_size,
 #define QDF_NBUF_CB_RX_LRO_CTX(skb) \
 	(((struct qdf_nbuf_cb *)((skb)->cb))->u.rx.dev.priv_cb_m.lro_ctx)
 
+#define QDF_NBUF_CB_RX_DAL_OWNED(skb) \
+	(((struct qdf_nbuf_cb *)((skb)->cb))->u.rx.dev.priv_cb_m. \
+	ipa_or_dal_owned)
+
 #define QDF_NBUF_CB_TX_IPA_OWNED(skb) \
 	(((struct qdf_nbuf_cb *)((skb)->cb))->u.tx.dev.priv_cb_m.ipa.owned)
 #define QDF_NBUF_CB_TX_IPA_PRIV(skb) \
@@ -612,6 +620,11 @@ QDF_COMPILE_TIME_ASSERT(qdf_nbuf_cb_size,
 #define QDF_NBUF_CB_TX_DMA_BI_MAP(skb) \
 	(((struct qdf_nbuf_cb *)((skb)->cb))->u.tx.dev.priv_cb_m. \
 	dma_option.bi_map)
+
+#define QDF_NBUF_CB_TX_PAGE_POOL_ID(skb) \
+	(((struct qdf_nbuf_cb *)((skb)->cb))->u.tx.dev.priv_cb_m. \
+	 tx_page_pool_id)
+
 #define QDF_NBUF_CB_TX_EXTRA_FRAG_FLAGS_NOTIFY_COMP(skb) \
 	(((struct qdf_nbuf_cb *)((skb)->cb))->u.tx.dev.priv_cb_m. \
 	flag_notify_comp)
@@ -624,10 +637,10 @@ QDF_COMPILE_TIME_ASSERT(qdf_nbuf_cb_size,
 	(((struct qdf_nbuf_cb *)((skb)->cb))->u.tx.dev.priv_cb_m. \
 	 peer_bw)
 
-#define QDF_NBUF_CB_TXPT_CLASSIFY_INFO_VALID(skb) \
-	(((struct qdf_nbuf_cb *)((skb)->cb))->u.tx.dev.priv_cb_m.txpt_idx_valid)
-#define QDF_NBUF_CB_TXPT_IDX_VALUE(skb) \
-	(((struct qdf_nbuf_cb *)((skb)->cb))->u.tx.dev.priv_cb_m.txpt_idx_value)
+#define QDF_NBUF_CB_PEER_SEARCH_IDX_VALID(skb) \
+	(((struct qdf_nbuf_cb *)((skb)->cb))->u.tx.dev.priv_cb_m.peer_search_idx_valid)
+#define QDF_NBUF_CB_PEER_SEARCH_IDX_VALUE(skb) \
+	(((struct qdf_nbuf_cb *)((skb)->cb))->u.tx.dev.priv_cb_m.peer_search_idx_value)
 
 #define QDF_NBUF_CB_RX_PEER_ID(skb) \
 	(((struct qdf_nbuf_cb *)((skb)->cb))->u.rx.dev.priv_cb_m.dp. \
@@ -688,6 +701,22 @@ QDF_COMPILE_TIME_ASSERT(qdf_nbuf_cb_size,
 	(((struct qdf_nbuf_cb *)((skb)->cb))->u.rx.dev.priv_cb_m. \
 	audio_smmu_map)
 
+#define QDF_NBUF_CB_RX_PP_TRACK_ID(skb) \
+	(((struct qdf_nbuf_cb *)((skb)->cb))->u.rx.dev.priv_cb_m. \
+	pp_track_id)
+
+#define __qdf_nbuf_rx_pp_track_id_get(skb) \
+	QDF_NBUF_CB_RX_PP_TRACK_ID(skb)
+
+#define __qdf_nbuf_rx_pp_track_id_set(skb, rx_pp_track_id) \
+	(QDF_NBUF_CB_RX_PP_TRACK_ID(skb) = (rx_pp_track_id))
+
+#define __qdf_nbuf_dal_owned_get(skb) \
+	QDF_NBUF_CB_RX_DAL_OWNED(skb)
+
+#define __qdf_nbuf_dal_owned_set(skb) \
+	(QDF_NBUF_CB_RX_DAL_OWNED(skb) = 1)
+
 #define __qdf_nbuf_ipa_owned_get(skb) \
 	QDF_NBUF_CB_TX_IPA_OWNED(skb)
 
@@ -710,6 +739,12 @@ QDF_COMPILE_TIME_ASSERT(qdf_nbuf_cb_size,
 	QDF_NBUF_CB_TX_DATA_ATTR(skb)
 #define __qdf_nbuf_data_attr_set(skb, data_attr) \
 	(QDF_NBUF_CB_TX_DATA_ATTR(skb) = (data_attr))
+
+#define __qdf_nbuf_set_tx_page_pool_id(skb, pool_id) \
+	(QDF_NBUF_CB_TX_PAGE_POOL_ID(skb) = (pool_id))
+
+#define __qdf_nbuf_get_tx_page_pool_id(skb) \
+	QDF_NBUF_CB_TX_PAGE_POOL_ID(skb)
 
 #define __qdf_nbuf_set_tx_ts(skb, ts) \
 	do { \
@@ -759,6 +794,9 @@ static inline QDF_STATUS __qdf_nbuf_map_nbytes_single(
 	    __qdf_is_pp_nbuf(buf) && QDF_NBUF_CB_PADDR(buf)) {
 		dma_sync_single_for_device(osdev->dev, QDF_NBUF_CB_PADDR(buf),
 					   nbytes, __qdf_dma_dir_to_os(dir));
+
+		if (QDF_DMA_FROM_DEVICE == dir || QDF_DMA_BIDIRECTIONAL == dir)
+			qdf_page_pool_inc_buf_count(buf);
 		return QDF_STATUS_SUCCESS;
 	}
 
@@ -802,10 +840,14 @@ __qdf_nbuf_unmap_nbytes_single(qdf_device_t osdev, struct sk_buff *buf,
 	 */
 	if (((dir == QDF_DMA_TO_DEVICE && osdev->no_dma_map) ||
 	     dir == QDF_DMA_FROM_DEVICE || dir == QDF_DMA_BIDIRECTIONAL) &&
-	    __qdf_is_pp_nbuf(buf) && QDF_NBUF_CB_PADDR(buf))
-		return dma_sync_single_for_cpu(osdev->dev, paddr, nbytes,
-					       __qdf_dma_dir_to_os(dir));
+	    __qdf_is_pp_nbuf(buf) && QDF_NBUF_CB_PADDR(buf)) {
 
+		dma_sync_single_for_cpu(osdev->dev, paddr, nbytes,
+					__qdf_dma_dir_to_os(dir));
+		if (QDF_DMA_FROM_DEVICE == dir || QDF_DMA_BIDIRECTIONAL == dir)
+			qdf_page_pool_dec_buf_count(buf);
+		return;
+	}
 	if (qdf_likely(paddr)) {
 		__qdf_record_nbuf_nbytes(
 			__qdf_nbuf_get_end_offset(buf), dir, false);

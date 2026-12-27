@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2015-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -21,7 +21,7 @@
  * Host WMI unified implementation
  */
 #include "htc_api.h"
-#include "htc_api.h"
+#include "hif.h"
 #include "wmi_unified_priv.h"
 #include "wmi_unified_api.h"
 #include "qdf_module.h"
@@ -2127,6 +2127,8 @@ QDF_STATUS wmi_unified_cmd_send_fl(wmi_unified_t wmi_handle, wmi_buf_t buf,
 	uint16_t htc_tag = 0;
 	bool rtpm_inprogress;
 
+	hif_rtpm_reset_wow_tbtt_nack_delay();
+
 	rtpm_inprogress = wmi_get_runtime_pm_inprogress(wmi_handle);
 	if (rtpm_inprogress) {
 		htc_tag = wmi_handle->ops->wmi_set_htc_tx_tag(wmi_handle, buf,
@@ -2628,7 +2630,7 @@ static struct wmi_unified *wmi_get_pdev_ep(struct wmi_soc *soc,
 }
 
 /**
- * wmi_mtrace_rx() - Wrappper function for qdf_mtrace api
+ * wmi_mtrace_rx() - Wrapper function for qdf_mtrace api
  * @message_id: 32-Bit Wmi message ID
  * @vdev_id: Vdev ID
  * @data: Actual message contents
@@ -2747,6 +2749,8 @@ static void wmi_control_rx(void *ctx, HTC_PACKET *htc_packet)
 	struct wmi_unified *wmi_handle;
 	wmi_buf_t evt_buf;
 
+	hif_rtpm_reset_wow_tbtt_nack_delay();
+
 	evt_buf = (wmi_buf_t)htc_packet->pPktContext;
 
 	wmi_handle = wmi_get_pdev_ep(soc, htc_packet->Endpoint);
@@ -2775,6 +2779,8 @@ static void wmi_control_diag_rx(void *ctx, HTC_PACKET *htc_packet)
 	struct wmi_unified *wmi_handle;
 	wmi_buf_t evt_buf;
 
+	hif_rtpm_reset_wow_tbtt_nack_delay();
+
 	evt_buf = (wmi_buf_t)htc_packet->pPktContext;
 
 	wmi_handle = soc->wmi_pdev[0];
@@ -2802,6 +2808,8 @@ static void wmi_control_dbr_rx(void *ctx, HTC_PACKET *htc_packet)
 	struct wmi_soc *soc = (struct wmi_soc *)ctx;
 	struct wmi_unified *wmi_handle;
 	wmi_buf_t evt_buf;
+
+	hif_rtpm_reset_wow_tbtt_nack_delay();
 
 	evt_buf = (wmi_buf_t)htc_packet->pPktContext;
 	wmi_handle = soc->wmi_pdev[0];
@@ -3236,6 +3244,7 @@ static QDF_STATUS wmi_initialize_worker_context(struct wmi_unified *wmi_handle)
 	return QDF_STATUS_SUCCESS;
 }
 
+#ifdef WLAN_MLO_MULTI_CHIP
 void *wmi_unified_get_pdev_handle(struct wmi_soc *soc, uint32_t pdev_idx)
 {
 	struct wmi_unified *wmi_handle;
@@ -3269,6 +3278,8 @@ void *wmi_unified_get_pdev_handle(struct wmi_soc *soc, uint32_t pdev_idx)
 		wmi_handle->evt_phy_id_map = soc->evt_phy_id_map;
 		wmi_interface_logging_init(wmi_handle, pdev_idx);
 		qdf_atomic_init(&wmi_handle->is_target_suspended);
+		qdf_atomic_init(&wmi_handle->is_target_suspend_acked);
+		qdf_atomic_init(&wmi_handle->is_init_cmd_sent);
 		qdf_atomic_init(&wmi_handle->is_wow_enable_ack_failed);
 		wmi_handle->target_type = soc->target_type;
 		wmi_handle->wmi_max_cmds = soc->wmi_max_cmds;
@@ -3298,6 +3309,7 @@ error:
 	return NULL;
 }
 qdf_export_symbol(wmi_unified_get_pdev_handle);
+#endif
 
 static void (*wmi_attach_register[WMI_MAX_TARGET_TYPE])(wmi_unified_t);
 
@@ -3408,6 +3420,7 @@ void *wmi_unified_attach(void *scn_handle,
 	qdf_atomic_init(&wmi_handle->pending_cmds);
 	qdf_atomic_init(&wmi_handle->is_target_suspended);
 	qdf_atomic_init(&wmi_handle->is_target_suspend_acked);
+	qdf_atomic_init(&wmi_handle->is_init_cmd_sent);
 	qdf_atomic_init(&wmi_handle->num_stats_over_qmi);
 	qdf_atomic_init(&wmi_handle->is_wow_enable_ack_failed);
 	wmi_runtime_pm_init(wmi_handle);
@@ -3844,6 +3857,18 @@ bool wmi_is_target_suspend_acked(struct wmi_unified *wmi_handle)
 	return qdf_atomic_read(&wmi_handle->is_target_suspend_acked);
 }
 qdf_export_symbol(wmi_is_target_suspend_acked);
+
+void wmi_set_init_cmd_sent(struct wmi_unified *wmi_handle)
+{
+	qdf_atomic_set(&wmi_handle->is_init_cmd_sent, 1);
+}
+qdf_export_symbol(wmi_set_init_cmd_sent);
+
+bool wmi_is_init_cmd_sent(struct wmi_unified *wmi_handle)
+{
+	return !!qdf_atomic_read(&wmi_handle->is_init_cmd_sent);
+}
+qdf_export_symbol(wmi_is_init_cmd_sent);
 
 #ifdef WLAN_FEATURE_WMI_SEND_RECV_QMI
 void wmi_set_qmi_stats(wmi_unified_t wmi_handle, bool val)

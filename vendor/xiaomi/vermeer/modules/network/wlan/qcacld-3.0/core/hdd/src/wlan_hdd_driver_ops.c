@@ -51,6 +51,7 @@
 #include "wlan_dp_ucfg_api.h"
 #include "qdf_ssr_driver_dump.h"
 #include "wlan_hdd_ioctl.h"
+#include "wlan_hdd_wondertap.h"
 
 #ifdef MODULE
 #ifdef WLAN_WEAR_CHIPSET
@@ -561,6 +562,7 @@ int hdd_hif_open(struct device *dev, void *bdev, const struct hif_bus_id *bid,
 		return -ENOMEM;
 	}
 
+	hif_rtpm_register(HIF_RTPM_ID_OSIF, NULL);
 	ret = hdd_init_cds_hif_context(hif_ctx);
 	if (ret) {
 		hdd_err("Failed to set global HIF CDS Context err: %d", ret);
@@ -619,6 +621,7 @@ err_deinit_hif_context:
 	hdd_deinit_cds_hif_context();
 
 err_hif_close:
+	hif_rtpm_deregister(HIF_RTPM_ID_OSIF);
 	hif_close(hif_ctx);
 	return ret;
 }
@@ -639,6 +642,7 @@ void hdd_hif_close(struct hdd_context *hdd_ctx, void *hif_ctx)
 	hdd_napi_destroy(true);
 
 	hdd_deinit_cds_hif_context();
+	hif_rtpm_deregister(HIF_RTPM_ID_OSIF);
 	hif_close(hif_ctx);
 
 	ucfg_pmo_psoc_set_hif_handle(hdd_ctx->psoc, NULL);
@@ -829,6 +833,7 @@ static int __hdd_soc_probe(struct device *dev,
 
 	hdd_set_sar_init_index(hdd_ctx);
 	hdd_soc_load_unlock(dev);
+	wlan_hdd_wondertap_register_ops(dev);
 
 	return 0;
 
@@ -940,8 +945,8 @@ static int __hdd_soc_recovery_reinit(struct device *dev,
 	 * in progress
 	 */
 	if (!qdf_is_fw_down()) {
-		cds_set_recovery_in_progress(false);
 		hdd_handle_cached_commands();
+		cds_set_recovery_in_progress(false);
 	}
 
 	if (!hdd_is_any_interface_open(hdd_ctx)) {
@@ -1009,6 +1014,9 @@ static int hdd_soc_recovery_reinit(struct device *dev,
 	osif_psoc_sync_trans_stop(psoc_sync);
 	hdd_start_complete(0);
 
+	if (!errno)
+		wlan_hdd_wondertap_register_ops(dev);
+
 	return errno;
 }
 
@@ -1023,6 +1031,7 @@ static void __hdd_soc_remove(struct device *dev)
 	pr_info("%s: Removing driver v%s\n", WLAN_MODULE_NAME,
 		QWLAN_VERSIONSTR);
 
+	wlan_hdd_wondertap_unregister_ops(dev, true);
 	qdf_rtpm_sync_resume();
 	cds_set_driver_loaded(false);
 	cds_set_unload_in_progress(true);
@@ -1393,10 +1402,16 @@ static int __wlan_hdd_bus_suspend(struct wow_enable_params wow_params,
 		goto resume_txrx;
 	}
 
+	status = ucfg_dp_dal_notify_suspend(cds_get_context(QDF_MODULE_ID_SOC));
+	if (QDF_IS_STATUS_ERROR(status)) {
+		hdd_err("Prevent suspend, dal suspend rejected");
+		goto resume_txrx;
+	}
+
 	if (hif_try_prevent_ep_vote_access(hif_ctx)) {
 		hdd_debug("Prevent suspend, ep work pending");
 		err = -EBUSY;
-		goto resume_txrx;
+		goto resume_dal;
 	}
 
 	/*
@@ -1409,6 +1424,13 @@ static int __wlan_hdd_bus_suspend(struct wow_enable_params wow_params,
 
 	hdd_info("bus suspend succeeded");
 	return 0;
+
+resume_dal:
+	status = ucfg_dp_dal_notify_resume(cds_get_context(QDF_MODULE_ID_SOC));
+	if (QDF_IS_STATUS_ERROR(status)) {
+		wlan_hdd_trigger_cds_recovery(QDF_RESUME_TIMEOUT);
+		return qdf_status_to_os_return(status);
+	}
 
 resume_txrx:
 	status = ucfg_pmo_core_txrx_resume(hdd_ctx->psoc);
@@ -1595,6 +1617,12 @@ int wlan_hdd_bus_resume(enum qdf_suspend_type type)
 	}
 
 	hif_system_pm_set_state_resuming(hif_ctx);
+
+	status = ucfg_dp_dal_notify_resume(cds_get_context(QDF_MODULE_ID_SOC));
+	if (QDF_IS_STATUS_ERROR(status)) {
+		hdd_err("Prevent resume, dal resume rejected");
+		goto out;
+	}
 
 	qdf_status = ucfg_pmo_psoc_bus_resume_req(hdd_ctx->psoc,
 						  type);
@@ -1790,6 +1818,13 @@ static int wlan_hdd_runtime_suspend(struct device *dev)
 
 	if (status == QDF_STATUS_SUCCESS)
 		ucfg_dp_bus_bw_compute_timer_stop(hdd_ctx->psoc);
+
+	/*
+	 * Arm the TBTT-nack retry delay only after this suspend attempt
+	 * (and any WMI traffic it generated) has fully returned, so the
+	 * shortened delay is not immediately reset by that same attempt.
+	 */
+	ucfg_pmo_psoc_apply_tbtt_nack_rtpm_delay(hdd_ctx->psoc);
 
 	hdd_debug("Runtime suspend done result: %d", err);
 
@@ -2215,7 +2250,14 @@ wlan_hdd_pld_uevent(struct device *dev, struct pld_uevent_data *event_data)
 		break;
 	case PLD_FW_DOWN:
 		hdd_debug("Received firmware down indication");
-		hdd_dump_log_buffer(NULL, NULL);
+
+		/* Only dump logs if driver is loaded and target is ready
+		 * to avoid accessing uninitialized resources
+		 */
+		if (cds_is_driver_loaded() && cds_is_target_ready())
+			hdd_dump_log_buffer(NULL, NULL);
+
+		hif_set_target_access_allowed(false);
 		cds_set_target_ready(false);
 		cds_set_recovery_in_progress(true);
 		hdd_init_start_completion();
@@ -2273,11 +2315,13 @@ wlan_hdd_pld_uevent(struct device *dev, struct pld_uevent_data *event_data)
 		break;
 	case PLD_BUS_EVENT:
 		hdd_debug("Bus event received");
+		hif_set_target_access_allowed(false);
 
 		/* Currently only link_down and link_resume_fail taken care.
 		 * Need to extend event buffer to define more bus info,
 		 * if need later.
 		 */
+		cds_set_recovery_in_progress(true);
 		if (event_data->bus_data.etype == PLD_BUS_EVENT_PCIE_LINK_DOWN)
 			host_log_device_status(WLAN_STATUS_BUS_EXCEPTION);
 		if (event_data->bus_data.etype == PLD_BUS_EVENT_PCIE_LINK_RESUME_FAIL)

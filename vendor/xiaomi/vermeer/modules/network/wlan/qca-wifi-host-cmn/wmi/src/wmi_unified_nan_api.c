@@ -1,6 +1,7 @@
 /*
  * Copyright (c) 2013-2020 The Linux Foundation. All rights reserved.
  * Copyright (c) 2023,2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -42,6 +43,53 @@ QDF_STATUS wmi_unified_nan_disable_req_cmd(wmi_unified_t wmi_handle,
 
 	return QDF_STATUS_E_FAILURE;
 }
+
+#if defined(FEATURE_WLAN_SUPPORT_NAN_STANDARD_MODE)
+QDF_STATUS wmi_unified_nan_stop_req_cmd(wmi_unified_t wmi_handle,
+					struct nan_disable_req *nan_req)
+{
+	if (wmi_handle->ops->send_nan_stop_req_cmd)
+		return wmi_handle->ops->send_nan_stop_req_cmd(wmi_handle,
+							      nan_req);
+
+	return QDF_STATUS_E_FAILURE;
+}
+
+QDF_STATUS wmi_extract_nan_enable_rsp_event(
+				wmi_unified_t wmi_handle,
+				void *evt_buf,
+				struct nan_enable_rsp_params *evt_params)
+{
+	if (wmi_handle->ops->extract_nan_enable_rsp_event)
+		return wmi_handle->ops->extract_nan_enable_rsp_event(
+								wmi_handle,
+								evt_buf,
+								evt_params);
+
+	return QDF_STATUS_E_FAILURE;
+}
+
+QDF_STATUS wmi_unified_nan_start_req(wmi_unified_t wmi_handle,
+				     struct nan_enable_req *nan_req)
+{
+	if (wmi_handle->ops->send_nan_start_req_cmd)
+		return wmi_handle->ops->send_nan_start_req_cmd(wmi_handle,
+							       nan_req);
+
+	return QDF_STATUS_E_FAILURE;
+}
+
+QDF_STATUS wmi_unified_nan_change_conf_req(wmi_unified_t wmi_handle,
+					   struct nan_change_conf_req *nan_req)
+{
+	if (wmi_handle->ops->send_nan_change_conf_req_cmd)
+		return wmi_handle->ops->send_nan_change_conf_req_cmd(
+								wmi_handle,
+								nan_req);
+
+	return QDF_STATUS_E_FAILURE;
+}
+#endif
 
 QDF_STATUS wmi_extract_nan_event_rsp(wmi_unified_t wmi_handle, void *evt_buf,
 				     struct nan_event_params *nan_evt_params,
@@ -201,3 +249,66 @@ QDF_STATUS wmi_extract_ndp_host_event(wmi_unified_t wmi_handle, uint8_t *data,
 
 	return QDF_STATUS_E_FAILURE;
 }
+
+#if defined(WLAN_FEATURE_NAN) && defined(FEATURE_WLAN_SUPPORT_NAN_STANDARD_MODE)
+QDF_STATUS wmi_extract_nan_next_dw_info(wmi_unified_t wmi_handle,
+					uint8_t *data,
+					struct nan_next_dw_info_event *event)
+{
+	if (wmi_handle->ops->extract_nan_next_dw_info)
+		return wmi_handle->ops->extract_nan_next_dw_info(wmi_handle,
+								 data, event);
+
+	return QDF_STATUS_E_FAILURE;
+}
+
+QDF_STATUS
+wmi_extract_nan_disable_rsp_event(wmi_unified_t wmi_handle, void *evt_buf,
+				  struct nan_event_params *temp_evt_params)
+{
+	if (!wmi_handle || !evt_buf || !temp_evt_params) {
+		wmi_err("Invalid parameters for NAN disable rsp extraction");
+		return QDF_STATUS_E_INVAL;
+	}
+
+	if (wmi_handle->ops->extract_nan_disable_rsp_event)
+		return wmi_handle->ops->extract_nan_disable_rsp_event(
+				wmi_handle, evt_buf, temp_evt_params);
+
+	return QDF_STATUS_E_FAILURE;
+}
+
+QDF_STATUS wmi_extract_nan_cluster_event(wmi_unified_t wmi_handle,
+					 uint8_t *data,
+					 struct nan_cluster_event *event)
+{
+	if (wmi_handle->ops->extract_nan_cluster_event)
+		return wmi_handle->ops->extract_nan_cluster_event(wmi_handle,
+                                                                  data, event);
+
+	return QDF_STATUS_E_FAILURE;
+}
+
+QDF_STATUS
+wmi_extract_nan_disable_ind_event(wmi_unified_t wmi_handle, void *evt_buf,
+				  struct nan_event_params *temp_evt_params)
+{
+	if (wmi_handle->ops->extract_nan_disable_ind_event)
+		return wmi_handle->ops->extract_nan_disable_ind_event(
+				wmi_handle, evt_buf, temp_evt_params);
+
+	return QDF_STATUS_E_FAILURE;
+}
+
+QDF_STATUS
+wmi_extract_nan_enable_rsp_event(wmi_unified_t wmi_handle,
+				 void *evt_buf,
+				 struct nan_enable_rsp_params *evt_params)
+{
+	if (wmi_handle->ops->extract_nan_enable_rsp_event)
+		return wmi_handle->ops->extract_nan_enable_rsp_event(
+					wmi_handle, evt_buf, evt_params);
+
+	return QDF_STATUS_E_FAILURE;
+}
+#endif

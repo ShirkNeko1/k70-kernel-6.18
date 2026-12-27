@@ -37,6 +37,8 @@
 #include <wlan_mlo_mgr_peer.h>
 #include <qdf_module.h>
 #include <wlan_mlo_mgr_public_api.h>
+#include <wlan_mlme_api.h>
+#include <../../core/src/wlan_cm_vdev_api.h>
 
 #ifdef WLAN_FEATURE_11BE_MLO
 static QDF_STATUS mlo_disconnect_req(struct wlan_objmgr_vdev *vdev,
@@ -153,6 +155,17 @@ ucfg_mlo_get_assoc_link_vdev(struct wlan_objmgr_vdev *vdev)
 	return wlan_mlo_get_assoc_link_vdev(vdev);
 }
 
+struct wlan_objmgr_vdev *
+mlo_get_assoc_vdev_from_idle_link(struct wlan_objmgr_vdev *vdev)
+{
+	struct wlan_mlo_dev_context *mlo_dev_ctx = vdev->mlo_dev_ctx;
+
+	if (!mlo_dev_ctx)
+		return NULL;
+
+	return mlo_get_assoc_link_vdev(mlo_dev_ctx);
+}
+
 /**
  * mlo_is_mld_disconnected - Check whether MLD is disconnected
  *
@@ -194,6 +207,141 @@ bool mlo_is_mld_connecting(struct wlan_objmgr_vdev *vdev)
 			return true;
 	}
 	return false;
+}
+
+QDF_STATUS
+mlo_sta_allocate_shared_roam_objects(struct wlan_objmgr_vdev *vdev,
+				     struct wlan_mlo_dev_context *ml_dev)
+{
+	struct wlan_mlo_sta *sta_ctx;
+
+	if (!ml_dev || !ml_dev->sta_ctx) {
+		mlo_err("Invalid ml_dev or sta_ctx");
+		return QDF_STATUS_E_INVAL;
+	}
+
+	sta_ctx = ml_dev->sta_ctx;
+	sta_ctx->roam_ext_obj = qdf_mem_common_alloc(sizeof(struct cm_ext_obj));
+	if (!sta_ctx->roam_ext_obj) {
+		mlo_err("Failed to allocate roam_ext_obj");
+		return QDF_STATUS_E_NOMEM;
+	}
+	wlan_cm_rso_config_init(vdev, &sta_ctx->roam_ext_obj->rso_cfg);
+
+	sta_ctx->shared_mlme_roam = qdf_mem_common_alloc(sizeof(struct wlan_mlme_roam));
+	if (!sta_ctx->shared_mlme_roam) {
+		mlo_err("Failed to allocate shared_mlme_roam");
+		wlan_cm_rso_config_deinit(&sta_ctx->roam_ext_obj->rso_cfg);
+		qdf_mem_common_free(sta_ctx->roam_ext_obj);
+		sta_ctx->roam_ext_obj = NULL;
+		return QDF_STATUS_E_NOMEM;
+	}
+
+	return QDF_STATUS_SUCCESS;
+}
+
+QDF_STATUS
+mlo_sta_assign_shared_roam_objects(struct wlan_objmgr_vdev *vdev,
+				   struct wlan_mlo_dev_context *ml_dev)
+{
+	struct wlan_mlo_sta *sta_ctx;
+	struct cnx_mgr *cm_ctx;
+	struct vdev_mlme_obj *vdev_mlme;
+	struct mlme_legacy_priv *mlme_priv;
+
+	if (!vdev || !ml_dev || !ml_dev->sta_ctx) {
+		mlo_err("Invalid parameters");
+		return QDF_STATUS_E_INVAL;
+	}
+
+	sta_ctx = ml_dev->sta_ctx;
+	if (!sta_ctx->roam_ext_obj || !sta_ctx->shared_mlme_roam) {
+		mlo_err("vdev_id:%d Shared objects not allocated",
+			wlan_vdev_get_id(vdev));
+		return QDF_STATUS_E_INVAL;
+	}
+
+	cm_ctx = cm_get_cm_ctx(vdev);
+	if (!cm_ctx) {
+		mlo_err("vdev_id:%d NULL cm_ctx", wlan_vdev_get_id(vdev));
+		return QDF_STATUS_E_INVAL;
+	}
+	cm_ctx->ext_cm_ptr = sta_ctx->roam_ext_obj;
+
+	vdev_mlme = wlan_vdev_mlme_get_cmpt_obj(vdev);
+	if (!vdev_mlme || !vdev_mlme->ext_vdev_ptr) {
+		mlo_err("vdev_id:%d Invalid vdev_mlme", wlan_vdev_get_id(vdev));
+		return QDF_STATUS_E_INVAL;
+	}
+
+	mlme_priv = vdev_mlme->ext_vdev_ptr;
+	mlme_priv->mlme_roam = sta_ctx->shared_mlme_roam;
+
+	mlo_debug("vdev_id:%d Assigned shared objects: cm_ext=%pK mlme_roam=%pK",
+		  wlan_vdev_get_id(vdev),
+		  sta_ctx->roam_ext_obj,
+		  sta_ctx->shared_mlme_roam);
+
+	return QDF_STATUS_SUCCESS;
+}
+
+void
+mlo_sta_free_shared_roam_objects(struct wlan_mlo_dev_context *ml_dev)
+{
+	struct wlan_mlo_sta *sta_ctx;
+
+	if (!ml_dev || !ml_dev->sta_ctx) {
+		mlo_err("Invalid ml_dev or sta_ctx");
+		return;
+	}
+
+	sta_ctx = ml_dev->sta_ctx;
+
+	if (sta_ctx->roam_ext_obj) {
+		mlo_debug("Freeing roam_ext_obj=%pK",
+			  sta_ctx->roam_ext_obj);
+		wlan_cm_rso_config_deinit(&sta_ctx->roam_ext_obj->rso_cfg);
+		qdf_mem_common_free(sta_ctx->roam_ext_obj);
+		sta_ctx->roam_ext_obj = NULL;
+	}
+
+	if (sta_ctx->shared_mlme_roam) {
+		mlo_debug("Freeing shared_mlme_roam=%pK",
+			  sta_ctx->shared_mlme_roam);
+		qdf_mem_common_free(sta_ctx->shared_mlme_roam);
+		sta_ctx->shared_mlme_roam = NULL;
+	}
+	mlo_debug("Freed all shared roaming objects");
+}
+
+void
+mlo_sta_clear_vdev_roam_pointers(struct wlan_objmgr_vdev *vdev)
+{
+	struct cnx_mgr *cm_ctx;
+	struct vdev_mlme_obj *vdev_mlme;
+	struct mlme_legacy_priv *mlme_priv;
+
+	if (!vdev) {
+		mlo_err("NULL vdev");
+		return;
+	}
+
+	cm_ctx = cm_get_cm_ctx(vdev);
+	if (cm_ctx && cm_ctx->ext_cm_ptr) {
+		mlo_debug("vdev_id:%d Clearing cm_ext_ptr=%pK",
+			  wlan_vdev_get_id(vdev), cm_ctx->ext_cm_ptr);
+		cm_ctx->ext_cm_ptr = NULL;
+	}
+
+	vdev_mlme = wlan_vdev_mlme_get_cmpt_obj(vdev);
+	if (vdev_mlme && vdev_mlme->ext_vdev_ptr) {
+		mlme_priv = vdev_mlme->ext_vdev_ptr;
+		if (mlme_priv->mlme_roam) {
+			mlo_debug("vdev_id:%d Clearing mlme_roam=%pK",
+				  wlan_vdev_get_id(vdev), mlme_priv->mlme_roam);
+			mlme_priv->mlme_roam = NULL;
+		}
+	}
 }
 
 bool mlo_is_ml_connection_in_progress(struct wlan_objmgr_psoc *psoc,
@@ -699,7 +847,7 @@ QDF_STATUS mlo_set_cu_bpcc(struct wlan_objmgr_vdev *vdev,
 		return QDF_STATUS_E_INVAL;
 	}
 
-	link_info = &vdev->mlo_dev_ctx->link_ctx->links_info[0];
+	link_info = &vdev->mlo_dev_ctx->sta_ctx->links_info[0];
 	for (idx = 0; idx < WLAN_MAX_ML_BSS_LINKS; idx++) {
 		if (link_info[idx].link_id == link_id) {
 			link_info[idx].bpcc = bpcc;
@@ -728,7 +876,7 @@ QDF_STATUS mlo_get_cu_bpcc(struct wlan_objmgr_vdev *vdev,
 		return QDF_STATUS_E_INVAL;
 	}
 
-	link_info = &vdev->mlo_dev_ctx->link_ctx->links_info[0];
+	link_info = &vdev->mlo_dev_ctx->sta_ctx->links_info[0];
 	for (idx = 0; idx < WLAN_MAX_ML_BSS_LINKS; idx++) {
 		if (link_info[idx].link_id == link_id) {
 			*bpcc = link_info[idx].bpcc;
@@ -740,7 +888,7 @@ QDF_STATUS mlo_get_cu_bpcc(struct wlan_objmgr_vdev *vdev,
 }
 
 #ifdef WLAN_FEATURE_11BE_MLO_ADV_FEATURE
-static void mlo_clear_sta_key_mgmt(struct wlan_objmgr_vdev *vdev)
+void mlo_clear_sta_key_mgmt(struct wlan_objmgr_vdev *vdev)
 {
 	struct wlan_mlo_dev_context *mlo_dev_ctx = NULL;
 	struct wlan_mlo_sta *sta_ctx = NULL;
@@ -762,7 +910,7 @@ static void mlo_clear_sta_key_mgmt(struct wlan_objmgr_vdev *vdev)
 }
 
 #else
-static void mlo_clear_sta_key_mgmt(struct wlan_objmgr_vdev *vdev)
+void mlo_clear_sta_key_mgmt(struct wlan_objmgr_vdev *vdev)
 {
 }
 #endif
@@ -1488,7 +1636,7 @@ mlo_mgr_validate_connection_partner_links(struct wlan_objmgr_vdev *vdev,
 	 * This code is not to be executed for roaming cases as the order may
 	 * change from any previous link switches.
 	 */
-	link_info = &vdev->mlo_dev_ctx->link_ctx->links_info[1];
+	link_info = &vdev->mlo_dev_ctx->sta_ctx->links_info[1];
 	for (idx = 1; idx < WLAN_MAX_ML_BSS_LINKS; idx++) {
 		if (qdf_is_macaddr_zero(&link_info->ap_link_addr))
 			goto next_link;
@@ -2655,6 +2803,23 @@ static void mlo_sta_handle_link_reconfig_standby_link(
 }
 #endif
 
+uint8_t mlo_mgr_get_def_dp_link_vdev(struct wlan_objmgr_vdev *vdev)
+{
+	struct mlo_mgr_context *g_mlo_ctx = wlan_objmgr_get_mlo_ctx();
+
+	if (!g_mlo_ctx) {
+		mlo_err("mlo context is NULL");
+		return WLAN_INVALID_VDEV_ID;
+	}
+
+	if (!g_mlo_ctx->osif_ops->mlo_mgr_osif_get_def_dp_link_vdev) {
+		mlo_err("mlo_mgr_osif_get_def_link_vdev is NULL");
+		return WLAN_INVALID_VDEV_ID;
+	}
+
+	return g_mlo_ctx->osif_ops->mlo_mgr_osif_get_def_dp_link_vdev(vdev);
+}
+
 QDF_STATUS mlo_sta_csa_save_params(struct wlan_mlo_dev_context *mlo_dev_ctx,
 				   uint8_t link_id,
 				   struct csa_offload_params *csa_param)
@@ -3495,7 +3660,7 @@ uint8_t mlo_get_sta_num_links(struct wlan_mlo_dev_context *mld_ctx)
 	struct mlo_link_info *link_info;
 
 	for (i = 0; i < WLAN_MAX_ML_BSS_LINKS; i++) {
-		link_info = &mld_ctx->link_ctx->links_info[i];
+		link_info = &mld_ctx->sta_ctx->links_info[i];
 		if (qdf_is_macaddr_zero(&link_info->ap_link_addr) ||
 		    qdf_is_macaddr_zero(&link_info->link_addr))
 			continue;
@@ -3531,7 +3696,7 @@ uint8_t mlo_get_ml_links_info(struct wlan_objmgr_psoc *psoc,
 		goto rel_ref;
 
 	for (i = 0; i < WLAN_MAX_ML_BSS_LINKS; i++) {
-		link_i = &mld_ctx->link_ctx->links_info[i];
+		link_i = &mld_ctx->sta_ctx->links_info[i];
 		if (qdf_is_macaddr_zero(&link_i->ap_link_addr) ||
 		    qdf_is_macaddr_zero(&link_i->link_addr))
 			continue;
@@ -3548,4 +3713,107 @@ rel_ref:
 
 	return num_links;
 }
+
+void
+mlo_mgr_flush_connected_profile_scan_entry(struct wlan_objmgr_vdev *vdev)
+{
+	struct wlan_objmgr_pdev *pdev;
+	struct scan_filter *filter;
+
+	if (!wlan_vdev_mlme_is_mlo_vdev(vdev))
+		return;
+
+	pdev = wlan_vdev_get_pdev(vdev);
+	if (!pdev)
+		return;
+
+	filter = qdf_mem_malloc(sizeof(*filter));
+	if (!filter)
+		return;
+
+	filter->num_of_ssid = 1;
+	wlan_vdev_mlme_get_ssid(vdev, filter->ssid_list[0].ssid,
+				&filter->ssid_list[0].length);
+	filter->flush_local_gen = 1;
+
+	wlan_scan_flush_results(pdev, filter);
+
+	qdf_mem_free(filter);
+}
+
+struct wlan_channel *
+mlo_get_standby_mlo_link_chan_in_freq_range(struct wlan_objmgr_psoc *psoc,
+					    enum QDF_OPMODE device_mode,
+					    qdf_freq_t start_freq,
+					    qdf_freq_t end_freq)
+{
+	struct wlan_objmgr_vdev *vdev;
+	struct wlan_mlo_dev_context *mlo_dev_ctx;
+	struct mlo_link_info *ml_link_info;
+	uint8_t vdev_id, link_iter;
+
+	/* Iterate through vdevs to find MLO adapters */
+	for (vdev_id = 0; vdev_id < WLAN_UMAC_PSOC_MAX_VDEVS; vdev_id++) {
+		vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, vdev_id,
+							    WLAN_LEGACY_MAC_ID);
+		if (!vdev)
+			continue;
+
+		/* Check if this is an MLO vdev with matching device mode */
+		if (!wlan_vdev_mlme_is_mlo_vdev(vdev) ||
+		    vdev->vdev_mlme.vdev_opmode != device_mode) {
+			wlan_objmgr_vdev_release_ref(vdev, WLAN_LEGACY_MAC_ID);
+			continue;
+		}
+
+		/* Only consider standby links from connected STA vdevs */
+		if (device_mode == QDF_STA_MODE &&
+		    !wlan_cm_is_vdev_connected(vdev)) {
+			wlan_objmgr_vdev_release_ref(vdev, WLAN_LEGACY_MAC_ID);
+			continue;
+		}
+
+		/* Get MLO dev context */
+		mlo_dev_ctx = vdev->mlo_dev_ctx;
+		if (!mlo_dev_ctx || !mlo_dev_ctx->link_ctx) {
+			wlan_objmgr_vdev_release_ref(vdev, WLAN_LEGACY_MAC_ID);
+			continue;
+		}
+
+		/* Check all links for standby links */
+		ml_link_info = &mlo_dev_ctx->sta_ctx->links_info[0];
+		for (link_iter = 0; link_iter < WLAN_MAX_ML_BSS_LINKS;
+		     link_iter++) {
+			/* Skip unconfigured links */
+			if (qdf_is_macaddr_zero(&ml_link_info->ap_link_addr)) {
+				ml_link_info++;
+				continue;
+			}
+
+			/* Check if this is a STANDBY link (no vdev_id) */
+			if (ml_link_info->vdev_id != WLAN_INVALID_VDEV_ID) {
+				ml_link_info++;
+				continue;
+			}
+
+			/* Check if standby link is in frequency range */
+			if (ml_link_info->link_chan_info &&
+			    ml_link_info->link_chan_info->ch_freq >=
+			    start_freq &&
+			    ml_link_info->link_chan_info->ch_freq <=
+			    end_freq) {
+				wlan_objmgr_vdev_release_ref(vdev,
+							     WLAN_LEGACY_MAC_ID);
+				return ml_link_info->link_chan_info;
+			}
+
+			ml_link_info++;
+		}
+
+		wlan_objmgr_vdev_release_ref(vdev, WLAN_LEGACY_MAC_ID);
+	}
+
+	return NULL;
+}
+
 #endif

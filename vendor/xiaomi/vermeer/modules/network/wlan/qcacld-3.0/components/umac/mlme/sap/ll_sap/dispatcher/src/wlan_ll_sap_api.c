@@ -31,6 +31,7 @@
 	mcs[1] = 0x00;        \
 	mcs[2] = 0x00;        \
 	mcs[3] = 0x00;        \
+	mcs[WLAN_HT_CAP_TX_MCS_SET_DEFINED_POS / BITS_IN_A_BYTE] = 0x1; \
 	} while(0)
 
 wlan_bs_req_id
@@ -296,9 +297,8 @@ qdf_freq_t wlan_get_ll_lt_sap_restart_freq(struct wlan_objmgr_pdev *pdev,
 	} else if (wlan_reg_is_passive_for_freq(pdev, chan_freq))  {
 		*csa_reason = CSA_REASON_CHAN_PASSIVE;
 		goto get_new_ll_lt_sap_freq;
-	} else if (!policy_mgr_is_sap_freq_allowed(psoc,
-				wlan_get_opmode_from_vdev_id(pdev, vdev_id),
-				chan_freq)) {
+	} else if (!policy_mgr_is_unsafe_freq_allowed(psoc, vdev_id,
+						      chan_freq)) {
 		*csa_reason = CSA_REASON_UNSAFE_CHANNEL;
 		goto get_new_ll_lt_sap_freq;
 	} else if (policy_mgr_is_ll_lt_sap_restart_required(psoc, chan_freq)) {
@@ -516,6 +516,20 @@ wlan_ll_sap_set_cur_freq_unused_cu(struct wlan_objmgr_psoc *psoc,
 	return ll_sap_set_cur_freq_unused_cu(psoc, vdev_id, unused_cu);
 }
 
+bool
+wlan_ll_sap_is_start_bss_in_progress(struct wlan_objmgr_psoc *psoc,
+				     uint8_t vdev_id)
+{
+	return ll_sap_is_start_bss_in_progress(psoc, vdev_id);
+}
+
+QDF_STATUS
+wlan_ll_sap_set_start_bss_in_progress(struct wlan_objmgr_psoc *psoc,
+				      uint8_t vdev_id, bool start_bss)
+{
+	return ll_sap_set_start_bss_in_progress(psoc, vdev_id, start_bss);
+}
+
 uint64_t
 wlan_ll_sap_get_target_tsf_for_vdev_restart(struct wlan_objmgr_vdev *vdev)
 {
@@ -647,7 +661,7 @@ bool wlan_ll_sap_is_cur_cu_greater_than_th(struct wlan_objmgr_psoc *psoc,
 
 	cu = ll_sap_get_cur_freq_unused_cu(psoc, vdev_id);
 	coch_intfr_threshold = wlan_dcs_get_trnsprt_switch_rjt_th_cu(psoc,
-								     mac_id);
+								     vdev_id);
 	if (cu && cu > coch_intfr_threshold)
 		return true;
 

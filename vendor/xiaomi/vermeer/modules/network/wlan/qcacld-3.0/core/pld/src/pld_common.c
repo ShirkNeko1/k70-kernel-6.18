@@ -26,9 +26,6 @@
 #include <linux/slab.h>
 #include <linux/pm.h>
 
-#ifdef CONFIG_PLD_SDIO_CNSS
-#include <net/cnss.h>
-#endif
 #ifdef CONFIG_PLD_PCIE_CNSS
 #ifdef CONFIG_CNSS_OUT_OF_TREE
 #include "cnss2.h"
@@ -923,6 +920,31 @@ bool pld_is_direct_link_supported(struct device *dev)
 	return ret;
 }
 
+bool pld_is_direct_refill_supported(struct device *dev)
+{
+	bool ret = false;
+
+	switch (pld_get_bus_type(dev)) {
+	case PLD_BUS_TYPE_PCIE:
+		ret = pld_pcie_is_direct_refill_supported(dev);
+		break;
+	case PLD_BUS_TYPE_IPCI:
+		ret = pld_ipci_is_direct_refill_supported(dev);
+		break;
+	case PLD_BUS_TYPE_PCIE_FW_SIM:
+	case PLD_BUS_TYPE_IPCI_FW_SIM:
+		ret = pld_pcie_fw_sim_is_direct_refill_supported(dev);
+		break;
+	case PLD_BUS_TYPE_SNOC_FW_SIM:
+	case PLD_BUS_TYPE_SNOC:
+	case PLD_BUS_TYPE_SDIO:
+	default:
+		break;
+	}
+
+	return ret;
+}
+
 bool pld_ce_cmn_cfg_supported(struct device *dev)
 {
 	bool ret = false;
@@ -1233,6 +1255,8 @@ int pld_is_device_awake(struct device *dev)
 		break;
 	case PLD_BUS_TYPE_PCIE_FW_SIM:
 	case PLD_BUS_TYPE_IPCI_FW_SIM:
+		ret = pld_pcie_fw_sim_is_device_awake(dev);
+		break;
 	case PLD_BUS_TYPE_SNOC_FW_SIM:
 	case PLD_BUS_TYPE_SNOC:
 	case PLD_BUS_TYPE_SDIO:
@@ -1718,6 +1742,19 @@ void *pld_smmu_get_domain(struct device *dev)
 	}
 
 	return ptr;
+}
+
+bool pld_smmu_s1_enabled(struct device *dev)
+{
+	enum pld_bus_type type = pld_get_bus_type(dev);
+
+	switch (type) {
+	case PLD_BUS_TYPE_PCIE:
+		return pld_pcie_smmu_s1_enabled(dev);
+	default:
+		pr_err("Not supported on bus type %d\n", type);
+		return false;
+	}
 }
 #else
 void *pld_smmu_get_mapping(struct device *dev)
@@ -2402,6 +2439,9 @@ int pld_qmi_send_get(struct device *dev)
 	case PLD_BUS_TYPE_SDIO:
 	case PLD_BUS_TYPE_USB:
 	case PLD_BUS_TYPE_IPCI:
+	case PLD_BUS_TYPE_PCIE_FW_SIM:
+	case PLD_BUS_TYPE_IPCI_FW_SIM:
+	case PLD_BUS_TYPE_SNOC_FW_SIM:
 		return 0;
 	default:
 		pr_err("Invalid device type %d\n", type);
@@ -2420,6 +2460,9 @@ int pld_qmi_send_put(struct device *dev)
 	case PLD_BUS_TYPE_SDIO:
 	case PLD_BUS_TYPE_USB:
 	case PLD_BUS_TYPE_IPCI:
+	case PLD_BUS_TYPE_PCIE_FW_SIM:
+	case PLD_BUS_TYPE_IPCI_FW_SIM:
+	case PLD_BUS_TYPE_SNOC_FW_SIM:
 		return 0;
 	default:
 		pr_err("Invalid device type %d\n", type);
@@ -2482,6 +2525,10 @@ int pld_get_dump_inprogress(struct device *dev, uint8_t *val)
 		return -EINVAL;
 	case PLD_BUS_TYPE_IPCI:
 		return pld_ipci_get_dump_inprogress(dev, val);
+	case PLD_BUS_TYPE_SNOC_FW_SIM:
+	case PLD_BUS_TYPE_PCIE_FW_SIM:
+	case PLD_BUS_TYPE_IPCI_FW_SIM:
+		return 0;
 	default:
 		pr_err("Invalid device type %d\n", bus_type);
 		return -EINVAL;
@@ -2760,13 +2807,18 @@ const char *pld_bus_width_type_to_str(enum pld_bus_width_type level)
 		return "VERY_HIGH";
 	case PLD_BUS_WIDTH_ULTRA_HIGH:
 		return "ULTRA_HIGH";
+	case PLD_BUS_WIDTH_FAST:
+		return "FAST";
+	case PLD_BUS_WIDTH_SUPER_FAST:
+		return "SUPER_FAST";
 	case PLD_BUS_WIDTH_LOW_LATENCY:
 		return "LOW_LAT";
 	default:
-		if (level > PLD_BUS_WIDTH_ULTRA_HIGH)
-			return "SUPER_HIGH";
+		if (level > PLD_BUS_WIDTH_SUPER_FAST)
+			return "SUPER_FAST";
 		else
 			return "INVAL";
+
 	}
 }
 
@@ -2856,11 +2908,38 @@ void pld_set_tsf_sync_period(struct device *dev, u32 val)
 	}
 }
 
-int pld_get_tsf_gpio(struct device *dev)
+int pld_register_tsf_sync_qtime(struct device *dev,
+				void (*handler)(void *, uint64_t),
+				void *context)
 {
 	switch (pld_get_bus_type(dev)) {
 	case PLD_BUS_TYPE_PCIE:
-		return pld_pcie_get_tsf_gpio(dev);
+		return pld_pcie_register_tsf_sync_time(dev, handler, context);
+	case PLD_BUS_TYPE_PCIE_FW_SIM:
+	case PLD_BUS_TYPE_IPCI_FW_SIM:
+	case PLD_BUS_TYPE_SNOC_FW_SIM:
+		return pld_pcie_fw_sim_register_tsf_sync_time(dev,
+							      handler,
+							      context);
+	case PLD_BUS_TYPE_SNOC:
+	case PLD_BUS_TYPE_IPCI:
+	case PLD_BUS_TYPE_SDIO:
+	case PLD_BUS_TYPE_USB:
+		break;
+	default:
+		pr_err("Invalid device type\n");
+		break;
+	}
+
+	return -EINVAL;
+}
+
+int pld_unregister_tsf_sync_qtime(struct device *dev,
+				  void *context)
+{
+	switch (pld_get_bus_type(dev)) {
+	case PLD_BUS_TYPE_PCIE:
+		return pld_pcie_unregister_tsf_sync_time(dev, context);
 	case PLD_BUS_TYPE_PCIE_FW_SIM:
 	case PLD_BUS_TYPE_IPCI_FW_SIM:
 	case PLD_BUS_TYPE_SNOC_FW_SIM:
@@ -3048,7 +3127,7 @@ int pld_oem_event_smem_write(struct device *dev, int flags, const __u8 *data,
 }
 #endif
 
-#ifdef CONFIG_DT_CPU_MASK_DP_INTR
+#ifdef FEATURE_DT_CPU_MASK_DP_INTR
 void pld_get_cpumask_for_wlan_rx_interrupts(struct device *dev,
 					    unsigned int *cpumask)
 {
@@ -3080,24 +3159,6 @@ void pld_get_cpumask_for_wlan_tx_comp_interrupts(struct device *dev,
 }
 #endif
 
-#ifdef FEATURE_WLAN_DIRECT_CX
-void pld_set_cxpc(struct device *dev)
-{
-	int ret;
-
-	switch (pld_get_bus_type(dev)) {
-	case PLD_BUS_TYPE_PCIE:
-		ret = cnss_set_cxpc(dev, CX_OFF);
-		if (ret)
-			pr_err("Failed to set cxpc. Ret = %d\n", ret);
-		break;
-	default:
-		pr_err("Invalid device type\n");
-		break;
-	}
-}
-#endif
-
 #if defined(DP_FEATURE_RX_BUFFER_RECYCLE) && defined(IPA_OFFLOAD)
 int pld_get_iova_info(struct device *dev, uint64_t *addr, uint64_t *size)
 {
@@ -3109,6 +3170,23 @@ int pld_get_iova_info(struct device *dev, uint64_t *addr, uint64_t *size)
 		break;
 	case PLD_BUS_TYPE_IPCI:
 		ret = pld_ipci_get_iova_info(dev, addr, size);
+		break;
+	default:
+		return -EOPNOTSUPP;
+	}
+
+	return ret;
+}
+#endif
+
+#ifdef DRIVER_PASSTHRU_MODE
+int pld_set_vendor_wonder_priv_data(struct device *dev, const void *priv_data)
+{
+	int ret;
+
+	switch (pld_get_bus_type(dev)) {
+	case PLD_BUS_TYPE_PCIE:
+		ret = pld_pcie_set_vendor_wonder_priv_data(priv_data);
 		break;
 	default:
 		return -EOPNOTSUPP;

@@ -163,7 +163,7 @@ struct p2p_noa_event {
 };
 
 /**
- * struct p2p_mac_filter_rsp - p2p set mac filter respone
+ * struct p2p_mac_filter_rsp - p2p set mac filter response
  * @p2p_soc_obj: p2p soc private object
  * @vdev_id: vdev id
  * @status: successfully(1) or not (0)
@@ -701,7 +701,7 @@ p2p_check_and_force_scc_go_plus_go(struct wlan_objmgr_psoc *psoc,
 
 /**
  * p2p_parse_assoc_ie_for_device_info() - This function finds P2P interface
- * address from assocaition IE
+ * address from association IE
  * @assoc_ie: Association request IE
  * @assoc_ie_len: Association IE length
  *
@@ -754,6 +754,17 @@ static inline bool p2p_is_vdev_wfd_r2_mode(struct wlan_objmgr_vdev *vdev)
 	return false;
 }
 #endif /* FEATURE_WLAN_SUPPORT_P2P_R2 */
+
+#ifdef FEATURE_WLAN_SUPPORT_PCC
+/**
+ * p2p_is_fw_support_pcc() - wrapper API of
+ * tgt_p2p_is_fw_support_pcc()
+ * @psoc: pointer to PSOC object
+ *
+ * Return: true if PCC is supported by FW else false
+ */
+bool p2p_is_fw_support_pcc(struct wlan_objmgr_psoc *psoc);
+#endif /* FEATURE_WLAN_SUPPORT_PCC */
 
 /**
  * p2p_extract_ap_assist_dfs_params() - Extract P2P2 IE for assisted AP

@@ -681,17 +681,424 @@ int dp_tx_delete_flow_pool(struct dp_soc *soc, struct dp_tx_desc_pool_s *pool,
 
 #ifdef DP_FEATURE_TX_PAGE_POOL
 #define DP_TX_PAGE_POOL_SIZE (10 * 1024)
+#define DP_TX_PAGE_POOL_BUFSIZE 2048
+
+/**
+ * dp_tx_page_pool_destroy_idle_pools() - Destroy idle page pools
+ * @tx_pp: TX page pool handle
+ *
+ * Return: None
+ */
+static void
+dp_tx_page_pool_destroy_idle_pools(struct dp_tx_page_pool *tx_pp)
+{
+	struct dp_tx_pp_params *pp_params;
+	uint8_t i, ho_count = 0, lo_count = 0;
+
+	/* Destroy all idle pools - higher order */
+	if (tx_pp->idle_pool_ho) {
+		for (i = 0; i < tx_pp->idle_pool_ho_cnt; i++) {
+			pp_params = &tx_pp->idle_pool_ho[i];
+			if (pp_params->pp) {
+				qdf_page_pool_destroy(pp_params->pp);
+				ho_count++;
+			}
+		}
+	}
+
+	/* Destroy all idle pools - lower order */
+	if (tx_pp->idle_pool_lo) {
+		for (i = 0; i < tx_pp->idle_pool_lo_cnt; i++) {
+			pp_params = &tx_pp->idle_pool_lo[i];
+			if (pp_params->pp) {
+				qdf_page_pool_destroy(pp_params->pp);
+				lo_count++;
+			}
+		}
+	}
+
+	dp_nofl_info("TX_PP_DEST %d HO + %d LO pools", ho_count, lo_count);
+}
+
+static inline void
+dp_tx_page_pool_calculate_config(struct dp_tx_page_pool *tx_pp,
+				 uint32_t pool_size)
+{
+	uint32_t num_idle_pools_needed;
+
+	/* Calculate number of idle pools needed to accommodate pool_size */
+	num_idle_pools_needed = pool_size / MAX_BUFFERS_PER_POOL;
+	if (pool_size % MAX_BUFFERS_PER_POOL)
+		num_idle_pools_needed++;
+
+	tx_pp->max_idle_pools = num_idle_pools_needed;
+	tx_pp->max_active_pools = (2 * num_idle_pools_needed) + 1;
+}
+
+/**
+ * dp_tx_page_pool_create_idle_pools() - Create idle page pools
+ * @soc: DP SoC handle
+ * @tx_pp: TX page pool handle
+ * @pool_size: Total pool size to divide among idle pools
+ *
+ * Creates idle pools for both higher-order and lower-order pages.
+ * Dynamically calculates the number of pools needed based on pool_size
+ * using Higher Order page calculation. Both HO and LO use same pool count
+ * but different idle_pool_size based on their page sizes.
+ *
+ * Return: QDF_STATUS
+ */
+static QDF_STATUS
+dp_tx_page_pool_create_idle_pools(struct dp_soc *soc,
+				  struct dp_tx_page_pool *tx_pp,
+				  uint32_t pool_size)
+{
+	struct dp_tx_pp_params *pp_params;
+	qdf_page_pool_t new_pp;
+	size_t bufs_per_page;
+	size_t pp_size;
+	int i;
+
+	/* Allocate arrays for idle pools */
+	tx_pp->idle_pool_ho = qdf_mem_malloc(tx_pp->max_idle_pools *
+					     sizeof(struct dp_tx_pp_params));
+	tx_pp->idle_pool_lo = qdf_mem_malloc(tx_pp->max_idle_pools *
+					     sizeof(struct dp_tx_pp_params));
+
+	if (!tx_pp->idle_pool_ho || !tx_pp->idle_pool_lo) {
+		dp_err("Failed to allocate idle pools");
+		goto fail;
+	}
+
+	bufs_per_page = DP_PP_PAGE_SIZE_HIGHER_ORDER / DP_TX_PAGE_POOL_BUFSIZE;
+	pp_size = MAX_BUFFERS_PER_POOL / bufs_per_page;
+
+	/* Create higher-order idle pools */
+	for (i = 0; i < tx_pp->max_idle_pools; i++) {
+		new_pp = qdf_page_pool_create(soc->osdev,
+					      pp_size,
+					      DP_PP_PAGE_SIZE_HIGHER_ORDER,
+					      QDF_DMA_BIDIRECTIONAL,
+					      NULL);
+		if (new_pp) {
+			pp_params = &tx_pp->idle_pool_ho[i];
+			pp_params->pp = new_pp;
+			pp_params->pool_size = MAX_BUFFERS_PER_POOL;
+			pp_params->page_size = DP_PP_PAGE_SIZE_HIGHER_ORDER;
+			pp_params->pp_size = pp_size;
+			pp_params->is_prealloc = false;
+			tx_pp->idle_pool_ho_cnt++;
+		} else {
+			dp_err("Failed to create higher-order idle pool %d", i);
+			break;
+		}
+	}
+
+	bufs_per_page = DP_PP_PAGE_SIZE_LOWER_ORDER / DP_TX_PAGE_POOL_BUFSIZE;
+	pp_size = MAX_BUFFERS_PER_POOL / bufs_per_page;
+
+	/* Create lower-order idle pools */
+	for (i = 0; i < tx_pp->max_idle_pools; i++) {
+		new_pp = qdf_page_pool_create(soc->osdev,
+					      pp_size,
+					      qdf_page_size,
+					      QDF_DMA_BIDIRECTIONAL,
+					      NULL);
+		if (new_pp) {
+			pp_params = &tx_pp->idle_pool_lo[i];
+			pp_params->pp = new_pp;
+			pp_params->pool_size = MAX_BUFFERS_PER_POOL;
+			pp_params->page_size = DP_PP_PAGE_SIZE_LOWER_ORDER;
+			pp_params->pp_size = pp_size;
+			pp_params->is_prealloc = false;
+			tx_pp->idle_pool_lo_cnt++;
+		} else {
+			dp_err("Failed to create lower-order idle pool %d", i);
+			break;
+		}
+	}
+
+	if (!tx_pp->idle_pool_ho_cnt  && !tx_pp->idle_pool_lo_cnt)
+		goto fail;
+
+	dp_nofl_info("TX_PP_CR %d HO + %d LO pools (sz %lu)",
+		     tx_pp->idle_pool_ho_cnt, tx_pp->idle_pool_lo_cnt,
+		     MAX_BUFFERS_PER_POOL);
+
+	return QDF_STATUS_SUCCESS;
+
+fail:
+	if (tx_pp->idle_pool_ho)
+		qdf_mem_free(tx_pp->idle_pool_ho);
+	if (tx_pp->idle_pool_lo)
+		qdf_mem_free(tx_pp->idle_pool_lo);
+
+	tx_pp->idle_pool_ho = NULL;
+	tx_pp->idle_pool_lo = NULL;
+
+	return QDF_STATUS_E_NOMEM;
+
+}
+
+/**
+ * dp_tx_flush_active_pool_list() - Flush active pool list
+ * @tx_pp: TX page pool handle
+ * @can_destroy: True if pools can be destroyed (force or idle)
+ *
+ * Single-pass algorithm: evaluate, destroy if needed, and compact.
+ * Removes NULL entries and prealloc pools, destroys full/idle pools.
+ *
+ * Return: None
+ */
+static inline void
+dp_tx_flush_active_pool_list(struct dp_tx_page_pool *tx_pp, bool can_destroy)
+{
+	struct dp_tx_pp_params *pp_params;
+	uint32_t destroyed = 0;
+	uint32_t compacted = 0;
+	int read_idx, write_idx;
+
+	write_idx = 0;
+
+	/* Single pass: evaluate, destroy if needed, and compact */
+	for (read_idx = 0; read_idx < tx_pp->active_pool_count; read_idx++) {
+		pp_params = &tx_pp->active_pool[read_idx];
+
+		/* Prealloc pool already cleared by caller - remove it */
+		if (pp_params->is_prealloc) {
+			compacted++;
+			continue;
+		}
+
+		/* Destroy pool if conditions met */
+		if (pp_params->pp && can_destroy) {
+			dp_info("TX_PP_ACTIVE_DESTROY: pp=%pK hold_cnt=%u",
+				pp_params->pp,
+				qdf_page_pool_get_page_hold_cnt(pp_params->pp));
+			qdf_page_pool_destroy(pp_params->pp);
+			destroyed++;
+			compacted++;
+		} else if (pp_params->pp) {
+			/* Keep this pool */
+			if (write_idx != read_idx)
+				tx_pp->active_pool[write_idx] = *pp_params;
+			write_idx++;
+		} else {
+			/* NULL entry - remove it */
+			compacted++;
+		}
+	}
+
+	tx_pp->active_pool_count = write_idx;
+
+	if (destroyed || compacted)
+		dp_nofl_info("TX_PP_FLUSH active: destroyed=%u compacted=%u remaining=%u",
+			     destroyed, compacted, write_idx);
+}
+
+/**
+ * dp_tx_page_pool_flush_inactive_pool() - Flush inactive pool list
+ * @tx_pp: TX page pool handle
+ * @can_destroy: True if pools can be destroyed (force or idle)
+ *
+ * Removes items from list, destroys if possible, puts back if not.
+ * Properly handles NULL entries without corrupting the list.
+ *
+ * Return: None
+ */
+static inline void
+dp_tx_page_pool_flush_inactive_pool(struct dp_tx_page_pool *tx_pp,
+				    bool can_destroy)
+{
+	struct dp_tx_pp_params *curr, *next;
+	qdf_list_t defer_list;
+	uint32_t destroyed = 0;
+	uint32_t removed = 0;
+
+	qdf_list_create(&defer_list, 0);
+
+	qdf_spin_lock_bh(&tx_pp->pp_lock);
+	qdf_list_for_each_del(&tx_pp->inactive_list, curr, next, node) {
+		qdf_list_remove_node(&tx_pp->inactive_list, &curr->node);
+
+		if (curr->pp) {
+			/* Check if pool should be destroyed */
+			if (can_destroy) {
+				dp_info("TX_PP_INACTIVE_DESTROY: pp=%pK hold_cnt=%u",
+					curr->pp,
+					qdf_page_pool_get_page_hold_cnt(
+								curr->pp));
+				/* drop lock: qdf_page_pool_destroy() may sleep */
+				qdf_spin_unlock_bh(&tx_pp->pp_lock);
+				qdf_page_pool_destroy(curr->pp);
+				qdf_mem_free(curr);
+				qdf_spin_lock_bh(&tx_pp->pp_lock);
+				destroyed++;
+			} else {
+				/* defer: avoid re-inserting into live iterator
+				 */
+				qdf_list_insert_back(&defer_list, &curr->node);
+			}
+		} else {
+			/* NULL entry - just free the wrapper */
+			qdf_mem_free(curr);
+			removed++;
+		}
+	}
+
+	/* Splice deferred entries back after iteration is complete */
+	qdf_list_for_each_del(&defer_list, curr, next, node) {
+		qdf_list_remove_node(&defer_list, &curr->node);
+		qdf_list_insert_back(&tx_pp->inactive_list, &curr->node);
+	}
+	qdf_spin_unlock_bh(&tx_pp->pp_lock);
+
+	qdf_list_destroy(&defer_list);
+
+	if (destroyed || removed)
+		dp_nofl_info("TX_PP_FLUSH inactive: destroyed=%u removed=%u remaining=%d",
+			     destroyed, removed,
+			     qdf_list_size(&tx_pp->inactive_list));
+}
+
+/**
+ * dp_tx_page_pool_process_destroy_list() - Destroy TX page pools
+ * @soc: Pointer to dp_soc structure
+ *
+ * This function processes the deferred destruction queue for TX page pools.
+ * It safely destroys page pools outside of atomic/spinlock contexts where
+ * sleeping operations are not allowed.
+ *
+ * Return: None
+ */
+static void dp_tx_page_pool_process_destroy_list(struct dp_soc *soc)
+{
+	struct dp_tx_page_pool *tx_pp, *next_tx_pp;
+	struct dp_pdev *pdev;
+	qdf_list_t process_list, requeue_list;
+	bool force_destroy;
+	uint32_t processed = 0, freed = 0, requeued = 0;
+
+	dp_info("TX_PP_DEST_LIST: enter, list_size=%u",
+		qdf_list_size(&soc->tx_pp_destroy_list));
+
+	/* Check if there are pending TX descriptors */
+	pdev = dp_get_pdev_from_soc_pdev_id_wifi3(soc, OL_TXRX_PDEV_ID);
+	force_destroy = !pdev || !qdf_atomic_read(&pdev->num_tx_outstanding);
+
+	qdf_list_create(&process_list, 0);
+	qdf_list_create(&requeue_list, 0);
+
+	/* Phase 1: Move items to local list (LOCK #1) */
+	qdf_spin_lock_bh(&soc->tx_pp_destroy_lock);
+	qdf_list_for_each_del(&soc->tx_pp_destroy_list, tx_pp, next_tx_pp,
+			      node) {
+		qdf_list_remove_node(&soc->tx_pp_destroy_list, &tx_pp->node);
+		qdf_list_insert_back(&process_list, &tx_pp->node);
+	}
+	qdf_spin_unlock_bh(&soc->tx_pp_destroy_lock);
+
+	/* Phase 2: Process without holding lock */
+	qdf_list_for_each_del(&process_list, tx_pp, next_tx_pp, node) {
+		bool can_destroy;
+
+		qdf_list_remove_node(&process_list, &tx_pp->node);
+		processed++;
+
+		dp_info("TX_PP_DEST: %pK vdev:%u alloc:%llu/%llu ac:%u in:%d ho:%u lo:%u",
+			tx_pp, tx_pp->vdev_id, tx_pp->alloc_success,
+			tx_pp->alloc_fail, tx_pp->active_pool_count,
+			qdf_list_size(&tx_pp->inactive_list),
+			tx_pp->idle_pool_ho_cnt, tx_pp->idle_pool_lo_cnt);
+
+		/* Compute destroy condition once for both flush functions */
+		can_destroy = force_destroy || !tx_pp->current_buffers_in_use;
+
+		dp_tx_page_pool_flush_inactive_pool(tx_pp, can_destroy);
+		dp_tx_flush_active_pool_list(tx_pp, can_destroy);
+
+		/* Check if we can free the tx_pp structure */
+		if (tx_pp->active_pool_count == 0 &&
+		    qdf_list_empty(&tx_pp->inactive_list)) {
+			/* Destroy idle pools */
+			dp_tx_page_pool_destroy_idle_pools(tx_pp);
+			qdf_list_destroy(&tx_pp->inactive_list);
+			qdf_spinlock_destroy(&tx_pp->pp_lock);
+
+			if (tx_pp->active_pool)
+				qdf_mem_free(tx_pp->active_pool);
+			if (tx_pp->idle_pool_ho)
+				qdf_mem_free(tx_pp->idle_pool_ho);
+			if (tx_pp->idle_pool_lo)
+				qdf_mem_free(tx_pp->idle_pool_lo);
+
+			qdf_mem_free(tx_pp);
+			freed++;
+		} else {
+			/* Still has pools - add to requeue list */
+			qdf_list_insert_back(&requeue_list, &tx_pp->node);
+			requeued++;
+			dp_info("TX_PP_DEST: %pK vdev:%u re-queued (ac:%u in:%d)",
+				tx_pp, tx_pp->vdev_id,
+				tx_pp->active_pool_count,
+				qdf_list_size(&tx_pp->inactive_list));
+		}
+	}
+
+	/* Phase 3: Merge requeue list back (LOCK #2) */
+	if (!qdf_list_empty(&requeue_list)) {
+		qdf_spin_lock_bh(&soc->tx_pp_destroy_lock);
+		qdf_list_for_each_del(&requeue_list, tx_pp, next_tx_pp, node) {
+			qdf_list_remove_node(&requeue_list, &tx_pp->node);
+			qdf_list_insert_back(&soc->tx_pp_destroy_list,
+					     &tx_pp->node);
+		}
+		qdf_spin_unlock_bh(&soc->tx_pp_destroy_lock);
+	}
+
+	qdf_list_destroy(&process_list);
+	qdf_list_destroy(&requeue_list);
+
+	if (processed)
+		dp_info("TX_PP_DEST: processed=%u freed=%u requeued=%u",
+			processed, freed, requeued);
+
+	dp_info("TX_PP_DEST_LIST: exit, list_size=%u",
+		qdf_list_size(&soc->tx_pp_destroy_list));
+}
+
+/**
+ * dp_tx_page_pool_destroy_list_work_handler() - Work handler to destroy TX
+ *                                                page pools
+ * @arg: Pointer to dp_soc structure
+ *
+ * This work handler processes the deferred destruction queue for TX page pools.
+ * It safely destroys page pools outside of atomic/spinlock contexts where
+ * sleeping operations are not allowed.
+ *
+ *
+ * Return: None
+ */
+static void dp_tx_page_pool_destroy_list_work_handler(void *arg)
+{
+	dp_tx_page_pool_process_destroy_list((struct dp_soc *)arg);
+}
 
 static void
 dp_tx_page_pool_deinit(struct dp_soc *soc, struct dp_tx_page_pool *tx_pp)
 {
-	struct dp_tx_pp_params *pp_params = &tx_pp->tx_pool;
+	struct dp_tx_pp_params *pp_params =
+		&tx_pp->active_pool[TX_PRE_ALLOC_POOL_IDX];
+	bool should_free_now = false;
 
 	if (!tx_pp->page_pool_init)
 		return;
 
 	qdf_spin_lock_bh(&tx_pp->pp_lock);
-	if (pp_params->pp && soc->cdp_soc.ol_ops->dp_put_page_pool) {
+	tx_pp->page_pool_init = false;
+
+	if (pp_params->pp && soc->cdp_soc.ol_ops->dp_put_page_pool &&
+	    pp_params->is_prealloc) {
 		soc->cdp_soc.ol_ops->dp_put_page_pool(pp_params->pp,
 						      QDF_DP_PAGE_POOL_TX);
 		pp_params->pp = NULL;
@@ -700,38 +1107,94 @@ dp_tx_page_pool_deinit(struct dp_soc *soc, struct dp_tx_page_pool *tx_pp)
 	}
 	qdf_spin_unlock_bh(&tx_pp->pp_lock);
 
-	tx_pp->page_pool_init = false;
-	qdf_spinlock_destroy(&tx_pp->pp_lock);
+	/* Check if shrink reference is there */
+	qdf_spin_lock_bh(&soc->tx_pp_lock);
+	if (qdf_atomic_read(&tx_pp->shrink_ref_cnt) == 0)
+		should_free_now = true;
+	else
+		qdf_atomic_set(&tx_pp->pending_deinit, 1);
+	qdf_spin_unlock_bh(&soc->tx_pp_lock);
+
+	if (should_free_now) {
+		qdf_spin_lock_bh(&soc->tx_pp_destroy_lock);
+		qdf_list_insert_back(&soc->tx_pp_destroy_list, &tx_pp->node);
+		qdf_spin_unlock_bh(&soc->tx_pp_destroy_lock);
+		qdf_sched_work(0, &soc->tx_pp_destroy_work);
+	}
 }
 
 static QDF_STATUS dp_tx_page_pool_init(struct dp_soc *soc,
 				       struct dp_tx_page_pool *tx_pp,
 				       uint32_t pool_size)
 {
-	struct dp_tx_pp_params *pp_params = &tx_pp->tx_pool;
+	QDF_STATUS status;
+	struct dp_tx_pp_params *pp_params;
 	struct dp_page_pool_t *pool_t = NULL;
+	bool dynamic_pp_enabled =
+		wlan_cfg_get_tx_dynamic_pp_enabled(soc->ctrl_psoc);
 
 	memset(tx_pp, 0, sizeof(*tx_pp));
+
+	if (dynamic_pp_enabled) {
+		dp_tx_page_pool_calculate_config(tx_pp, pool_size);
+	} else {
+		/* Static mode: only need 1 active pool (pre-allocated) */
+		tx_pp->max_active_pools = 1;
+	}
+
+	tx_pp->active_pool = qdf_mem_malloc(tx_pp->max_active_pools *
+					    sizeof(struct dp_tx_pp_params));
+	if (!tx_pp->active_pool)
+		return QDF_STATUS_E_NOMEM;
+
+	tx_pp->pool_id_free_mask = ~0ULL;
+	pp_params = &tx_pp->active_pool[TX_PRE_ALLOC_POOL_IDX];
 
 	if (soc->cdp_soc.ol_ops->dp_get_page_pool)
 		pool_t =
 		soc->cdp_soc.ol_ops->dp_get_page_pool(QDF_DP_PAGE_POOL_TX,
-						      pool_size);
-
+						      pool_size,
+						      dynamic_pp_enabled,
+						      NULL);
 	if (pool_t && pool_t->pp) {
 		pp_params->pp = pool_t->pp;
 		pp_params->pool_size = pool_t->pool_size;
 		pp_params->pp_size = pool_t->pp_size;
-	} else {
+		pp_params->page_size = pool_t->page_size;
+		pp_params->is_prealloc = true;
+		pp_params->pool_id = tx_pp->pool_id_next_seq++;
+		tx_pp->pool_id_free_mask &= ~(1ULL << pp_params->pool_id);
+		tx_pp->last_used_pool = pp_params;
+		tx_pp->active_pool_count = 1;
+	} else if (!dynamic_pp_enabled) {
 		dp_err("failed to get tx page pool");
+		qdf_mem_free(tx_pp->active_pool);
 		return QDF_STATUS_E_FAILURE;
 	}
 
-	dp_info("Tx pp init success pool_size %d pp_size %lu",
-		pool_t->pool_size,  pool_t->pp_size);
+	/* Create idle pools if dynamic page pool is enabled */
+	if (dynamic_pp_enabled) {
+		status = dp_tx_page_pool_create_idle_pools(soc, tx_pp,
+							   pool_size);
+		if (QDF_IS_STATUS_ERROR(status) && !tx_pp->active_pool_count) {
+			qdf_mem_free(tx_pp->active_pool);
+			return status;
+		}
+
+		dp_nofl_info("TX_PP_INIT: active_pools=%u(%zu:%lu)/%u, ho_idle=%u, lo_idle=%u",
+			     tx_pp->active_pool_count, pp_params->pool_size,
+			     pp_params->pp_size, tx_pp->max_active_pools,
+			     tx_pp->idle_pool_ho_cnt, tx_pp->idle_pool_lo_cnt);
+	} else {
+		dp_nofl_info("TX_PP_INIT init success pool_size %d pp_size %lu",
+			     pool_t->pool_size, pool_t->pp_size);
+	}
 
 	qdf_spinlock_create(&tx_pp->pp_lock);
 	qdf_atomic_init(&tx_pp->ref_cnt);
+	qdf_atomic_init(&tx_pp->shrink_ref_cnt);
+	qdf_atomic_init(&tx_pp->pending_deinit);
+	qdf_list_create(&tx_pp->inactive_list, 0);
 	tx_pp->page_pool_init = true;
 	soc->osdev->no_dma_map = true;
 
@@ -798,6 +1261,10 @@ dp_tx_page_pool_mlo_vdev_attach(struct dp_soc *soc, struct dp_vdev *vdev)
 }
 #endif /* WLAN_FEATURE_11BE_MLO */
 
+/* Pool sizing policy: add 25% headroom and align to 16 */
+#define TX_POOL_HEADROOM_PERCENT     25
+#define TX_POOL_ALIGNMENT            16
+
 /**
  * dp_tx_page_pool_vdev_attach() - Attach TX page pool to the VDEV
  * @pdev: Handle to struct dp_pdev
@@ -812,13 +1279,16 @@ static void dp_tx_page_pool_vdev_attach(struct dp_pdev *pdev, uint8_t vdev_id,
 	struct dp_soc *soc = pdev->soc;
 	struct dp_tx_page_pool *tx_pp;
 	struct dp_vdev *vdev;
+	bool should_init = false;
 
 	if (!wlan_cfg_get_dp_tx_page_pool_enabled(soc->wlan_cfg_ctx)) {
 		dp_info("Tx page pool disabled from INI");
 		return;
 	}
 
-	pool_size = DP_TX_PAGE_POOL_SIZE;
+	pool_size = qdf_align(wlan_cfg_psoc_get_num_tx_desc(soc->ctrl_psoc) *
+				  (100 + TX_POOL_HEADROOM_PERCENT) / 100,
+				  TX_POOL_ALIGNMENT);
 
 	vdev = dp_vdev_get_ref_by_id(soc, vdev_id, DP_MOD_ID_CDP);
 	if (!vdev) {
@@ -831,30 +1301,49 @@ static void dp_tx_page_pool_vdev_attach(struct dp_pdev *pdev, uint8_t vdev_id,
 	if (soc->tx_pp[vdev_id]) {
 		dp_err("Not expected to have tx_pp attached for a new vdev");
 		qdf_assert_always(0);
-		goto unref_vdev;
+		qdf_spin_unlock_bh(&soc->tx_pp_lock);
+		goto unref_vdev_no_lock;
 	}
 
-	if (dp_tx_page_pool_mlo_vdev_attach(soc, vdev))
-		goto unref_vdev;
+	if (dp_tx_page_pool_mlo_vdev_attach(soc, vdev)) {
+		qdf_spin_unlock_bh(&soc->tx_pp_lock);
+		goto unref_vdev_no_lock;
+	}
+	qdf_spin_unlock_bh(&soc->tx_pp_lock);
 
+	/* Allocate and initialize page pool outside spinlock (can sleep) */
 	tx_pp = qdf_mem_malloc(sizeof(*tx_pp));
 	if (!tx_pp) {
 		dp_err("Failed to allocated memory for tx page pool");
-		goto unref_vdev;
+		goto unref_vdev_no_lock;
 	}
 
+	/* Initialize page pool - this can sleep, so must be outside spinlock */
 	dp_tx_page_pool_init(soc, tx_pp, pool_size);
 	if (!tx_pp->page_pool_init) {
 		dp_err("Unable to init tx page pool for vdev %d", vdev_id);
 		qdf_mem_free(tx_pp);
-		goto unref_vdev;
+		goto unref_vdev_no_lock;
 	}
 
-	soc->tx_pp[vdev_id] = tx_pp;
-	qdf_atomic_inc(&tx_pp->ref_cnt);
-
-unref_vdev:
+	/* Now attach the initialized pool (under lock) */
+	qdf_spin_lock_bh(&soc->tx_pp_lock);
+	if (!soc->tx_pp[vdev_id]) {
+		soc->tx_pp[vdev_id] = tx_pp;
+		tx_pp->vdev_id = vdev_id;
+		qdf_atomic_inc(&tx_pp->ref_cnt);
+		should_init = true;
+	} else {
+		/* Race condition: another thread created pool, clean up ours */
+		dp_err("Race: tx_pp already attached for vdev %d", vdev_id);
+	}
 	qdf_spin_unlock_bh(&soc->tx_pp_lock);
+
+	/* If we lost the race, clean up our pool */
+	if (!should_init)
+		dp_tx_page_pool_deinit(soc, tx_pp);
+
+unref_vdev_no_lock:
 	dp_vdev_unref_delete(soc, vdev, DP_MOD_ID_CDP);
 }
 
@@ -868,24 +1357,51 @@ unref_vdev:
 static void dp_tx_page_pool_vdev_detach(struct dp_pdev *pdev, uint8_t vdev_id)
 {
 	struct dp_soc *soc = pdev->soc;
-	struct dp_tx_page_pool *tx_pp = soc->tx_pp[vdev_id];
+	struct dp_tx_page_pool *tx_pp;
+	bool should_deinit = false;
 
 	if (!wlan_cfg_get_dp_tx_page_pool_enabled(soc->wlan_cfg_ctx))
 		return;
 
 	qdf_spin_lock_bh(&soc->tx_pp_lock);
+	tx_pp = soc->tx_pp[vdev_id];
 	if (!tx_pp || !tx_pp->page_pool_init)
 		goto out_unlock;
 
-	if (!qdf_atomic_dec_and_test(&tx_pp->ref_cnt))
-		goto out_unlock;
+	if (qdf_atomic_dec_and_test(&tx_pp->ref_cnt))
+		should_deinit = true;
 
-	dp_tx_page_pool_deinit(soc, tx_pp);
-	qdf_mem_free(tx_pp);
 out_unlock:
 	soc->tx_pp[vdev_id] = NULL;
 	qdf_spin_unlock_bh(&soc->tx_pp_lock);
+
+	/* Deinit outside the spinlock to avoid sleeping in atomic context */
+	if (should_deinit)
+		dp_tx_page_pool_deinit(soc, tx_pp);
 }
+
+static inline void
+dp_tx_page_pool_destroy_work_init(struct dp_soc *soc)
+{
+	qdf_list_create(&soc->tx_pp_destroy_list, 0);
+	qdf_spinlock_create(&soc->tx_pp_destroy_lock);
+	qdf_create_work(0, &soc->tx_pp_destroy_work,
+			dp_tx_page_pool_destroy_list_work_handler, soc);
+}
+
+static inline void
+dp_tx_page_pool_destroy_work_deinit(struct dp_soc *soc)
+{
+	dp_info("TX_PP_DEINIT: destroy_list count=%u, flushing work",
+		qdf_list_size(&soc->tx_pp_destroy_list));
+	qdf_flush_work(&soc->tx_pp_destroy_work);
+	dp_info("TX_PP_DEINIT: flush_work done");
+	qdf_destroy_work(0, &soc->tx_pp_destroy_work);
+	dp_tx_page_pool_process_destroy_list(soc);
+	qdf_list_destroy(&soc->tx_pp_destroy_list);
+	qdf_spinlock_destroy(&soc->tx_pp_destroy_lock);
+}
+
 #else /* !DP_FEATURE_TX_PAGE_POOL */
 static inline void
 dp_tx_page_pool_vdev_attach(struct dp_pdev *pdev, uint8_t vdev_id,
@@ -897,6 +1413,17 @@ static inline void
 dp_tx_page_pool_vdev_detach(struct dp_pdev *pdev, uint8_t vdev_id)
 {
 }
+
+static inline void
+dp_tx_page_pool_destroy_work_init(struct dp_soc *soc)
+{
+}
+
+static inline void
+dp_tx_page_pool_destroy_work_deinit(struct dp_soc *soc)
+{
+}
+
 #endif /* DP_FEATURE_TX_PAGE_POOL */
 
 /**
@@ -1115,6 +1642,75 @@ void dp_tx_flow_pool_unmap_handler(struct dp_pdev *pdev, uint8_t flow_id,
 void dp_tx_flow_control_init(struct dp_soc *soc)
 {
 	qdf_spinlock_create(&soc->flow_pool_array_lock);
+	dp_tx_page_pool_destroy_work_init(soc);
+}
+
+/**
+ * dp_tx_desc_pool_force_free() - Force-free TX nbufs held by descriptors
+ * @soc: Handle to struct dp_soc
+ *
+ * Walks every TX descriptor page and releases any descriptor whose nbuf field
+ * is non-NULL.  Called before page pool teardown so that page_pool_destroy()
+ * does not block waiting for DMA in-flight pages that will never be returned.
+ * On the normal idle-shutdown path all nbuf fields are already NULL and this
+ * function is a no-op.
+ */
+static void dp_tx_desc_pool_force_free(struct dp_soc *soc)
+{
+	struct dp_tx_desc_pool_s *tx_desc_pool;
+	uint32_t cleaned = 0;
+	uint8_t num_pool = wlan_cfg_get_num_tx_desc_pool(soc->wlan_cfg_ctx);
+	uint16_t page_idx, elem_idx;
+	int i;
+
+	dp_info("TX_DESC_DEALLOC: target_status=%d, draining in-flight TX nbufs",
+		hif_get_target_status(soc->hif_handle));
+
+	for (i = 0; i < num_pool; i++) {
+		tx_desc_pool = dp_get_tx_desc_pool(soc, i);
+		if (!tx_desc_pool || !tx_desc_pool->desc_pages.num_pages)
+			continue;
+
+		for (page_idx = 0;
+		     page_idx < tx_desc_pool->desc_pages.num_pages;
+		     page_idx++) {
+			struct dp_tx_desc_s *tx_desc;
+			void *page_addr;
+			uint32_t num_elem;
+
+			page_addr =
+				tx_desc_pool->desc_pages.cacheable_pages[
+								page_idx];
+			if (!page_addr)
+				continue;
+
+			num_elem = min_t(uint32_t,
+					 tx_desc_pool->desc_pages.num_element_per_page,
+					 dp_tx_desc_pool_num_elem(tx_desc_pool) -
+					 page_idx *
+					 tx_desc_pool->desc_pages.num_element_per_page);
+
+			for (elem_idx = 0; elem_idx < num_elem; elem_idx++) {
+				qdf_nbuf_t nbuf;
+
+				tx_desc = (struct dp_tx_desc_s *)
+					((char *)page_addr +
+					 elem_idx * tx_desc_pool->elem_size);
+
+				if (!tx_desc->nbuf)
+					continue;
+
+				nbuf = dp_tx_comp_free_buf(soc, tx_desc, true);
+				dp_tx_desc_release(soc, tx_desc, i);
+				if (nbuf)
+					qdf_nbuf_free(nbuf);
+				cleaned++;
+			}
+		}
+	}
+	if (cleaned)
+		dp_info("TX_DESC_DEALLOC: force-freed %u in-flight TX nbufs",
+			cleaned);
 }
 
 /**
@@ -1127,6 +1723,8 @@ static inline void dp_tx_desc_pool_dealloc(struct dp_soc *soc)
 {
 	struct dp_tx_desc_pool_s *tx_desc_pool;
 	int i;
+
+	dp_tx_desc_pool_force_free(soc);
 
 	for (i = 0; i < MAX_TXDESC_POOLS; i++) {
 		tx_desc_pool = &((soc)->tx_desc[i]);
@@ -1147,7 +1745,7 @@ static inline void dp_tx_desc_pool_dealloc(struct dp_soc *soc)
 void dp_tx_flow_control_deinit(struct dp_soc *soc)
 {
 	dp_tx_desc_pool_dealloc(soc);
-
+	dp_tx_page_pool_destroy_work_deinit(soc);
 	qdf_spinlock_destroy(&soc->flow_pool_array_lock);
 }
 

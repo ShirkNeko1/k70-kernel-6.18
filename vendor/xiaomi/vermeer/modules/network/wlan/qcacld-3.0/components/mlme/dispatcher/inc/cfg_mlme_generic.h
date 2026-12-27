@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -257,25 +257,8 @@ enum wlan_epcs_frame {
 
 #define CFG_OEM_EHT_MLO_CRYPTO_BITMAP_SUPPORTED \
 			CFG(CFG_OEM_EHT_MLO_CRYPTO_BITMAP)
-
-/*
- * eht_mlo_crypto_open_allow - Eht allow open crypto connection
- * @Min: 0x0
- * @Max: 0x1
- * @Default: 0x0 - Eht disallow open crypto connection
- *
- * This INI is used to control eht connection if allow open crypto
- */
-#define CFG_EHT_MLO_CRYPTO_OPEN_ALLOW CFG_INI_UINT( \
-		"eht_mlo_crypto_open_allow", \
-		0x0, \
-		0x1, \
-		0x0, \
-		CFG_VALUE_OR_DEFAULT, \
-		"Eht allow open crypto connection")
 #else
 #define CFG_OEM_EHT_MLO_CRYPTO_BITMAP_SUPPORTED
-#define CFG_EHT_MLO_CRYPTO_OPEN_ALLOW
 #endif
 
 /*
@@ -1015,11 +998,15 @@ enum wlan_epcs_frame {
  * <ini>
  * gEnableRingBuffer - Enable Ring Buffer for Bug Report
  * @Min: 0
- * @Max: 1
- * @Default: 1
+ * @Max: 2
+ * @Default: 2
  *
- * This ini is used to enable Ring Buffer
+ * This ini is used to enable/disable/set Ring Buffer verbose level.
  *
+ * 0 : Completely disable logging in ring buffers for cnss_diag.
+ * 1 : Enable Complete logging in ring buffers.
+ * 2 : Only enable logging in cnss_diag if
+ *     wifi_verbose_log_level > WLAN_LOG_LEVEL_NORMAL
  * Related: None
  *
  * Supported Feature: STA/SAP
@@ -1028,9 +1015,10 @@ enum wlan_epcs_frame {
  *
  * </ini>
  */
-#define CFG_ENABLE_RING_BUFFER CFG_INI_BOOL( \
+#define CFG_ENABLE_RING_BUFFER CFG_INI_UINT( \
 		"gEnableRingBuffer", \
-		1, \
+		0, 2, 2, \
+		CFG_VALUE_OR_DEFAULT, \
 		"To Enable Ring Buffer")
 
 /*
@@ -1334,7 +1322,7 @@ enum wlan_epcs_frame {
  * enable_reduce_pwr_scan - Enable/Disable reduced power scan mode
  * @Min: 0 Disable
  * @Max: 1 Enable
- * @Default: 0
+ * @Default: 1
  *
  * Related: None
  *
@@ -1345,6 +1333,98 @@ enum wlan_epcs_frame {
 	"enable_reduce_pwr_scan", \
 	1, \
 	"Reduce power scan mode")
+
+/*
+ * <ini>
+ * sap_perf_tuning_enable - Send SAP performance tuning params to
+ * firmware on vdev up.
+ * @Min: false
+ * @Max: true
+ * @Default: false
+ *
+ * This ini is used to monitor SAP performance tuning feature.
+ * 0 - Disable SAP tuning performance feature.
+ * 1 - Enable SAP tuning performance feature.
+ *
+ * When Vdev is up, this ini will be sent to firmware based on service
+ * capability. This ini is used to check for whether SAP tuning
+ * feature is enabled or not.
+ *
+ * Supported Feature: SAP
+ *
+ * Usage: External
+ *
+ * </ini>
+ */
+#define CFG_SAP_PERF_TUNING_ENABLE \
+CFG_INI_BOOL("sap_perf_tuning_enable", false, \
+	     "Send SAP noise monitoring parameters on vdev up")
+
+/*
+ * <ini>
+ * sap_perf_data_threshold - data_threshold in Kbps corresponds to the total
+ * TX/RX bytes.
+ * Options.
+ * @Min: 0
+ * @Max: 102400
+ * @Default: 1024
+ *
+ * This ini is used to set the total data_threshold in Kbps corresponds to
+ * the total TX/RX bytes.
+ *
+ * Supported Feature: SAP
+ *
+ * Usage: External
+ *
+ * </ini>
+ */
+
+#define CFG_SAP_PERF_DATA_THRESHOLD \
+CFG_INI_UINT("sap_perf_data_threshold", 0, 102400, 1024, \
+	     CFG_VALUE_OR_DEFAULT, "Set TX/RX bytes threshold value")
+/*
+ * <ini>
+ * sap_traffic_monitoring_time_s - Duration of traffic monitoring in unit of
+ * seconds.
+ * Options.
+ * @Min: 0
+ * @Max: 100
+ * @Default: 1
+ *
+ * This ini is used to set the duration of traffic monitoring in unit of sec.
+ *
+ * Supported Feature: SAP
+ *
+ * Usage: External
+ *
+ * </ini>
+ */
+
+#define CFG_SAP_TRAFFIC_MONITORING_TIME_S \
+CFG_INI_UINT("sap_traffic_monitoring_time_s", 0, 100, 1, \
+	     CFG_VALUE_OR_DEFAULT, "Set duration for traffic monitoring")
+
+/*
+ * <ini>
+ * gEdcaTxopLimit - EDCA TXOP limit in milliseconds
+ * @Min: 0
+ * @Max: 16
+ * @Default: 0
+ *
+ * This ini is used to set the TXOP limit in firmware. The value is
+ * specified in milliseconds. This will be set to zero if feature is disabled.
+ *
+ * Related: None
+ *
+ * Supported Feature: General
+ *
+ * Usage: External
+ *
+ * </ini>
+ */
+#define CFG_EDCA_TXOP_LIMIT \
+CFG_INI_UINT("gEdcaTxopLimit", 0, 16, 0, \
+	     CFG_VALUE_OR_DEFAULT, "TXOP limit in milliseconds")
 
 #define CFG_GENERIC_ALL \
 	CFG(CFG_ENABLE_DEBUG_PACKET_LOG) \
@@ -1383,7 +1463,6 @@ enum wlan_epcs_frame {
 	CFG(CFG_MONITOR_MODE_CONCURRENCY) \
 	CFG(CFG_RF_TEST_MODE_SUPP_ENABLED) \
 	CFG(CFG_RF_MODE_FORCE_PWR_TYPE) \
-	CFG(CFG_EHT_MLO_CRYPTO_OPEN_ALLOW) \
 	CFG_WDS_MODE_ALL \
 	CFG(CFG_TX_RETRY_MULTIPLIER) \
 	CFG(CFG_MGMT_FRAME_HW_TX_RETRY_COUNT) \
@@ -1393,5 +1472,9 @@ enum wlan_epcs_frame {
 	CFG_T2LM_NEGOTIATION_SUPPORTED \
 	CFG_LINK_RECFG_SUPPORTED \
 	CFG_RELAXED_LPI_CONN_POLICY \
-	CFG(CFG_REDUCE_PWR_SCAN_MODE)
+	CFG(CFG_REDUCE_PWR_SCAN_MODE) \
+	CFG(CFG_SAP_PERF_TUNING_ENABLE) \
+	CFG(CFG_SAP_PERF_DATA_THRESHOLD) \
+	CFG(CFG_SAP_TRAFFIC_MONITORING_TIME_S) \
+	CFG(CFG_EDCA_TXOP_LIMIT)
 #endif /* __CFG_MLME_GENERIC_H */

@@ -247,6 +247,11 @@ pld_ipci_get_cpumask_for_wlan_tx_comp_interrupts(struct device *dev,
 {
 }
 
+static inline bool pld_ipci_is_direct_refill_supported(struct device *dev)
+{
+	return false;
+}
+
 static inline
 int pld_ipci_request_bus_bandwidth(struct device *dev, int bandwidth)
 {
@@ -545,6 +550,11 @@ static inline bool pld_ipci_ce_cmn_cfg_supported(struct device *dev)
 }
 #endif
 
+static inline bool pld_ipci_is_direct_refill_supported(struct device *dev)
+{
+	return icnss_get_fw_cap(dev, ICNSS_FW_CAP_DIRECT_REFILL_SUPPORT);
+}
+
 static inline int pld_ipci_exit_power_save(struct device *dev)
 {
 	return icnss_exit_power_save(dev);
@@ -570,7 +580,7 @@ static inline int pld_ipci_mhi_state(struct device *dev)
 	return icnss_get_mhi_state(dev);
 }
 
-#ifdef CONFIG_DT_CPU_MASK_DP_INTR
+#ifdef FEATURE_DT_CPU_MASK_DP_INTR
 static inline void
 pld_ipci_get_cpumask_for_wlan_rx_interrupts(struct device *dev,
 					    unsigned int *cpumask)
@@ -596,7 +606,7 @@ pld_ipci_get_cpumask_for_wlan_tx_comp_interrupts(struct device *dev,
 						 unsigned int *cpumask)
 {
 }
-#endif /* CONFIG_DT_CPU_MASK_DP_INTR */
+#endif /* FEATURE_DT_CPU_MASK_DP_INTR */
 
 static inline
 int pld_ipci_request_bus_bandwidth(struct device *dev, int bandwidth)

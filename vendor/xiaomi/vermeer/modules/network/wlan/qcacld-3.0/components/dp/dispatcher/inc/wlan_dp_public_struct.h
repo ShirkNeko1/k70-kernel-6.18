@@ -156,12 +156,9 @@ struct dp_dhcp_stats {
 
 #define MAX_NUM_TX_QUEUES  QDF_MAX(NDP_NUM_TX_QUEUES, NUM_TX_QUEUES)
 
+/* Use QDF_MAX_AVAILABLE_CPU which caps NR_CPUS to WLAN_MAX_CPUS */
 #ifndef NUM_CPUS
-#ifdef QCA_CONFIG_SMP
-#define NUM_CPUS NR_CPUS
-#else
-#define NUM_CPUS 1
-#endif
+#define NUM_CPUS QDF_MAX_AVAILABLE_CPU
 #endif
 
 /**
@@ -409,7 +406,7 @@ struct dp_tx_rx_stats {
 
 /**
  * struct dp_dhcp_ind - DHCP Start/Stop indication message
- * @dhcp_start: Is DHCP start idication
+ * @dhcp_start: Is DHCP start indication
  * @device_mode: Mode of the device(ex:STA, AP)
  * @intf_mac_addr: MAC address of the interface
  * @peer_mac_addr: MAC address of the connected peer
@@ -504,6 +501,8 @@ typedef struct opaque_hdd_callback_handle *hdd_cb_handle;
  * @BUS_BW_LEVEL_7: vote for level-7 bus bandwidth
  * @BUS_BW_LEVEL_8: vote for level-8 bus bandwidth
  * @BUS_BW_LEVEL_9: vote for level-9 bus bandwidth
+ * @BUS_BW_LEVEL_10: vote for level-10 bus bandwidth (fast)
+ * @BUS_BW_LEVEL_11: vote for level-11 bus bandwidth (supper fast)
  * @BUS_BW_LEVEL_MAX: vote for max level bus bandwidth
  */
 enum bus_bw_level {
@@ -517,6 +516,8 @@ enum bus_bw_level {
 	BUS_BW_LEVEL_7,
 	BUS_BW_LEVEL_8,
 	BUS_BW_LEVEL_9,
+	BUS_BW_LEVEL_10,
+	BUS_BW_LEVEL_11,
 	BUS_BW_LEVEL_MAX,
 };
 
@@ -526,14 +527,16 @@ enum bus_bw_level {
  * enum tput_level - throughput levels
  *
  * @TPUT_LEVEL_NONE: No throughput
- * @TPUT_LEVEL_IDLE: idle throughtput level
+ * @TPUT_LEVEL_IDLE: idle throughput level
  * @TPUT_LEVEL_LOW: low throughput level
- * @TPUT_LEVEL_MEDIUM: medium throughtput level
+ * @TPUT_LEVEL_MEDIUM: medium throughput level
  * @TPUT_LEVEL_HIGH: high throughput level
  * @TPUT_LEVEL_MID_HIGH: mid high throughput level
  * @TPUT_LEVEL_VERY_HIGH: very high throughput level
  * @TPUT_LEVEL_ULTRA_HIGH: ultra high throughput level
  * @TPUT_LEVEL_SUPER_HIGH: super high throughput level
+ * @TPUT_LEVEL_FAST: fast throughput level
+ * @TPUT_LEVEL_SUPER_FAST: super fast throughput level
  * @TPUT_LEVEL_MAX: maximum throughput level
  */
 enum tput_level {
@@ -546,6 +549,8 @@ enum tput_level {
 	TPUT_LEVEL_VERY_HIGH,
 	TPUT_LEVEL_ULTRA_HIGH,
 	TPUT_LEVEL_SUPER_HIGH,
+	TPUT_LEVEL_FAST,
+	TPUT_LEVEL_SUPER_FAST,
 	TPUT_LEVEL_MAX,
 };
 
@@ -644,9 +649,8 @@ union wlan_tp_data {
 
 #define WLAN_DP_STC_UL_TID_INVALID 31
 #define WLAN_DP_STC_UL_TID_MASK 0xFF
-#define WLAN_DP_STC_CLASSIFIED_TAG  0xCAFD0000
 #define WLAN_DP_STC_ENCRYPT_UL_TID(ul_tid) \
-	WLAN_DP_STC_CLASSIFIED_TAG | ((ul_tid) & WLAN_DP_STC_UL_TID_MASK)
+	CDP_STC_CLASSIFIED_TAG | ((ul_tid) & WLAN_DP_STC_UL_TID_MASK)
 
 /*
  * Flow tuple related flags
@@ -687,23 +691,31 @@ struct flow_info {
 	uint32_t flow_label;
 };
 
+#define DP_STC_TXRX_SAMPLES_MAX 5
+#define DP_TXRX_SAMPLES_WINDOW_MAX 2
+#define DP_STC_BURST_STAGE_MAX 2
+
 /*
  * struct wlan_dp_stc_flow_classify_result - Flow classification result
  * @flow_tuple: tuple of the flow which is classified
  * @cookie: cookie/identifier
  * @traffic_type: traffic type classified
  * @ul_tid: Uplink TID id for the flow
+ * @insight_count: Number of insights (0 if no results)
+ * Note: Traffic types are saved for each window individually
+ * (maximum 5 windows) across different sampling stages
+ * @probable_types: Array of probable traffic types
+ * @probabilities: Array of probability scores
  */
 struct wlan_dp_stc_flow_classify_result {
 	struct flow_info flow_tuple;
 	uint32_t cookie;
 	uint8_t traffic_type;
 	uint8_t ul_tid;
+	uint8_t insight_count;
+	uint8_t probable_types[DP_STC_TXRX_SAMPLES_MAX];
+	uint8_t probabilities[DP_STC_TXRX_SAMPLES_MAX];
 };
-
-#define DP_STC_TXRX_SAMPLES_MAX 5
-#define DP_TXRX_SAMPLES_WINDOW_MAX 2
-#define DP_STC_BURST_STAGE_MAX 2
 
 /**
  * struct wlan_dp_stc_txrx_min_max_stats - MIN/MAX stats
@@ -890,7 +902,7 @@ struct wlan_dp_psoc_callbacks {
 						     qdf_netdev_t netdev);
 	void (*dp_get_tx_resource)(uint8_t link_id_id,
 				   struct qdf_mac_addr *mac_addr);
-	void (*dp_get_tsf_time)(qdf_netdev_t netdev, uint64_t input_time,
+	void (*dp_get_tsf_time)(qdf_netdev_t netdev, uint64_t qtime,
 				uint64_t *tsf_time);
 	void (*dp_tsf_timestamp_rx)(hdd_cb_handle ctx, qdf_nbuf_t nbuf);
 
@@ -922,7 +934,7 @@ struct wlan_dp_psoc_callbacks {
 	bool (*dp_is_gratuitous_arp_unsolicited_na)(qdf_nbuf_t nbuf);
 
 	bool (*dp_send_rx_pkt_over_nl)(qdf_netdev_t dev, uint8_t *addr,
-				       qdf_nbuf_t nbuf, bool unecrypted);
+				       qdf_nbuf_t nbuf, bool unencrypted);
 	bool
 	(*wlan_dp_sta_get_dot11mode)(hdd_cb_handle context, qdf_netdev_t netdev,
 				     enum qca_wlan_802_11_mode *dot11_mode);
@@ -1053,24 +1065,11 @@ struct wlan_dp_psoc_nb_ops {
 /**
  * struct wlan_dp_user_config - DP component user config
  * @ipa_enable: IPA enabled/disabled config
- * @arp_connectivity_map: ARP connectiviy map
+ * @arp_connectivity_map: ARP connectivity map
  */
 struct wlan_dp_user_config {
 	bool ipa_enable;
 	uint32_t arp_connectivity_map;
-};
-
-/**
- * struct dp_traffic_end_indication - Traffic end indication
- * @enabled: Feature enabled/disabled config
- * @def_dscp: Default DSCP value in regular packets in traffic
- * @spl_dscp: Special DSCP value to be used by packet to mark
- *            end of data stream
- */
-struct dp_traffic_end_indication {
-	bool enabled;
-	uint8_t def_dscp;
-	uint8_t spl_dscp;
 };
 
 #define DP_SVC_INVALID_ID 0xFF
@@ -1083,6 +1082,10 @@ struct dp_traffic_end_indication {
 #define DP_SVC_FLAGS_SVC_ID			BIT(3)
 #define DP_SVC_FLAGS_TID                        BIT(4)
 #define DP_SVC_FLAGS_MSDU_LOSS_RATE             BIT(5)
+#define DP_SVC_FLAGS_ENABLE_TWT_TRAFFIC_END     BIT(6)
+#define DP_SVC_FLAGS_SVC_TID			BIT(7)
+
+
 
 
 /* struct dp_svc_data - service class node
@@ -1092,6 +1095,7 @@ struct dp_traffic_end_indication {
  * @buffer_latency_tolerance: buffer latency tolarence in ms
  * @app_ind_default_dscp: default dscp
  * @app_ind_special_dscp: special dscp to override with default dscp
+ * @en_twt_end_indication: Enable TWT end indication flag
  */
 struct dp_svc_data {
 	qdf_list_node_t node;
@@ -1105,7 +1109,8 @@ struct dp_svc_data {
 	uint8_t tid;
 	uint32_t msdu_loss_rate;
 #endif
-
+	uint8_t override_tid;
+	bool en_twt_end_indication;
 };
 
 #define DP_FLOW_PRIO_MAX 8
@@ -1203,6 +1208,7 @@ struct dp_haps {
 	bool is_one_shot;
 	uint8_t state;
 	uint8_t vdev_id;
+	uint16_t fail_safe_timeout;
 	struct dp_soc *soc;
 	struct dp_haps_stats stats;
 	qdf_hrtimer_data_t haps_timer;

@@ -114,6 +114,13 @@ do {                                                   \
 	(_tx_desc_pool)->num_free = 0;                 \
 } while (0)
 #endif /* !QCA_LL_TX_FLOW_CONTROL_V2 */
+
+#ifdef QCA_LL_TX_FLOW_CONTROL_V2
+#define dp_tx_desc_pool_num_elem(pool) ((pool)->pool_size)
+#else
+#define dp_tx_desc_pool_num_elem(pool) ((pool)->elem_count)
+#endif
+
 #define MAX_POOL_BUFF_COUNT 10000
 
 #ifdef DP_TX_TRACKING
@@ -822,6 +829,7 @@ dp_tx_desc_alloc(struct dp_soc *soc, uint8_t desc_pool_id,
 			tx_desc = dp_tx_get_desc_flow_pool(pool);
 			tx_desc->pool_id = desc_pool_id;
 			tx_desc->flags = DP_TX_DESC_FLAG_ALLOCATED;
+			tx_desc->tx_info = QDF_TRACE_DEFAULT_TX_INFO;
 			dp_tx_desc_set_magic(tx_desc,
 					     DP_TX_MAGIC_PATTERN_INUSE);
 			is_pause = dp_tx_is_threshold_reached(pool,
@@ -1038,6 +1046,10 @@ static inline struct dp_tx_desc_s *dp_tx_spcl_desc_alloc(struct dp_soc *soc,
 }
 #else /* QCA_AC_BASED_FLOW_CONTROL */
 
+static inline void dp_tx_desc_init_peer_bw(struct dp_tx_desc_s *tx_desc)
+{
+}
+
 static inline bool
 dp_tx_is_threshold_reached(struct dp_tx_desc_pool_s *pool, uint16_t avail_desc)
 {
@@ -1069,6 +1081,7 @@ dp_tx_desc_alloc(struct dp_soc *soc, uint8_t desc_pool_id,
 			tx_desc = dp_tx_get_desc_flow_pool(pool);
 			tx_desc->pool_id = desc_pool_id;
 			tx_desc->flags = DP_TX_DESC_FLAG_ALLOCATED;
+			tx_desc->tx_info = QDF_TRACE_DEFAULT_TX_INFO;
 			dp_tx_desc_set_magic(tx_desc,
 					     DP_TX_MAGIC_PATTERN_INUSE);
 			if (qdf_unlikely(pool->avail_desc < pool->stop_th)) {
@@ -1175,6 +1188,10 @@ dp_tx_desc_thresh_reached(struct cdp_soc_t *soc_hdl, uint8_t vdev_id)
 }
 #else /* QCA_LL_TX_FLOW_CONTROL_V2 */
 
+static inline void dp_tx_desc_init_peer_bw(struct dp_tx_desc_s *tx_desc)
+{
+}
+
 static inline void dp_tx_flow_control_init(struct dp_soc *handle)
 {
 }
@@ -1213,11 +1230,13 @@ void dp_tx_prefetch_desc(struct dp_tx_desc_s *tx_desc)
  * dp_tx_desc_alloc() - Allocate a Software Tx Descriptor from given pool
  * @soc: Handle to DP SoC structure
  * @desc_pool_id: pool id
+ * @nbuf: socket buffer
  *
  * Return: Tx Descriptor or NULL
  */
 static inline struct dp_tx_desc_s *dp_tx_desc_alloc(struct dp_soc *soc,
-						uint8_t desc_pool_id)
+						uint8_t desc_pool_id,
+						qdf_nbuf_t nbuf)
 {
 	struct dp_tx_desc_s *tx_desc = NULL;
 	struct dp_tx_desc_pool_s *pool = NULL;
@@ -1240,6 +1259,7 @@ static inline struct dp_tx_desc_s *dp_tx_desc_alloc(struct dp_soc *soc,
 	dp_tx_prefetch_desc(pool->freelist);
 
 	tx_desc->flags = DP_TX_DESC_FLAG_ALLOCATED;
+	tx_desc->tx_info = QDF_TRACE_DEFAULT_TX_INFO;
 
 	TX_DESC_LOCK_UNLOCK(&pool->lock);
 
@@ -1270,6 +1290,7 @@ static inline struct dp_tx_desc_s *dp_tx_spcl_desc_alloc(struct dp_soc *soc,
 	dp_tx_prefetch_desc(pool->freelist);
 
 	tx_desc->flags = DP_TX_DESC_FLAG_ALLOCATED;
+	tx_desc->tx_info = QDF_TRACE_DEFAULT_TX_INFO;
 	tx_desc->flags |= DP_TX_DESC_FLAG_SPECIAL;
 
 	TX_DESC_LOCK_UNLOCK(&pool->lock);
@@ -1449,8 +1470,10 @@ static inline void dp_tx_desc_update_fast_flag(struct dp_soc *soc,
 					       struct dp_tx_desc_s *desc,
 					       uint8_t allow_fast_comp)
 {
-	if (qdf_likely(!(desc->flags & DP_TX_DESC_FLAG_TO_FW)) &&
-	    qdf_likely(allow_fast_comp))
+	if (qdf_unlikely(desc->flags & DP_TX_DESC_FLAG_TO_FW))
+		return;
+
+	if (qdf_likely(allow_fast_comp))
 		desc->flags |= DP_TX_DESC_FLAG_SIMPLE;
 
 	if (qdf_likely(desc->nbuf->is_from_recycler) &&

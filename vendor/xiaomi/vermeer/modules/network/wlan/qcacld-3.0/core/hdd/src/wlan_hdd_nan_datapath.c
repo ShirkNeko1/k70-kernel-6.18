@@ -28,6 +28,7 @@
 #include <linux/skbuff.h>
 #include <linux/etherdevice.h>
 #include "wlan_hdd_includes.h"
+#include "wlan_hdd_n79_coex.h"
 #include "wlan_hdd_p2p.h"
 #include "osif_sync.h"
 #include "wma_api.h"
@@ -47,6 +48,8 @@
 #include "wlan_dp_ucfg_api.h"
 #include "wlan_hdd_sysfs.h"
 #include "wlan_hdd_stats.h"
+#include <wlan_ipa_ucfg_api.h>
+#include "wlan_hdd_cm_api.h"
 
 /**
  * hdd_nan_datapath_target_config() - Configure NAN datapath features
@@ -989,6 +992,48 @@ int hdd_ndi_delete(uint8_t vdev_id, const char *iface_name,
 	return ret;
 }
 
+#ifdef IPA_NAN_SUPPORT
+/**
+ * hdd_ndi_ipa_event_deliver() - send NDI event to ipa component.
+ * @hdd_ctx: hdd context pointer.
+ * @adapter: adapter context.
+ * @vdev_id: vdev id.
+ * @ipa_event_type: NDI create/delete event.
+ *
+ * Return: void
+ */
+
+static inline void
+hdd_ndi_ipa_event_deliver(struct hdd_context *hdd_ctx,
+			  struct hdd_adapter *adapter,
+			  uint8_t vdev_id,
+			  enum wlan_ipa_wlan_event ipa_event_type)
+{
+	QDF_STATUS status;
+
+	if (!ucfg_ipa_is_enabled())
+		return;
+
+	status = ucfg_ipa_wlan_evt(hdd_ctx->pdev,
+				   adapter->dev,
+				   adapter->device_mode,
+				   vdev_id, false,
+				   ipa_event_type,
+				   adapter->dev->dev_addr,
+				   false);
+	if (status)
+		hdd_err("NAN %d event failed", ipa_event_type);
+}
+#else
+static inline void
+hdd_ndi_ipa_event_deliver(struct hdd_context *hdd_ctx,
+			  struct hdd_adapter *adapter,
+			  uint8_t vdev_id,
+			  enum wlan_ipa_wlan_event ipa_event_type)
+{
+}
+#endif
+
 #define MAX_VDEV_NDP_PARAMS 2
 /* params being sent:
  * wmi_vdev_param_ndp_inactivity_timeout
@@ -1038,9 +1083,11 @@ hdd_ndi_drv_ndi_create_rsp_handler(uint8_t vdev_id,
 			return;
 		}
 
-		os_if_nan_set_ndp_create_transaction_id(vdev, 0);
 		os_if_nan_set_ndi_state(vdev, NAN_DATA_NDI_CREATED_STATE);
 		hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_NAN_ID);
+
+		/* N79 coex: NDI vdev is up — apply 2x2 if on 5 GHz */
+		hdd_n79_coex_nan_update(hdd_ctx->psoc, vdev_id, true);
 
 		wlan_hdd_netif_queue_control(adapter,
 					WLAN_START_ALL_NETIF_QUEUE_N_CARRIER,
@@ -1077,6 +1124,9 @@ hdd_ndi_drv_ndi_create_rsp_handler(uint8_t vdev_id,
 							     setparam, index);
 		if (QDF_IS_STATUS_ERROR(status))
 			hdd_err("failed to send vdev set params");
+
+		hdd_ndi_ipa_event_deliver(hdd_ctx, adapter,
+					  vdev_id, WLAN_IPA_AP_CONNECT);
 	} else {
 		hdd_alert("NDI interface creation failed with reason %d",
 			ndi_rsp->reason /* create_reason */);
@@ -1090,6 +1140,14 @@ hdd_ndi_drv_ndi_create_rsp_handler(uint8_t vdev_id,
 			      &roam_info->bssid,
 			      roam_info->fAuthRequired);
 
+	vdev = hdd_objmgr_get_vdev_by_user(link_info, WLAN_OSIF_NAN_ID);
+	if (!vdev) {
+		qdf_mem_free(roam_info);
+		hdd_err("vdev is NULL");
+		return;
+	}
+	hdd_configure_wow_commands(vdev, hdd_ctx);
+	hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_NAN_ID);
 error:
 	qdf_mem_free(roam_info);
 }
@@ -1144,8 +1202,14 @@ void hdd_ndi_drv_ndi_delete_rsp_handler(uint8_t vdev_id)
 	 * For NAN Data interface, the close session results in the final
 	 * indication to the userspace
 	 */
-	if (adapter->device_mode == QDF_NDI_MODE)
+	if (adapter->device_mode == QDF_NDI_MODE) {
+		/* N79 coex: NDI vdev is going down — clear 2x2 constraint */
+		hdd_n79_coex_nan_update(hdd_ctx->psoc, vdev_id, false);
+		hdd_ndi_ipa_event_deliver(hdd_ctx, adapter,
+					  vdev_id,
+					  WLAN_IPA_AP_DISCONNECT);
 		hdd_ndp_session_end_handler(adapter);
+	}
 
 	complete(&adapter->disconnect_comp_var);
 }

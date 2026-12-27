@@ -9,6 +9,9 @@
 
 #include <linux/cma.h>
 #include <linux/iommu.h>
+#if IS_ENABLED(CONFIG_QCOM_IOMMU_UTIL)
+#include <linux/qcom-iommu-util.h>
+#endif
 #include <linux/mhi.h>
 #if IS_ENABLED(CONFIG_MHI_BUS_MISC)
 #include <linux/mhi_misc.h>
@@ -18,7 +21,6 @@
 #endif
 #include <linux/of_reserved_mem.h>
 #include <linux/pci.h>
-#include <linux/soc/qcom/vermeer_pcie.h>
 #include <linux/sched_clock.h>
 #include <linux/version.h>
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 2, 0))
@@ -27,6 +29,8 @@
 
 
 #include "main.h"
+
+#define CNSS_BDF_MAP_FILE     "wlan_pci_subsys_bdf_map.ini"
 
 #define PM_OPTIONS_DEFAULT		0
 #define PCI_LINK_DOWN			0
@@ -115,6 +119,29 @@ struct cnss_misc_reg {
 	u32 val;
 };
 
+struct cnss_sw_reset_reg_params {
+	unsigned int pcie_txvecdb;
+	unsigned int pcie_txvecstatus;
+	unsigned int pcie_rxvecdb;
+	unsigned int pcie_rxvecstatus;
+	unsigned int pcie_parf_ltssm;
+	unsigned int ltssm_value;
+	unsigned int gcc_pcie_hot_rst;
+	unsigned int gcc_pcie_hot_rst_val;
+	unsigned int pcie_int_all_clear;
+	unsigned int pcie_int_clear_all;
+	unsigned int wlaon_qfprom_pwr_ctrl_reg;
+	unsigned int qfprom_pwr_ctrl_vdd4blow_mask;
+	unsigned int wlaon_warm_sw_entry;
+	unsigned int wlaon_soc_reset_cause_reg;
+	unsigned int pcie_q6_cookie_addr;
+	unsigned int pcie_soc_global_reset;
+	unsigned int pcie_soc_global_reset_v;
+	unsigned int mhistatus;
+	unsigned int mhictrl;
+	unsigned int mhictrl_reset_mask;
+};
+
 struct cnss_pm_stats {
 	atomic_t runtime_get;
 	atomic_t runtime_put;
@@ -135,6 +162,11 @@ struct cnss_pci_data {
 	const struct pci_device_id *pci_device_id;
 	u32 device_id;
 	u16 revision_id;
+	u16 pci_vendor_id;
+	u16 pci_subsystem_vendor;
+	u16 pci_subsystem_device;
+	u32 pcie_board_id;
+	bool pcie_board_id_valid;
 	u64 dma_bit_mask;
 	struct cnss_wlan_driver *driver_ops;
 	u8 pci_link_state;
@@ -176,37 +208,13 @@ struct cnss_pci_data {
 	struct timer_list boot_debug_timer;
 	struct delayed_work time_sync_work;
 	u8 disable_pc;
-	bool vermeer_rc0;
-	bool vermeer_m3_reported;
-	raw_spinlock_t vermeer_mhi_io_lock;
-	bool vermeer_mhi_waking;
-#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
-	u32 vermeer_chdb, vermeer_erdb;
-	bool vermeer_db_active;
-	u8 vermeer_db_count;
-	u8 vermeer_db_seq[32];
-#endif
-	bool vermeer_mhi_stopping;
-	bool vermeer_dma_pending;
-	bool vermeer_isolated_sleep;
-	bool vermeer_host_stopped;
-	unsigned int vermeer_l1_users;
-	atomic_t vermeer_ecam_wakes;
-	unsigned int vermeer_force_wakes; /* mhi_ctrl->pm_lock */
-	struct completion vermeer_force_idle;
-	atomic_t vermeer_fw_fault;
-	struct completion vermeer_l1_idle;
-#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
-	struct vermeer_pcie_wake vermeer_l1_wake;
-#endif
-	bool vermeer_sync_pending;
-	bool vermeer_skip_m3;
 	struct mutex bus_lock; /* mutex for suspend and resume bus */
 	struct cnss_pci_debug_reg *debug_reg;
 	struct cnss_misc_reg *wcss_reg;
 	struct cnss_misc_reg *pcie_reg;
 	struct cnss_misc_reg *wlaon_reg;
 	struct cnss_misc_reg *syspm_reg;
+	const struct cnss_sw_reset_reg_params *reset_regs;
 	unsigned long misc_reg_dev_mask;
 	u8 iommu_geometry;
 	bool drv_supported;
@@ -243,6 +251,20 @@ struct rddm_header {
 	u32 version;
 	u32 header_size;
 	struct rddm_table_info table_info[MAX_RDDM_TABLE_SIZE];
+};
+
+/**
+ * struct file_info - keeping track of file info while traversing the rddm
+ * table header
+ * @file_offset - current file offset
+ * @seg_idx - mhi buf seg array index
+ * @rem_seg_len - remaining length of the segment containing current file
+ */
+struct file_info {
+	u8 *file_offset;
+	u32 file_size;
+	u32 seg_idx;
+	u32 rem_seg_len;
 };
 
 static inline void cnss_set_pci_priv(struct pci_dev *pci_dev, void *data)
@@ -323,6 +345,7 @@ int cnss_pci_load_tme_patch(struct cnss_pci_data *pci_priv);
 int cnss_pci_load_tme_opt_file(struct cnss_pci_data *pci_priv,
 				enum wlfw_tme_lite_file_type_v01 file);
 int cnss_pci_load_m3(struct cnss_pci_data *pci_priv);
+int cnss_pci_lookup_board_id(struct cnss_pci_data *pci_priv, u32 *board_id);
 void cnss_pci_free_blob_mem(struct cnss_pci_data *pci_priv);
 int cnss_pci_load_aux(struct cnss_pci_data *pci_priv);
 int cnss_pci_handle_dev_sol_irq(struct cnss_pci_data *pci_priv);
@@ -377,6 +400,8 @@ int cnss_pcie_is_device_down(struct cnss_pci_data *pci_priv);
 int cnss_pci_shutdown_cleanup(struct cnss_pci_data *pci_priv);
 int cnss_pci_suspend_bus(struct cnss_pci_data *pci_priv);
 int cnss_pci_resume_bus(struct cnss_pci_data *pci_priv);
+int cnss_pci_reg_read(struct cnss_pci_data *pci_priv, u32 offset, u32 *val);
+int cnss_pci_reg_write(struct cnss_pci_data *pci_priv, u32 offset, u32 val);
 int cnss_pci_debug_reg_read(struct cnss_pci_data *pci_priv, u32 offset,
 			    u32 *val, bool raw_access);
 int cnss_pci_debug_reg_write(struct cnss_pci_data *pci_priv, u32 offset,
@@ -400,5 +425,12 @@ int cnss_pci_get_user_msi_assignment(struct cnss_pci_data *pci_priv,
 				     u32 *base_vector);
 void cnss_register_iommu_fault_handler_irq(struct cnss_pci_data *pci_priv);
 void cnss_pci_start_xdump_timer(struct cnss_pci_data *pci_priv);
+int cnss_pci_get_msi_address(struct cnss_pci_data *pci_priv, u32 *msi_addr_low,
+			     u32 *msi_addr_high);
 void cnss_pci_notify_mhi_error(struct cnss_pci_data *pci_priv);
+int cnss_pci_save_rddm_seg(struct cnss_pci_data *pci_priv);
+int cnss_pci_restore_rddm_seg(struct cnss_pci_data *pci_priv);
+u8 **cnss_pci_collect_rddm_seg_info(struct cnss_pci_data *pci_priv,
+				    u32 *rddm_entries,
+				    u32 *rddm_seg_len);
 #endif /* _CNSS_PCI_H */

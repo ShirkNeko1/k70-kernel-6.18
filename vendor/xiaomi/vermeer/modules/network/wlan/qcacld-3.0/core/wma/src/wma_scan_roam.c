@@ -183,10 +183,11 @@ QDF_STATUS wma_update_channel_list(WMA_HANDLE handle,
 		wma_handle->saved_chan.ch_freq_list[i] =
 					chan_list->chanParam[i].freq;
 
-		if (chan_list->chanParam[i].dfsSet) {
-			chan_p->is_chan_passive = 1;
+		if (chan_list->chanParam[i].dfsSet)
 			chan_p->dfs_set = 1;
-		}
+
+		if (chan_list->chanParam[i].is_passive)
+			chan_p->is_chan_passive = 1;
 
 		if (chan_list->chanParam[i].nan_disabled)
 			chan_p->nan_disabled = 1;
@@ -211,6 +212,9 @@ QDF_STATUS wma_update_channel_list(WMA_HANDLE handle,
 
 		if (chan_list->eht_en)
 			chan_p->allow_eht = 1;
+
+		if (chan_list->uhr_en)
+			chan_p->allow_uhr = 1;
 
 		if (chan_list->chanParam[i].half_rate)
 			chan_p->half_rate = 1;
@@ -299,6 +303,7 @@ cm_handle_auth_offload(struct auth_offload_event *auth_event)
 	wlan_cm_set_sae_auth_ta(mac_ctx->pdev,
 				auth_event->vdev_id,
 				auth_event->ta);
+	wlan_set_log_instance_id(mac_ctx->pdev, auth_event->vdev_id);
 
 	wlan_cm_store_mlo_roam_peer_address(mac_ctx->pdev, auth_event);
 
@@ -682,6 +687,52 @@ wma_delete_all_peers(tp_wma_handle wma,
 	return wma_delete_bss_peer(wma, vdev_id);
 }
 #endif
+
+/**
+ * wma_roam_set_peer_ap_max_ch_width() - set peer max bw after roam peer create
+ * @wma: WMA handle
+ * @vdev_id: VDEV id
+ * @peer_mac: Peer MAC address
+ * @add_bss_params: Roam add bss params containing staContext params
+ *
+ * During FT roaming, the peer is created in WMA after roam sync. PE stores
+ * AP max channel width in add_bss_params->staContext.ap_max_ch_width while
+ * preparing add bss. This helper fetches the created peer and updates its
+ * ap_max_ch_width via wlan_peer_set_ap_max_ch_width().
+ *
+ * Return: None
+ */
+static void wma_roam_set_peer_ap_max_ch_width(tp_wma_handle wma,
+					      struct bss_params *add_bss_params)
+{
+	struct wlan_objmgr_peer *peer;
+	enum phy_ch_width ap_max_ch_width;
+	uint8_t vdev_id;
+	uint8_t peer_mac[QDF_MAC_ADDR_SIZE];
+
+	if (!wma || !wma->psoc || !add_bss_params)
+		return;
+
+	qdf_mem_copy(peer_mac, add_bss_params->bssId, QDF_MAC_ADDR_SIZE);
+
+	vdev_id = add_bss_params->staContext.smesessionId;
+	ap_max_ch_width = add_bss_params->staContext.ap_max_ch_width;
+
+	peer = wlan_objmgr_get_peer_by_mac(wma->psoc, peer_mac,
+					   WLAN_LEGACY_WMA_ID);
+	if (!peer) {
+		wma_debug("Peer not found for ap_max_ch_width update vdev %d "
+			  QDF_MAC_ADDR_FMT,
+			  vdev_id, QDF_MAC_ADDR_REF(peer_mac));
+		return;
+	}
+
+	wlan_peer_set_ap_max_ch_width(peer, ap_max_ch_width);
+	wma_debug("Set peer ap_max_ch_width=%d vdev %d " QDF_MAC_ADDR_FMT,
+		  ap_max_ch_width, vdev_id, QDF_MAC_ADDR_REF(peer_mac));
+	wlan_objmgr_peer_release_ref(peer, WLAN_LEGACY_WMA_ID);
+}
+
 /**
  * wma_roam_update_vdev() - Update the STA and BSS
  * @wma: Global WMA Handle
@@ -706,7 +757,6 @@ wma_roam_update_vdev(tp_wma_handle wma,
 	QDF_STATUS status = QDF_STATUS_SUCCESS;
 
 	vdev_id = roamed_vdev_id;
-	wma->interfaces[vdev_id].nss = roam_synch_ind_ptr->nss;
 
 	/* update channel width */
 	wma->interfaces[vdev_id].chan_width = roam_synch_ind_ptr->chan_width;
@@ -798,12 +848,18 @@ wma_roam_update_vdev(tp_wma_handle wma,
 					   WLAN_CRYPTO_PARAM_CIPHER_CAP);
 	wma_set_peer_ucast_cipher(mac_addr.bytes, uc_cipher,
 				  cipher_cap);
+	wma_roam_set_peer_ap_max_ch_width(wma,
+					  roam_synch_ind_ptr->add_bss_params);
 	wma_add_bss_lfr3(wma, roam_synch_ind_ptr->add_bss_params);
 	wma_add_sta(wma, add_sta_params);
 	qdf_mem_copy(bssid, mac_addr.bytes,
 		     QDF_MAC_ADDR_SIZE);
 	lim_fill_roamed_peer_twt_caps(wma->mac_context, vdev_id,
 				      roam_synch_ind_ptr);
+	if (roam_synch_ind_ptr->auth_status == ROAM_AUTH_STATUS_AUTHENTICATED)
+		wlan_peer_set_key_install_flag(wma->psoc,
+					       roam_synch_ind_ptr->bssid.bytes,
+					       true);
 end:
 	qdf_mem_free(add_sta_params);
 	return status;
@@ -1673,7 +1729,7 @@ int wma_extscan_hotlist_match_event_handler(void *handle,
 		return -EINVAL;
 	}
 	if (numap > param_buf->num_hotlist_match) {
-		wma_err("Invalid no of total enteries %d", numap);
+		wma_err("Invalid no of total entries %d", numap);
 		return -EINVAL;
 	}
 	if (numap > WMA_EXTSCAN_MAX_HOTLIST_ENTRIES) {
@@ -2679,14 +2735,24 @@ void wma_roam_better_ap_handler(tp_wma_handle wma, uint32_t vdev_id)
  *
  * Return: None
  */
-static void wma_invalid_roam_reason_handler(tp_wma_handle wma_handle,
-					    uint32_t vdev_id,
-					    enum cm_roam_notif notif)
+static void
+wma_invalid_roam_reason_handler(tp_wma_handle wma_handle,
+				struct roam_offload_roam_event *roam_event,
+				enum cm_roam_notif notif)
 {
 	struct roam_offload_synch_ind *roam_synch_data;
 	enum sir_roam_op_code op_code;
+	uint32_t vdev_id;
 
-	if (notif == CM_ROAM_NOTIF_ROAM_START) {
+	if (!roam_event) {
+		wma_err("roam_event is NULL");
+		return;
+	}
+
+	vdev_id = roam_event->vdev_id;
+
+	if (notif == CM_ROAM_NOTIF_ROAM_START ||
+	    notif == CM_ROAM_NOTIF_ROAM_SMD_START) {
 		op_code = SIR_ROAMING_START;
 	} else if (notif == CM_ROAM_NOTIF_ROAM_ABORT) {
 		op_code = SIR_ROAMING_ABORT;
@@ -2700,29 +2766,40 @@ static void wma_invalid_roam_reason_handler(tp_wma_handle wma_handle,
 		return;
 
 	roam_synch_data->roamed_vdev_id = vdev_id;
-	if (notif != CM_ROAM_NOTIF_ROAM_START)
+	if (notif != CM_ROAM_NOTIF_ROAM_START &&
+	    notif != CM_ROAM_NOTIF_ROAM_SMD_START)
 		wma_handle->pe_roam_synch_cb(wma_handle->mac_context,
 					     roam_synch_data->roamed_vdev_id,
 					     roam_synch_data, 0, op_code);
 
-	if (notif == CM_ROAM_NOTIF_ROAM_START)
-		cm_fw_roam_start_req(wma_handle->psoc, vdev_id);
+	if (notif == CM_ROAM_NOTIF_ROAM_START ||
+	    notif == CM_ROAM_NOTIF_ROAM_SMD_START)
+		cm_fw_roam_start_req(wma_handle->psoc, roam_event);
 	else
-		cm_fw_roam_abort_req(wma_handle->psoc, vdev_id);
+		cm_fw_roam_abort_req(wma_handle->psoc, vdev_id, roam_event);
 
 	qdf_mem_free(roam_synch_data);
 }
 
-void cm_invalid_roam_reason_handler(uint32_t vdev_id, enum cm_roam_notif notif,
+void cm_invalid_roam_reason_handler(struct roam_offload_roam_event *roam_event,
+				    enum cm_roam_notif notif,
 				    uint32_t reason)
 {
 	tp_wma_handle wma_handle = cds_get_context(QDF_MODULE_ID_WMA);
+	uint32_t vdev_id;
 
 	if (!wma_handle) {
 		QDF_ASSERT(0);
 		return;
 	}
-	wma_invalid_roam_reason_handler(wma_handle, vdev_id, notif);
+
+	if (!roam_event) {
+		wma_err("roam_event is NULL");
+		return;
+	}
+
+	vdev_id = roam_event->vdev_id;
+	wma_invalid_roam_reason_handler(wma_handle, roam_event, notif);
 
 	if (notif == CM_ROAM_NOTIF_SCAN_START ||
 	    notif == CM_ROAM_NOTIF_SCAN_END)
@@ -2734,9 +2811,11 @@ void cm_invalid_roam_reason_handler(uint32_t vdev_id, enum cm_roam_notif notif,
 
 static void
 wma_handle_roam_reason_invoke_roam_fail(tp_wma_handle wma_handle,
-					uint8_t vdev_id, uint32_t notif_params)
+					uint8_t vdev_id,
+					uint32_t roam_invoke_fail_status)
 {
 	struct roam_offload_synch_ind *roam_synch_data;
+	bool is_disconnect_required = true;
 
 	roam_synch_data = qdf_mem_malloc(sizeof(*roam_synch_data));
 	if (!roam_synch_data)
@@ -2744,9 +2823,22 @@ wma_handle_roam_reason_invoke_roam_fail(tp_wma_handle wma_handle,
 
 	lim_sae_auth_cleanup_retry(wma_handle->mac_context, vdev_id);
 	roam_synch_data->roamed_vdev_id = vdev_id;
-	cm_fw_roam_invoke_fail(wma_handle->psoc, vdev_id);
+
+	if (roam_invoke_fail_status == WMI_ROAM_INVOKE_STATUS_SUSTAIN_CONN) {
+		/*
+		 * Retain the current connection for some roam invoke failures
+		 * like ML Self roaming to different links
+		 */
+		is_disconnect_required = false;
+		wma_debug("vdev:%d Roam invoke failed - Sustain connection",
+			  vdev_id);
+	}
+
+	cm_fw_roam_invoke_fail(wma_handle->psoc, vdev_id,
+			       is_disconnect_required);
+
 	wlan_cm_update_roam_states(wma_handle->psoc, vdev_id,
-				   notif_params,
+				   roam_invoke_fail_status,
 				   ROAM_INVOKE_FAIL_REASON);
 	qdf_mem_free(roam_synch_data);
 }
@@ -2830,6 +2922,12 @@ wma_update_pdev_hw_mode_trans_ind(tp_wma_handle wma,
 				  struct cm_hw_mode_trans_ind *trans_ind)
 {
 	uint32_t i;
+
+	if (!trans_ind ||
+	    trans_ind->num_vdev_mac_entries > MAX_VDEV_SUPPORTED) {
+		wma_err("Inval trans_ind param");
+		return;
+	}
 
 	/* Store the vdev-mac map in WMA and send to policy manager */
 	for (i = 0; i < trans_ind->num_vdev_mac_entries; i++)
@@ -3269,13 +3367,13 @@ void cm_update_phymode_on_roam(uint8_t vdev_id,
 					   &wma->interfaces[vdev_id]);
 	}
 }
+#endif
 
 enum wlan_phymode
 wlan_cm_fw_to_host_phymode(WMI_HOST_WLAN_PHY_MODE phymode)
 {
 	return wma_fw_to_host_phymode(phymode);
 }
-#endif
 
 QDF_STATUS
 wlan_update_peer_phy_mode(struct wlan_channel *des_chan,

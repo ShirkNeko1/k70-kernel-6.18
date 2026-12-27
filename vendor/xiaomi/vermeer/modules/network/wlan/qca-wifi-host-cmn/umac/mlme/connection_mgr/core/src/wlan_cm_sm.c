@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2015,2020-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -22,6 +22,7 @@
 #include "wlan_cm_main_api.h"
 #include "wlan_cm_sm.h"
 #include "wlan_cm_roam_sm.h"
+#include "wlan_smd_roam.h"
 
 void cm_set_state(struct cnx_mgr *cm_ctx, enum wlan_cm_sm_state state)
 {
@@ -95,6 +96,7 @@ static bool cm_state_init_event(void *ctx, uint16_t event,
 {
 	struct cnx_mgr *cm_ctx = ctx;
 	bool event_handled = true;
+	struct cm_req *roam_cm_req;
 	QDF_STATUS status;
 
 	switch (event) {
@@ -153,6 +155,28 @@ static bool cm_state_init_event(void *ctx, uint16_t event,
 			 */
 			event_handled = false;
 		}
+		break;
+	case WLAN_CM_SM_EV_ROAM_START:
+		/**
+		 * Handle ROAM_START in INIT state for cross-vdev roaming.
+		 * This occurs when roaming is initiated on a vdev that is
+		 * not currently connected (e.g., vdev-0 connected, vdev-1 idle,
+		 * and FW decides to roam using vdev-1).
+		 */
+		status = cm_prepare_roam_cmd(cm_ctx, &roam_cm_req,
+					     CM_ROAMING_FW, data);
+		if (QDF_IS_STATUS_ERROR(status)) {
+			mlme_err("CM vdev %d: Failed to prepare roam cmd in INIT state",
+				 wlan_vdev_get_id(cm_ctx->vdev));
+			event_handled = false;
+			break;
+		}
+
+		/* Transition from INIT to ROAMING state */
+		cm_sm_transition_to(cm_ctx, WLAN_CM_S_ROAMING);
+		cm_sm_deliver_event_sync(cm_ctx, event,
+					 sizeof(*roam_cm_req),
+					 roam_cm_req);
 		break;
 	case WLAN_CM_SM_EV_ROAM_SYNC:
 		/**
@@ -254,6 +278,17 @@ static void cm_state_connected_entry(void *ctx)
 	struct cnx_mgr *cm_ctx = ctx;
 
 	cm_sm_state_update(cm_ctx, WLAN_CM_S_CONNECTED, WLAN_CM_SS_IDLE);
+
+	/*
+	 * T4: If SMD roaming is active AND this vdev is the assoc vdev,
+	 * enter SMD_ROAM_SYNC instead of IDLE. The vdev is connected on the
+	 * new AP but old-link cleanup is still pending (EV_SMD_EXEC_COMPLETE
+	 * will drive it). Blocks RSO state changes, link reconfig, and new
+	 * roam triggers until cleanup completes.
+	 */
+	if (wlan_vdev_mlme_is_assoc_sta_vdev(cm_ctx->vdev) &&
+	    smd_is_roaming_in_progress(cm_ctx->vdev))
+		cm_sm_transition_to(cm_ctx, WLAN_CM_SS_SMD_ROAM_SYNC);
 }
 
 /**
@@ -293,7 +328,8 @@ bool cm_handle_fw_roam_connected_event(struct cnx_mgr *cm_ctx, uint16_t event,
 		break;
 	case WLAN_CM_SM_EV_ROAM_START:
 		status = cm_prepare_roam_cmd(cm_ctx, &roam_cm_req,
-					     CM_ROAMING_FW);
+					     CM_ROAMING_FW,
+					     data);
 		if (QDF_IS_STATUS_ERROR(status)) {
 			event_handled = false;
 			break;
@@ -304,7 +340,7 @@ bool cm_handle_fw_roam_connected_event(struct cnx_mgr *cm_ctx, uint16_t event,
 		break;
 	case WLAN_CM_SM_EV_ROAM_SYNC:
 		status = cm_prepare_roam_cmd(cm_ctx, &roam_cm_req,
-					     CM_ROAMING_FW);
+					     CM_ROAMING_FW, NULL);
 		if (QDF_IS_STATUS_ERROR(status)) {
 			event_handled = false;
 			break;
@@ -1213,6 +1249,16 @@ struct wlan_sm_state_info cm_sm_info[] = {
 		cm_subst_idle_due_to_link_switch_event
 	},
 	{
+		(uint8_t)WLAN_CM_SS_SMD_ROAM_SYNC,
+		(uint8_t)WLAN_CM_S_CONNECTED,
+		(uint8_t)WLAN_SM_ENGINE_STATE_NONE,
+		false,
+		"SMD_ROAM_SYNC",
+		cm_subst_smd_roam_sync_entry,
+		cm_subst_smd_roam_sync_exit,
+		cm_subst_smd_roam_sync_event
+	},
+	{
 		(uint8_t)WLAN_CM_SS_MAX,
 		(uint8_t)WLAN_SM_ENGINE_STATE_NONE,
 		(uint8_t)WLAN_SM_ENGINE_STATE_NONE,
@@ -1264,6 +1310,7 @@ static const char *cm_sm_event_names[] = {
 	"EV_HO_ROAM_DISCONNECT_DONE",
 	"EV_RSO_STOP_RSP",
 	"EV_BEARER_SWITCH_COMPLETE",
+	"EV_SMD_EXEC_COMPLETE",
 };
 
 enum wlan_cm_sm_state cm_get_state(struct cnx_mgr *cm_ctx)

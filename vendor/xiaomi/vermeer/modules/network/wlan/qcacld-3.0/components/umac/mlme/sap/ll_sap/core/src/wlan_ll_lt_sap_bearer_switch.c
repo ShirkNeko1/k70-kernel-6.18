@@ -89,6 +89,11 @@ bool __ll_lt_sap_is_bs_req_valid(struct wlan_bearer_switch_request *bs_req,
 		return false;
 	}
 
+	if (bs_req->req_type == WLAN_BS_REQ_INVALID) {
+		ll_sap_err("Invalid request type %d", bs_req->req_type);
+		return false;
+	}
+
 	if (bs_req->source >= BEARER_SWITCH_REQ_MAX) {
 		ll_sap_nofl_err("Invalid source %d in BS_SM request",
 				bs_req->source);
@@ -694,12 +699,33 @@ bs_wlan_request_timeout_cb(void *user_data)
 	struct bearer_switch_info *bs_ctx = user_data;
 	struct wlan_bearer_switch_request *bs_req = NULL;
 	QDF_STATUS status;
+	bool cu_greater_than_th;
+	uint8_t vdev_id = wlan_vdev_get_id(bs_ctx->vdev);
+	struct wlan_objmgr_psoc *psoc;
+	uint32_t unused_cu;
 
-	ll_sap_debug("BS_SM bs_wlan_request_timer Timeout, vdev %d total ref count %d",
-		     wlan_vdev_get_id(bs_ctx->vdev),
-		     qdf_atomic_read(&bs_ctx->total_ref_count));
+	psoc = wlan_vdev_get_psoc(bs_ctx->vdev);
+	if (!psoc) {
+		ll_sap_err("vdev %d PSOC is NULL", vdev_id);
+		return;
+	}
 
-	if (qdf_atomic_read(&bs_ctx->total_ref_count)) {
+	unused_cu = ll_sap_get_cur_freq_unused_cu(psoc, vdev_id);
+
+	ll_sap_debug("vdev %d: BS_SM bs_wlan_request_timer Timeout, CU %d",
+		     vdev_id, unused_cu);
+
+	cu_greater_than_th =
+			wlan_ll_sap_is_cur_cu_greater_than_th(psoc, vdev_id);
+
+	/*
+	 * If some module has requested for non wlan or cu is greter than
+	 * threshold during the timer, avoid moving bearer to wlan.
+	 */
+	if (qdf_atomic_read(&bs_ctx->total_ref_count) || cu_greater_than_th) {
+		ll_sap_info("vdev %d: Flush wlan req, as nonwlan ref count is %d or cu is %d",
+			    vdev_id, qdf_atomic_read(&bs_ctx->total_ref_count),
+			    unused_cu);
 		/*
 		 * Remove switch to wlan request from the cache list if
 		 * it was cached
@@ -1237,7 +1263,7 @@ ll_lt_sap_handle_bs_to_non_wlan_in_wlan_state(
  * @bs_req: Bearer switch request
  *
  * This scenario is possible if already switch to wlan is
- * requested and FW initiated swith to non wlan followed by switch to wlan.
+ * requested and FW initiated switch to non wlan followed by switch to wlan.
  * In such case release the ref count if ref taken by the requester
  *
  * Return: None
@@ -1994,7 +2020,8 @@ ll_lt_sap_request_for_audio_transport_switch(
 		return QDF_STATUS_SUCCESS;
 	} else if (req_type == WLAN_BS_REQ_TO_WLAN) {
 		uint32_t coch_int_thrsld =
-			wlan_dcs_get_trnsprt_switch_rjt_th_cu(psoc, pdev_id);
+			wlan_dcs_get_trnsprt_switch_rjt_th_cu(
+					psoc, wlan_vdev_get_id(vdev));
 		QDF_TIMER_STATE timer_state =
 			qdf_mc_timer_get_current_state(
 				&bearer_switch_ctx->bs_wlan_request_timer);

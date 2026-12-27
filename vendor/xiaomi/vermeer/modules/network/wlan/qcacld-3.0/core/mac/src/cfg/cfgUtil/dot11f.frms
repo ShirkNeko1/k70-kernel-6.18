@@ -493,6 +493,11 @@ FF count (1)
     count, 1;
 }
 
+FF Type (1)                               // IEEE 802.11bn D1.3 UHR action type
+{
+    type, 1;
+}
+
 IE addba_extn_element(EID_ADDBA_EXTN_ELEMENT)
 {
     {
@@ -1469,7 +1474,7 @@ IE RSN (EID_RSN)                          // 7.3.2.25
     OPTIONAL RSN_Cap[2];
     // Finally, the IE may contain zero or more PMKIDs:
     OPTIONAL pmkid_count, 2;
-    pmkid[16][0..4] COUNTIS pmkid_count;
+    pmkid[16][0..11] COUNTIS pmkid_count;
     OPTIONAL gp_mgmt_cipher_suite[4];
 }
 
@@ -2937,6 +2942,7 @@ const TLV_HE_DL_MUMIMO_SUPPP_ATTR_ID      = 8;
 const TLV_HE_MCS_11_12_ATTR_ID            = 9;
 const TLV_EDCA_PIFS_PARAM_ATTR_ID         = 13;
 const TLV_ECSA_TARGET_TSF_INFO_ATTR_ID    = 14;
+const TLV_TARGET_CCK_SUPPORT_ATTR_ID      = 15;
 
 TLV qcn_version(TLV_VERSION_ATTR_ID) ( 1 : 1 ) LSB
 {
@@ -2998,6 +3004,15 @@ TLV ecsa_target_tsf_info_attr (TLV_ECSA_TARGET_TSF_INFO_ATTR_ID) ( 1 : 1 ) LSB
     target_tsf, 8;
 }
 
+TLV target_cck_support_attr (TLV_TARGET_CCK_SUPPORT_ATTR_ID) ( 1 : 1 ) LSB
+{
+  {
+	target_cck_rx_supp_5g: 1;
+	target_cck_tx_supp_5g: 1;
+	target_cck_unused: 6;
+  }
+}
+
 MULTIIE qcn_ie (EID_VENDOR_SPECIFIC) OUI ( 0x8C, 0xFD, 0xF0, 0x01 )
 {
    OPTIONALTLV qcn_version;
@@ -3011,6 +3026,7 @@ MULTIIE qcn_ie (EID_VENDOR_SPECIFIC) OUI ( 0x8C, 0xFD, 0xF0, 0x01 )
    OPTIONALTLV he_mcs13_attr;
    OPTIONALTLV edca_pifs_param_attr;
    OPTIONALTLV ecsa_target_tsf_info_attr;
+   OPTIONALTLV target_cck_support_attr;
 }
 
 IE esp_information (EID_EXTN_ID_ELEMENT) OUI ( 0x0B )
@@ -3721,6 +3737,23 @@ IE reg_connect (EID_EXTN_ID_ELEMENT) OUI (0x89)
     }
 }
 
+IE uhr_cap (EID_EXTN_ID_ELEMENT) OUI (0x98)
+{
+    data[11..18];
+}
+
+IE uhr_op (EID_EXTN_ID_ELEMENT) OUI (0x97)
+{
+    data[2];
+}
+
+// IEEE 802.11bn D1.3 Section 9.4.2.357 - SMD BSS Transition Parameters
+// Element ID = 255 (extended), Extension ID = 0x9B (155)
+IE smd_bss_trans_params (EID_EXTN_ID_ELEMENT) OUI (0x9B)
+{
+    data[1..256];
+}
+
 /////////////////////////////////////////////////////////////////////////////
 //                                MULTIIEs                                 //
 /////////////////////////////////////////////////////////////////////////////
@@ -4148,6 +4181,7 @@ FRAME Beacon                              // C.f. Sec. 7.2.3.1
     OPTIE  eht_op;
     OPTIE  mlo_ie;
     OPTIE  t2lm_ie[0..2];
+    OPTIE  uhr_op;
 
     OPTIE  WPA;
     OPTIE  WMMInfoAp;
@@ -4254,6 +4288,7 @@ FRAME Beacon2
     OPTIE  eht_op;
     OPTIE  mlo_ie;
     OPTIE  t2lm_ie[0..2];
+    OPTIE  uhr_op;
 
     OPTIE  WPA;
     OPTIE  WMMInfoAp;
@@ -4334,6 +4369,7 @@ FRAME BeaconIEs
     OPTIE  eht_op;
     OPTIE  mlo_ie;
     OPTIE  t2lm_ie[0..2];
+    OPTIE  uhr_op;
 
     OPTIE  WPA;
     OPTIE  WMMInfoAp;
@@ -4398,6 +4434,7 @@ FRAME AssocRequest                        // 7.2.3.4
     OPTIE  mlo_ie;
     OPTIE  t2lm_ie[0..2];
     OPTIE  reg_connect;
+    OPTIE  uhr_cap;
 
     OPTIE  WPAOpaque;
     OPTIE  WMMCaps;
@@ -4457,6 +4494,8 @@ FRAME AssocResponse                       // 7.2.3.5
     OPTIE  eht_op;
     OPTIE  mlo_ie;
     OPTIE  t2lm_ie[0..2];
+    OPTIE  uhr_cap;
+    OPTIE  uhr_op;
 
     OPTIE  WPA;
     OPTIE  WMMParams;
@@ -4505,6 +4544,7 @@ FRAME ReAssocRequest                      // 7.2.3.6
     OPTIE  mlo_ie;
     OPTIE  t2lm_ie[0..2];
     OPTIE  reg_connect;
+    OPTIE  uhr_cap;
 
     OPTIE  WPAOpaque;
     OPTIE  WMMCaps;
@@ -4559,6 +4599,8 @@ FRAME ReAssocResponse                     // 7.2.3.7
     OPTIE  eht_op;
     OPTIE  mlo_ie;
     OPTIE  t2lm_ie[0..2];
+    OPTIE  uhr_cap;
+    OPTIE  uhr_op;
 
     OPTIE  WPA;
     OPTIE  WMMParams;
@@ -4590,6 +4632,7 @@ FRAME ProbeRequest                        // 7.2.3.8
     OPTIE  mlo_ie;
 
     OPTIE  reg_connect;
+    OPTIE  uhr_cap;
     OPTIE  WscProbeReq;
     OPTIE  WFATPC;
     OPTIE  P2PProbeReq;
@@ -4632,6 +4675,7 @@ FRAME ProbeResponse                       // 7.2.3.9
     OPTIE  transmit_power_env[0..8];
     OPTIE  ChannelSwitchWrapper;
     OPTIE  VHTExtBssLoad;
+    OPTIE  OperatingMode;
     OPTIE  fils_indication;
     OPTIE  max_chan_switch_time;
     OPTIE  esp_information;
@@ -4649,6 +4693,8 @@ FRAME ProbeResponse                       // 7.2.3.9
     OPTIE  eht_op;
     OPTIE  mlo_ie;
     OPTIE  t2lm_ie[0..2];
+    OPTIE  uhr_cap;
+    OPTIE  uhr_op;
 
     OPTIE  WPA;
     OPTIE  WMMInfoAp;
@@ -5204,6 +5250,18 @@ FRAME channel_usage_resp
     FF    Action;
     FF    DialogToken;
     MANDIE channel_usage;
+}
+
+// IEEE 802.11bn D1.3 Section 9.6.43.3 - UHR Link Reconfiguration Request
+FRAME uhr_link_reconfig_req
+{
+    FF    Category;
+    FF    Action;
+    FF    DialogToken;
+    FF    Type;
+    MANDIE  mlo_ie;
+    OPTIE   oci;
+    OPTIE   smd_bss_trans_params;
 }
 
 FRAME link_recfg_req

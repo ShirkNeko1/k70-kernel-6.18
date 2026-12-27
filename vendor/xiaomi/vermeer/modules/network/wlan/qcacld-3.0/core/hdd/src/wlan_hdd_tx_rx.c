@@ -61,6 +61,11 @@
 #include "wlan_ipa_ucfg_api.h"
 #include "wlan_hdd_stats.h"
 #include "wlan_psoc_mlme_ucfg_api.h"
+#include "wma_api.h"
+#include "wlan_hdd_wondertap.h"
+#ifdef DRIVER_PASSTHRU_MODE
+#include <net/ieee80211_radiotap.h>
+#endif
 
 #ifdef TX_MULTIQ_PER_AC
 #if defined(QCA_LL_TX_FLOW_CONTROL_V2) || defined(QCA_LL_PDEV_TX_FLOW_CONTROL)
@@ -560,6 +565,211 @@ hdd_drop_tx_packet_on_ftm(struct sk_buff *skb)
 }
 #endif
 
+#ifdef WLAN_FEATURE_ICMP_ITO_MGMT
+/* Timeout in milliseconds to rollback power save mode after ICMP inactivity */
+#define HDD_ICMP_PS_ROLLBACK_TIMEOUT_MS 2000
+
+/**
+ * hdd_icmp_ito_restore_timer_cb() - Timer callback to restore original ITO
+ * @context: vdev_id stored as uintptr_t
+ *
+ * This callback is invoked when no ICMP request is received for 2 seconds
+ * after the ITO was temporarily set to 2s. It restores the original ITO
+ * value.
+ *
+ * Return: None
+ */
+void hdd_icmp_ito_restore_timer_cb(void *context)
+{
+	/*
+	 * Use vdev_id (stored as uintptr_t) instead of a raw adapter pointer
+	 * to avoid use-after-free: the adapter may be freed while a pending
+	 * callback is waiting to run. Look up the adapter safely via the
+	 * object-manager-protected adapter list.
+	 */
+	uint8_t vdev_id = (uint8_t)(uintptr_t)context;
+	struct hdd_context *hdd_ctx;
+	struct wlan_hdd_link_info *link_info;
+	struct hdd_adapter *adapter;
+	struct wlan_objmgr_vdev *vdev;
+	uint64_t now, elapsed_us;
+	uint16_t saved_ito;
+	QDF_STATUS status;
+
+	hdd_ctx = cds_get_context(QDF_MODULE_ID_HDD);
+	if (!hdd_ctx)
+		return;
+
+	link_info = hdd_get_link_info_by_vdev(hdd_ctx, vdev_id);
+	if (!link_info)
+		return;
+
+	adapter = link_info->adapter;
+	if (!adapter || adapter->magic != WLAN_HDD_ADAPTER_MAGIC)
+		return;
+
+	vdev = hdd_objmgr_get_vdev_by_user(link_info, WLAN_PMO_ID);
+	if (!vdev) {
+		hdd_err("ICMP PS rollback: failed to get vdev");
+		return;
+	}
+	/* qdf_get_monotonic_boottime() returns microseconds */
+	now = qdf_get_monotonic_boottime();
+	qdf_spin_lock(&adapter->icmp_ps_last_req_time_lock);
+	elapsed_us = now - adapter->icmp_ps_last_req_time;
+	saved_ito = adapter->icmp_ps_saved_ito;
+	qdf_spin_unlock(&adapter->icmp_ps_last_req_time_lock);
+
+	/*
+	 * If a new ICMP request arrived within the rollback window, re-arm
+	 * the timer for the full timeout to avoid ITO switching mid-session.
+	 * Only rollback when there has been no ICMP activity for the full
+	 * timeout period.
+	 */
+	if (elapsed_us < (uint64_t)HDD_ICMP_PS_ROLLBACK_TIMEOUT_MS * 1000ULL) {
+		qdf_mc_timer_start(&adapter->icmp_ito_restore_timer,
+				   HDD_ICMP_PS_ROLLBACK_TIMEOUT_MS);
+		hdd_objmgr_put_vdev_by_user(vdev, WLAN_PMO_ID);
+		return;
+	}
+
+	hdd_debug("ICMP PS rollback: restoring original ITO for vdev %d",
+		  adapter->deflink->vdev_id);
+
+	/* Restore original ITO; PS mode stays
+	 * PMO_PS_ADVANCED_POWER_SAVE_USER_DEFINED
+	 */
+	if (saved_ito) {
+		status = wma_set_power_config_ito(adapter->deflink->vdev_id, saved_ito);
+		if (QDF_IS_STATUS_SUCCESS(status)) {
+			hdd_debug("ICMP PS rollback: restored ito=%u for vdev %d",
+				  saved_ito, adapter->deflink->vdev_id);
+			qdf_spin_lock(&adapter->icmp_ps_last_req_time_lock);
+			adapter->icmp_ps_saved_ito = 0;
+			qdf_spin_unlock(&adapter->icmp_ps_last_req_time_lock);
+			qdf_atomic_set(&adapter->icmp_ito_changed, 0);
+		} else {
+			hdd_err("ICMP PS rollback: failed to restore ITO (%d), retry next ICMP",
+				status);
+			qdf_spin_lock(&adapter->icmp_ps_last_req_time_lock);
+			adapter->icmp_ps_saved_ito = 0;
+			qdf_spin_unlock(&adapter->icmp_ps_last_req_time_lock);
+			qdf_atomic_set(&adapter->icmp_ito_changed, 0);
+		}
+	}
+
+	/* Timer has fired; the timer framework already stopped it.
+	 * Do not call qdf_mc_timer_stop() from within the callback —
+	 * the timer is already in STOPPED state when the callback runs,
+	 * and calling stop() here would be a no-op at best or corrupt
+	 * the internal timer state at worst.
+	 */
+	qdf_atomic_set(&adapter->icmp_ito_changed, 0);
+	hdd_objmgr_put_vdev_by_user(vdev, WLAN_PMO_ID);
+}
+
+/**
+ * hdd_handle_icmp_ps_management() - Handle ICMP-based ITO management
+ * @adapter: pointer to hdd adapter
+ * @skb: pointer to OS packet (sk_buff)
+ *
+ * When CFG_PMO_POWERSAVE_MODE is PMO_PS_ADVANCED_POWER_SAVE_USER_DEFINED
+ * and an ICMP request is detected, temporarily set ITO to 2s to keep the
+ * link responsive. The PS mode itself stays
+ * PMO_PS_ADVANCED_POWER_SAVE_USER_DEFINED.
+ * The original ITO is restored after 2 seconds of ICMP inactivity via the
+ * rollback timer.
+ *
+ * Return: None
+ */
+static void hdd_handle_icmp_ps_management(struct hdd_adapter *adapter,
+					  struct sk_buff *skb)
+{
+	struct hdd_context *hdd_ctx_icmp;
+	QDF_STATUS timer_status;
+	QDF_STATUS ito_status;
+
+	if (!((adapter->device_mode == QDF_STA_MODE ||
+	       adapter->device_mode == QDF_P2P_CLIENT_MODE) &&
+	      adapter->icmp_ito_timer_initialized &&
+	      QDF_NBUF_CB_GET_PACKET_TYPE(skb) == QDF_NBUF_CB_PACKET_TYPE_ICMP &&
+	      qdf_nbuf_data_is_icmpv4_req((qdf_nbuf_t)skb)))
+		return;
+
+	hdd_ctx_icmp = WLAN_HDD_GET_CTX(adapter);
+	if (!hdd_ctx_icmp ||
+	    ucfg_pmo_get_default_power_save_mode(hdd_ctx_icmp->psoc) !=
+	    PMO_PS_ADVANCED_POWER_SAVE_USER_DEFINED)
+		return;
+
+	if (!qdf_atomic_read(&adapter->icmp_ito_changed)) {
+		struct pmo_ps_params curr_ps = {0};
+		struct wlan_objmgr_vdev *vdev;
+
+		hdd_debug("ICMP req: setting ITO to %dms for vdev %d",
+			  HDD_ICMP_PS_ROLLBACK_TIMEOUT_MS,
+			  adapter->deflink->vdev_id);
+
+		vdev = hdd_objmgr_get_vdev_by_user(adapter->deflink,
+						   WLAN_PMO_ID);
+		if (!vdev) {
+			hdd_err("ICMP PS: failed to get vdev, skipping ITO change");
+			return;
+		}
+		/* Save original ITO from ucfg layer */
+		ucfg_pmo_get_ps_params(vdev, &curr_ps);
+		adapter->icmp_ps_saved_ito = curr_ps.ps_ito;
+
+		/*
+		 * Start the rollback timer BEFORE changing ITO. If the timer
+		 * fails to start, keep the original ITO unchanged to avoid
+		 * leaving ITO permanently changed with no rollback path.
+		 */
+		qdf_spin_lock_bh(&adapter->icmp_ps_last_req_time_lock);
+		adapter->icmp_ps_last_req_time = qdf_get_monotonic_boottime();
+		qdf_spin_unlock_bh(&adapter->icmp_ps_last_req_time_lock);
+
+		timer_status = qdf_mc_timer_start(&adapter->icmp_ito_restore_timer,
+						  HDD_ICMP_PS_ROLLBACK_TIMEOUT_MS);
+		if (QDF_IS_STATUS_ERROR(timer_status)) {
+			hdd_err("ICMP PS: rollback timer start failed (%d), keeping ITO for vdev %d",
+				timer_status, adapter->deflink->vdev_id);
+			adapter->icmp_ps_saved_ito = 0;
+			hdd_objmgr_put_vdev_by_user(vdev, WLAN_PMO_ID);
+			return;
+		}
+
+		/* Timer started successfully; set ITO to 2s */
+		ito_status = wma_set_power_config_ito(adapter->deflink->vdev_id,
+						      HDD_ICMP_PS_ROLLBACK_TIMEOUT_MS);
+		if (QDF_IS_STATUS_ERROR(ito_status)) {
+			/*
+			 * ITO update failed; stop the already-started
+			 * rollback timer and clear the saved ITO.
+			 */
+			hdd_err("ICMP PS: wma_set_power_config_ito failed (%d), stopping timer for vdev %d",
+				ito_status, adapter->deflink->vdev_id);
+			qdf_mc_timer_stop(&adapter->icmp_ito_restore_timer);
+			adapter->icmp_ps_saved_ito = 0;
+			return;
+		}
+		qdf_atomic_set(&adapter->icmp_ito_changed, 1);
+		hdd_objmgr_put_vdev_by_user(vdev, WLAN_PMO_ID);
+	} else {
+		/* Update timestamp; timer callback handles re-arm */
+		qdf_spin_lock_bh(&adapter->icmp_ps_last_req_time_lock);
+		adapter->icmp_ps_last_req_time = qdf_get_monotonic_boottime();
+		qdf_spin_unlock_bh(&adapter->icmp_ps_last_req_time_lock);
+	}
+}
+#else
+static inline void
+hdd_handle_icmp_ps_management(struct hdd_adapter *adapter,
+			      struct sk_buff *skb)
+{
+}
+#endif
+
 /**
  * __hdd_hard_start_xmit() - Transmit a frame
  * @skb: pointer to OS packet (sk_buff)
@@ -591,6 +801,8 @@ static void __hdd_hard_start_xmit(struct sk_buff *skb,
 
 	osif_dp_mark_pkt_type(skb);
 	hdd_tx_latency_record_ingress_ts(adapter, skb);
+
+	hdd_handle_icmp_ps_management(adapter, skb);
 
 	if (adapter->device_mode == QDF_NDI_MODE &&
 	    ucfg_dp_is_ndp_bw_flow_ctrl_enabled(adapter->hdd_ctx->psoc))
@@ -708,6 +920,37 @@ netdev_tx_t hdd_hard_start_xmit(struct sk_buff *skb, struct net_device *net_dev)
 	return NETDEV_TX_OK;
 }
 
+#if defined(DRIVER_PASSTHRU_MODE)
+netdev_tx_t hdd_hard_start_xmit_passthru(struct sk_buff *skb,
+					 struct net_device *dev)
+{
+	struct hdd_adapter *adapter = WLAN_HDD_GET_PRIV_PTR(dev);
+	QDF_STATUS status;
+
+	if (adapter->device_mode != QDF_PASSTHRU_MODE) {
+		hdd_err("Unsupported Device Mode %d", adapter->device_mode);
+		qdf_assert(0);
+	}
+
+	qdf_mem_zero(skb->cb, sizeof(skb->cb));
+
+	/*
+	 * vdev in link_info is directly dereferenced because this is per
+	 * packet path, hdd_get_vdev_by_user() usage will be very costly
+	 * as it involves lock access.
+	 * Expectation here is vdev will be present during TX/RX processing
+	 * and also DP internally maintaining vdev ref count
+	 */
+	status = ucfg_dp_start_xmit((qdf_nbuf_t)skb, adapter->deflink->vdev);
+	if (QDF_IS_STATUS_SUCCESS(status)) {
+		netif_trans_update(dev);
+		wlan_hdd_sar_unsolicited_timer_start(adapter->hdd_ctx);
+	}
+
+	return NETDEV_TX_OK;
+}
+#endif /* DRIVER_PASSTHRU_MODE */
+
 /**
  * __hdd_tx_timeout() - TX timeout handler
  * @dev: pointer to network device
@@ -728,8 +971,7 @@ static void __hdd_tx_timeout(struct net_device *dev)
 
 	hdd_ctx = WLAN_HDD_GET_CTX(adapter);
 
-	if (READ_ONCE(hdd_ctx->tx_pm_transition) ||
-	    READ_ONCE(hdd_ctx->hdd_wlan_suspended)) {
+	if (hdd_ctx->hdd_wlan_suspended) {
 		hdd_debug("Device is suspended, ignore WD timeout");
 		return;
 	}
@@ -805,19 +1047,17 @@ void hdd_tsf_timestamp_rx(hdd_cb_handle ctx, qdf_nbuf_t netbuf)
 
 	hdd_rx_timestamp(netbuf, ktime_to_us(netbuf->tstamp));
 }
+#endif
 
-void hdd_get_tsf_time_cb(qdf_netdev_t netdev, uint64_t input_time,
+void hdd_get_tsf_time_cb(qdf_netdev_t netdev, uint64_t qtime,
 			 uint64_t *tsf_time)
 {
 	struct hdd_adapter *adapter;
 
 	adapter = WLAN_HDD_GET_PRIV_PTR(netdev);
-	if (!adapter)
-		return;
 
-	hdd_get_tsf_time(adapter, input_time, tsf_time);
+	hdd_get_tsftime_from_qtime(adapter, qtime, tsf_time);
 }
-#endif
 
 /**
  * hdd_reason_type_to_string() - return string conversion of reason type
@@ -940,6 +1180,16 @@ static inline bool hdd_netdev_queue_is_locked(struct netdev_queue *txq)
 }
 #endif
 
+static void
+hdd_txq_trans_update(struct net_device *dev, struct netdev_queue *txq)
+{
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 16, 0))
+	txq_trans_update(dev, txq);
+#else
+	txq_trans_update(txq);
+#endif
+}
+
 /**
  * wlan_hdd_update_txq_timestamp() - update txq timestamp
  * @dev: net device
@@ -963,7 +1213,7 @@ static void wlan_hdd_update_txq_timestamp(struct net_device *dev)
 		 */
 		if (!hdd_netdev_queue_is_locked(txq)) {
 			if (__netif_tx_trylock(txq)) {
-				txq_trans_update(dev, txq);
+				hdd_txq_trans_update(dev, txq);
 				__netif_tx_unlock(txq);
 			}
 		}
@@ -1570,7 +1820,11 @@ QDF_STATUS wlan_hdd_init_mon_link(struct hdd_context *hdd_ctx,
 	struct ol_txrx_desc_type sta_desc = {0};
 	void *soc = cds_get_context(QDF_MODULE_ID_SOC);
 	struct wlan_objmgr_vdev *vdev;
-	bool eht_capab;
+	struct qdf_mac_addr *mac;
+	bool eht_capab = false;
+
+	if (!link_info)
+		return QDF_STATUS_E_INVAL;
 
 	vdev = hdd_objmgr_get_vdev_by_user(link_info, WLAN_DP_ID);
 	if (!vdev) {
@@ -1578,14 +1832,18 @@ QDF_STATUS wlan_hdd_init_mon_link(struct hdd_context *hdd_ctx,
 		return QDF_STATUS_E_INVAL;
 	}
 
-	/* self peer address extraction */
 	ucfg_psoc_mlme_get_11be_capab(hdd_ctx->psoc, &eht_capab);
-	if (eht_capab)
+	if (eht_capab && !qdf_is_macaddr_zero(&link_info->link_addr)) {
 		WLAN_ADDR_COPY(sta_desc.peer_addr.bytes,
 			       link_info->link_addr.bytes);
-	else
-		WLAN_ADDR_COPY(sta_desc.peer_addr.bytes,
-			       wlan_vdev_mlme_get_macaddr(vdev));
+	} else {
+		mac = hdd_adapter_get_link_mac_addr(link_info);
+		if (!mac) {
+			hdd_err("Invalid MAC address for monitor link");
+			return QDF_STATUS_E_INVAL;
+		}
+		WLAN_ADDR_COPY(sta_desc.peer_addr.bytes, mac->bytes);
+	}
 
 	qdf_status = ucfg_dp_mon_register_txrx_ops(vdev);
 	if (QDF_STATUS_SUCCESS != qdf_status) {
@@ -1605,9 +1863,10 @@ QDF_STATUS wlan_hdd_init_mon_link(struct hdd_context *hdd_ctx,
 		return qdf_status;
 	}
 
-	qdf_status = sme_create_mon_session(hdd_ctx->mac_handle,
-					    sta_desc.peer_addr.bytes,
-					    link_info->vdev_id);
+	qdf_status = sme_create_pe_session(hdd_ctx->mac_handle,
+					   sta_desc.peer_addr.bytes,
+					   link_info->vdev_id,
+					   QDF_MONITOR_MODE);
 	if (QDF_STATUS_SUCCESS != qdf_status) {
 		hdd_err("sme_create_mon_session() failed to register. Status= %d [0x%08X]",
 			qdf_status, qdf_status);
@@ -1627,11 +1886,11 @@ int hdd_set_mon_rx_cb(struct net_device *dev)
 	    (ucfg_mlme_is_sta_mon_conc_supported(hdd_ctx->psoc) ||
 	     ucfg_dp_is_local_pkt_capture_enabled(hdd_ctx->psoc))) {
 		hdd_info("Acquire wakelock for STA + monitor mode");
-
 		qdf_wake_lock_acquire(&hdd_ctx->monitor_mode_wakelock,
-				      WIFI_POWER_EVENT_WAKELOCK_MONITOR_MODE);
+				      WIFI_POWER_EVENT_WAKELOCK_MONITOR_MODE,
+				      QDF_WAKE_TIME_UNDEFINED);
 		hdd_lpc_disable_powersave(hdd_ctx);
-		qdf_runtime_pm_prevent_suspend(
+		qdf_runtime_pm_prevent_suspend_sync(
 			&hdd_ctx->runtime_context.monitor_mode);
 	}
 

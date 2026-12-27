@@ -83,6 +83,10 @@
 #include "wlan_osif_request_manager.h"
 #include <wlan_hdd_sar_limits.h>
 #include "wlan_pkt_capture_ucfg_api.h"
+#ifdef OPLUS_FEATURE_CONN_POWER_MONITOR
+//add for connectivity power monitor
+#include "wlan_hdd_oplus_lpm.h"
+#endif /* OPLUS_FEATURE_CONN_POWER_MONITOR */
 #include "wlan_hdd_thermal.h"
 #include "wlan_hdd_object_manager.h"
 #include <linux/igmp.h>
@@ -93,6 +97,9 @@
 #include "wlan_dp_ucfg_api.h"
 #include "son_api.h"
 #include "wlan_hdd_tx_powerboost.h"
+#include "wlan_hdd_ioctl.h"
+#include "wlan_pmo_ucfg_api.h"
+#include "wlan_hdd_wondertap.h"
 
 /* Preprocessor definitions and constants */
 #ifdef QCA_WIFI_EMULATION
@@ -188,6 +195,9 @@ static void hdd_enable_gtk_offload(struct wlan_objmgr_vdev *vdev)
 {
 	QDF_STATUS status;
 
+	if (wlan_vdev_is_open_mode(vdev))
+		return;
+
 	status = ucfg_pmo_enable_gtk_offload_in_fwr(vdev);
 	if (status != QDF_STATUS_SUCCESS)
 		hdd_debug("Failed to enable gtk offload");
@@ -280,6 +290,20 @@ static void hdd_disable_igmp_offload(struct hdd_adapter *adapter,
 {
 	QDF_STATUS status;
 
+	uint8_t vdev_id;
+	struct wlan_objmgr_psoc *psoc;
+
+	psoc = wlan_vdev_get_psoc(vdev);
+	if (!psoc)
+		return;
+
+	vdev_id =  wlan_vdev_get_id(vdev);
+
+	if (ucfg_pmo_is_wow_optimization_enabled(psoc)) {
+		hdd_debug("WOW enhanced cap enabled- skip IGMP DISABLE, vdev_id: %d",
+			  vdev_id);
+		return;
+	}
 	status = hdd_send_igmp_offload_params(adapter, vdev, false);
 	if (status != QDF_STATUS_SUCCESS)
 		hdd_debug("Failed to disable igmp offload");
@@ -315,6 +339,23 @@ static void hdd_disable_gtk_offload(struct hdd_adapter *adapter,
 {
 	struct pmo_gtk_rsp_req gtk_rsp_request;
 	QDF_STATUS status;
+	uint8_t vdev_id;
+	struct wlan_objmgr_psoc *psoc;
+
+	psoc = wlan_vdev_get_psoc(vdev);
+	if (!psoc)
+		return;
+
+	vdev_id =  wlan_vdev_get_id(vdev);
+
+	if (ucfg_pmo_is_wow_optimization_enabled(psoc)) {
+		hdd_debug("WOW enhanced offload enabled- skip GTK DISABLE, vdev_id: %d",
+			  vdev_id);
+		return;
+	}
+
+	if (wlan_vdev_is_open_mode(vdev))
+		return;
 
 	/* ensure to get gtk rsp first before disable it*/
 	gtk_rsp_request.callback = wlan_hdd_cfg80211_update_replay_counter_cb;
@@ -370,6 +411,10 @@ static void __wlan_hdd_ipv6_changed(struct net_device *net_dev,
 	int errno;
 
 	hdd_enter_dev(net_dev);
+
+	if (net_dev->ieee80211_ptr &&
+	    wlan_hdd_wdev_is_ap_vlan(net_dev->ieee80211_ptr))
+		goto exit;
 
 	errno = hdd_validate_adapter(adapter);
 	if (errno || adapter->dev != net_dev)
@@ -558,6 +603,13 @@ void hdd_enable_ns_offload(struct hdd_adapter *adapter,
 		goto free_req;
 	}
 
+	ucfg_pmo_set_ns_offload_enable_dynamic(vdev, trigger, true);
+
+	if (!ucfg_pmo_get_ns_offload_enable_dynamic(vdev)) {
+		hdd_debug("NS offload is dynamically disabled");
+		goto free_req;
+	}
+
 	if (ucfg_pmo_get_arp_ns_offload_dynamic_disable(vdev)) {
 		hdd_debug("Dynamic arp ns offload disabled");
 		ucfg_pmo_flush_ns_offload_req(vdev);
@@ -629,6 +681,12 @@ void hdd_disable_ns_offload(struct hdd_adapter *adapter,
 		goto out;
 	}
 
+	if (!ucfg_pmo_get_ns_offload_enable_dynamic(vdev)) {
+		hdd_debug("NS offload is already dynamically disabled");
+		goto out;
+	}
+
+	ucfg_pmo_set_ns_offload_enable_dynamic(vdev, trigger, false);
 	status = ucfg_pmo_disable_ns_offload_in_fwr(vdev, trigger);
 	if (status != QDF_STATUS_SUCCESS)
 		hdd_err("Failed to disable NS Offload");
@@ -829,6 +887,7 @@ void hdd_enable_host_offloads(struct hdd_adapter *adapter,
 	enum pmo_offload_trigger trigger)
 {
 	struct wlan_objmgr_vdev *vdev;
+	struct wlan_objmgr_psoc *psoc;
 
 	hdd_enter();
 
@@ -850,6 +909,12 @@ void hdd_enable_host_offloads(struct hdd_adapter *adapter,
 		goto put_vdev;
 	}
 
+	psoc = wlan_vdev_get_psoc(vdev);
+	if (!psoc) {
+		hdd_err("psoc is NULL");
+		goto put_vdev;
+	}
+
 	hdd_debug("enable offloads");
 	hdd_enable_arp_offload(adapter, vdev, trigger);
 	hdd_enable_ns_offload(adapter, vdev, trigger);
@@ -857,9 +922,11 @@ void hdd_enable_host_offloads(struct hdd_adapter *adapter,
 	if (adapter->device_mode == QDF_STA_MODE)
 		hdd_enable_igmp_offload(adapter, vdev);
 
-	if (adapter->device_mode != QDF_NDI_MODE)
-		hdd_enable_hw_filter(vdev);
-	hdd_enable_action_frame_patterns(vdev);
+	if (!ucfg_pmo_is_wow_optimization_enabled(psoc)) {
+		if (adapter->device_mode != QDF_NDI_MODE)
+			hdd_enable_hw_filter(vdev);
+		hdd_enable_action_frame_patterns(vdev);
+	}
 put_vdev:
 	hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_POWER_ID);
 out:
@@ -871,6 +938,7 @@ void hdd_disable_host_offloads(struct hdd_adapter *adapter,
 	enum pmo_offload_trigger trigger)
 {
 	struct wlan_objmgr_vdev *vdev;
+	struct wlan_objmgr_psoc *psoc;
 
 	hdd_enter();
 
@@ -892,6 +960,12 @@ void hdd_disable_host_offloads(struct hdd_adapter *adapter,
 		goto put_vdev;
 	}
 
+	psoc = wlan_vdev_get_psoc(vdev);
+	if (!psoc) {
+		hdd_err("psoc is NULL");
+		goto put_vdev;
+	}
+
 	hdd_debug("disable offloads");
 	hdd_disable_gtk_offload(adapter, vdev);
 	hdd_disable_arp_offload(adapter, vdev, trigger);
@@ -899,9 +973,12 @@ void hdd_disable_host_offloads(struct hdd_adapter *adapter,
 	hdd_disable_mc_addr_filtering(adapter, trigger);
 	if (adapter->device_mode == QDF_STA_MODE)
 		hdd_disable_igmp_offload(adapter, vdev);
-	if (adapter->device_mode != QDF_NDI_MODE)
-		hdd_disable_hw_filter(vdev);
-	hdd_disable_action_frame_patterns(vdev);
+
+	if (!ucfg_pmo_is_wow_optimization_enabled(psoc)) {
+		if (adapter->device_mode != QDF_NDI_MODE)
+			hdd_disable_hw_filter(vdev);
+		hdd_disable_action_frame_patterns(vdev);
+	}
 
 put_vdev:
 	hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_POWER_ID);
@@ -1116,7 +1193,7 @@ hdd_dhcp_v4_done_ind(mac_handle_t mac_handle,
 	hdd_debug("invoking sme_dhcp_stop_ind");
 	/* send dhcp prot stop ind when ip address is obtained */
 	sme_dhcp_done_ind(mac_handle, adapter->deflink->vdev_id);
-	if (hdd_cm_is_vdev_associated(adapter)) {
+	if (hdd_cm_is_vdev_associated(adapter->deflink)) {
 		hdd_debug("associated, sending stop ind");
 		sme_dhcp_stop_ind(mac_handle,
 				  adapter->device_mode,
@@ -1150,8 +1227,13 @@ static void __wlan_hdd_ipv4_changed(struct net_device *net_dev)
 	struct hdd_adapter *adapter = WLAN_HDD_GET_PRIV_PTR(net_dev);
 	struct hdd_context *hdd_ctx;
 	int errno;
+	struct wlan_hdd_link_info *link_info;
 
 	hdd_enter_dev(net_dev);
+
+	if (net_dev->ieee80211_ptr &&
+	    wlan_hdd_wdev_is_ap_vlan(net_dev->ieee80211_ptr))
+		goto exit;
 
 	errno = hdd_validate_adapter(adapter);
 	if (errno || adapter->dev != net_dev)
@@ -1166,6 +1248,51 @@ static void __wlan_hdd_ipv4_changed(struct net_device *net_dev)
 	    adapter->device_mode == QDF_P2P_CLIENT_MODE) {
 		hdd_dhcp_v4_done_ind(hdd_ctx->mac_handle, adapter);
 
+		if (adapter->dhcp_config_setsuspend) {
+			/*
+			 * DHCP renewal completed. A SETSUSPENDMODE 1 command
+			 * was deferred while DHCP was in progress.
+			 *
+			 * Only ONE idle roam is allowed per screen-off state.
+			 * If idle roam monitor was already
+			 * enabled earlier in this screen-off period (e.g. the
+			 * first SETSUSPENDMODE 1 before any DHCP), do NOT
+			 * re-enable it here. Re-enabling would cause the
+			 * firmware to trigger a second idle roam scan.
+			 *
+			 * Only send the WMI enable if idle roam monitor has
+			 * not been enabled yet during this screen-off state.
+			 *
+			 * if SETSUSPENDMODE 0 was received before DHCP
+			 * completed, dhcp_config_setsuspend
+			 * was cleared and we won't reach here.
+			 */
+			if (adapter->idle_roam_monitor_enabled) {
+				hdd_nofl_debug("Idle roam already enabled this screen-off, skip re-enable after DHCP");
+			} else {
+				link_info = hdd_get_link_info_by_vdev(hdd_ctx,
+						adapter->deflink->vdev_id);
+				if (!link_info) {
+					adapter->dhcp_config_setsuspend = false;
+					goto exit;
+				}
+
+				if (hdd_handle_apf_mode_on_idle(hdd_ctx, link_info, 1))
+					goto exit;
+				if (hdd_send_idle_roam_suspend_mode(hdd_ctx, 1))
+					goto exit;
+				adapter->idle_roam_monitor_enabled = true;
+			}
+			adapter->dhcp_config_setsuspend = false;
+		}
+
+		/*
+		 * If SETSUSPENDMODE 1 was already processed before this DHCP
+		 * renewal (dhcp_config_setsuspend was never set), do not send
+		 * the enable command again.
+		 * If no SETSUSPENDMODE 1 was ever received
+		 * (dhcp_config_setsuspend == false), do not send any command.
+		 */
 		if (!ucfg_pmo_is_arp_offload_enabled(hdd_ctx->psoc)) {
 			hdd_debug("Offload not enabled");
 			goto exit;
@@ -1846,11 +1973,14 @@ static void wlan_hdd_set_twt_responder(struct hdd_context *hdd_ctx,
 				       struct hdd_adapter *adapter)
 {
 	bool twt_responder;
+	eCsrPhyMode sap_hw_mode;
 
 	twt_responder =
 		adapter->deflink->session.ap.sap_config.cfg80211_twt_responder;
+	sap_hw_mode = adapter->deflink->session.ap.sap_config.SapHw_mode;
 	wlan_hdd_configure_twt_responder(hdd_ctx, twt_responder,
-					 adapter->deflink->vdev_id);
+					 adapter->deflink->vdev_id,
+					 sap_hw_mode);
 }
 #else
 static inline void wlan_hdd_set_twt_responder(struct hdd_context *hdd_ctx,
@@ -1915,16 +2045,19 @@ static void hdd_ssr_restart_sap(struct hdd_context *hdd_ctx)
 	struct hdd_adapter *adapter, *next_adapter = NULL;
 	struct wlan_hdd_link_info *link_info;
 	bool ignore_cac_updated = false;
-	bool restart_due_to_cac_pending = false;
+	bool restart_due_to_cac_pending;
+	bool re_iterate = false;
 
 	hdd_enter();
+
+restart_post_cac_links:
+	restart_due_to_cac_pending = false;
 
 	hdd_for_each_adapter_dev_held_safe(hdd_ctx, adapter, next_adapter,
 					   NET_DEV_HOLD_SSR_RESTART_SAP) {
 		if (adapter->device_mode != QDF_SAP_MODE)
 			goto next_adapter;
-restart_post_cac_links:
-		restart_due_to_cac_pending = false;
+
 		hdd_adapter_for_each_active_link_info(adapter, link_info) {
 			if (!qdf_atomic_test_bit(
 						SOFTAP_INIT_DONE,
@@ -1939,7 +2072,8 @@ restart_post_cac_links:
 				hdd_restore_ignore_cac(hdd_ctx);
 				ignore_cac_updated = true;
 			}
-			if (hdd_ssr_restart_sap_cac_link(adapter, link_info)) {
+			if (!re_iterate &&
+			    hdd_ssr_restart_sap_cac_link(adapter, link_info)) {
 				restart_due_to_cac_pending = true;
 				continue;
 			}
@@ -1952,11 +2086,13 @@ restart_post_cac_links:
 			wlan_hdd_start_sap(link_info, true);
 			hdd_apctx_set_ap_suspend(hdd_ctx, link_info);
 		}
-		if (restart_due_to_cac_pending)
-			goto restart_post_cac_links;
 next_adapter:
 		hdd_adapter_dev_put_debug(adapter,
 					  NET_DEV_HOLD_SSR_RESTART_SAP);
+	}
+	if (restart_due_to_cac_pending) {
+		re_iterate = true;
+		goto restart_post_cac_links;
 	}
 
 	hdd_exit();
@@ -1999,6 +2135,8 @@ QDF_STATUS hdd_wlan_shutdown(void)
 					       QDF_SYSTEM_SUSPEND);
 	}
 
+
+	wlan_hdd_wondertap_unregister_ops(hdd_ctx->parent_dev, true);
 	wlan_hdd_rx_thread_resume(hdd_ctx);
 
 	if (ucfg_pkt_capture_get_mode(hdd_ctx->psoc) !=
@@ -2025,8 +2163,6 @@ QDF_STATUS hdd_wlan_shutdown(void)
 	if (soc)
 		cdp_flush_cache_rx_queue(soc);
 
-	/* De-register the HDD callbacks */
-	hdd_deregister_cb(hdd_ctx);
 
 	hdd_wlan_stop_modules(hdd_ctx, false);
 
@@ -2089,6 +2225,33 @@ static inline void hdd_restore_dbam_config(struct hdd_context *hdd_ctx)
 {
 }
 #endif
+
+/**
+ * hdd_restore_aux_listen_config() - restore and send cached aux listen
+ * config to fw after SSR
+ * @hdd_ctx: HDD context
+ *
+ * Return: void
+ */
+static void hdd_restore_aux_listen_config(struct hdd_context *hdd_ctx)
+{
+	struct hdd_adapter *adapter, *next_adapter = NULL;
+	wlan_net_dev_ref_dbgid dbgid = NET_DEV_HOLD_GET_ADAPTER;
+
+	hdd_for_each_adapter_dev_held_safe(hdd_ctx, adapter, next_adapter,
+					   dbgid) {
+		if (hdd_is_interface_up(adapter)) {
+			hdd_debug("Restore AUX_L config: vdev_id:%d aux_l_disable:%d",
+				  adapter->deflink->vdev_id,
+				  adapter->aux_l_disable);
+
+			wma_cli_set_command(adapter->deflink->vdev_id,
+					    wmi_vdev_param_aux_l_disable,
+					    adapter->aux_l_disable, VDEV_CMD);
+		}
+		hdd_adapter_dev_put_debug(adapter, dbgid);
+	}
+}
 
 /**
  * hdd_restore_dual_sta_config() - Restore dual sta configuration
@@ -2273,6 +2436,7 @@ QDF_STATUS hdd_wlan_re_init(void)
 	hdd_send_default_scan_ies(hdd_ctx);
 	hdd_restore_dual_sta_config(hdd_ctx);
 	hdd_restore_dbam_config(hdd_ctx);
+	hdd_restore_aux_listen_config(hdd_ctx);
 	hdd_info("WLAN host driver reinitiation completed!");
 
 	ucfg_mlme_get_sap_internal_restart(hdd_ctx->psoc, &value);
@@ -2534,10 +2698,7 @@ static int _wlan_hdd_cfg80211_resume_wlan(struct wiphy *wiphy)
 	if (errno)
 		return errno;
 
-	/* Cover queue changes outside the hdd_wlan_suspended interval. */
-	WRITE_ONCE(hdd_ctx->tx_pm_transition, true);
 	errno = __wlan_hdd_cfg80211_resume_wlan(wiphy);
-	WRITE_ONCE(hdd_ctx->tx_pm_transition, false);
 
 	/* It may happen during cfg80211 suspend this timer is stopped.
 	 * This means that if
@@ -2744,8 +2905,7 @@ static int __wlan_hdd_cfg80211_suspend_wlan(struct wiphy *wiphy,
 		hdd_adapter_dev_put_debug(adapter, dbgid);
 	}
 
-	if (hdd_pause_ns(hdd_ctx))
-		return -EAGAIN;
+	hdd_pause_ns(hdd_ctx);
 
 	/*
 	 * Suspend all components registered to pmo, abort ongoing scan and
@@ -2754,8 +2914,6 @@ static int __wlan_hdd_cfg80211_suspend_wlan(struct wiphy *wiphy,
 	if (ucfg_pmo_suspend_all_components(hdd_ctx->psoc,
 					    QDF_SYSTEM_SUSPEND)) {
 		hdd_err("Some components not ready to suspend!");
-		/* No cfg80211 resume callback follows a rejected suspend. */
-		hdd_unpause_ns(hdd_ctx);
 		return -EAGAIN;
 	}
 
@@ -2893,10 +3051,7 @@ static int _wlan_hdd_cfg80211_suspend_wlan(struct wiphy *wiphy,
 	if (errno)
 		return errno;
 
-	/* Cover queue changes outside the hdd_wlan_suspended interval. */
-	WRITE_ONCE(hdd_ctx->tx_pm_transition, true);
 	errno = __wlan_hdd_cfg80211_suspend_wlan(wiphy, wow);
-	WRITE_ONCE(hdd_ctx->tx_pm_transition, false);
 	if (errno) {
 		qdf_runtime_pm_allow_suspend(suspend_lock);
 		return errno;
@@ -3201,6 +3356,9 @@ static int __wlan_hdd_cfg80211_set_txpower(struct wiphy *wiphy,
 	QDF_STATUS status;
 	int errno;
 	int dbm;
+#ifdef OPLUS_FEATURE_CONN_POWER_MONITOR
+	char event_msg[256] = {0};
+#endif /* OPLUS_FEATURE_CONN_POWER_MONITOR */
 
 	hdd_enter();
 
@@ -3211,6 +3369,11 @@ static int __wlan_hdd_cfg80211_set_txpower(struct wiphy *wiphy,
 
 	if (!wdev) {
 		hdd_err("wdev is null, set tx power failed");
+		return -EIO;
+	}
+
+	if (!wdev->netdev) {
+		hdd_err("netdev is null, set tx power failed");
 		return -EIO;
 	}
 
@@ -3292,14 +3455,30 @@ static int __wlan_hdd_cfg80211_set_txpower(struct wiphy *wiphy,
 		return -EIO;
 	}
 
+#ifdef OPLUS_FEATURE_CONN_POWER_MONITOR
+	snprintf(event_msg, sizeof(event_msg),
+		 "txpower_set=type=%d;mbm=%d;dbm=%d",
+		 (int)type, mbm, dbm);
+	hdd_info("event_msg: %s", event_msg);
+	oplusLpmSendUevent(event_msg);
+#endif /* OPLUS_FEATURE_CONN_POWER_MONITOR */
+
 	hdd_exit();
 	return 0;
 }
 
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 17, 0))
+int wlan_hdd_cfg80211_set_txpower(struct wiphy *wiphy,
+				  struct wireless_dev *wdev,
+				  int radio_idx,
+				  enum nl80211_tx_power_setting type,
+				  int mbm)
+#else
 int wlan_hdd_cfg80211_set_txpower(struct wiphy *wiphy,
 				  struct wireless_dev *wdev,
 				  enum nl80211_tx_power_setting type,
 				  int mbm)
+#endif
 {
 	struct osif_psoc_sync *psoc_sync;
 	int errno;
@@ -3471,19 +3650,28 @@ static int __wlan_hdd_cfg80211_get_txpower(struct wiphy *wiphy,
 {
 
 	struct hdd_context *hdd_ctx = (struct hdd_context *) wiphy_priv(wiphy);
-	struct net_device *ndev = wdev->netdev;
-	struct hdd_adapter *adapter = WLAN_HDD_GET_PRIV_PTR(ndev);
+	struct net_device *ndev;
+	struct hdd_adapter *adapter;
 	QDF_STATUS status;
 	int ret;
 	static bool is_rate_limited;
 	struct wlan_objmgr_vdev *vdev;
 
+	ndev = hdd_wdev_get_netdev(wdev);
+	if (!ndev) {
+		hdd_err("Failed to get netdev from wdev");
+		return -EINVAL;
+	}
+	adapter = WLAN_HDD_GET_PRIV_PTR(ndev);
 	hdd_enter_dev(ndev);
 
 	if (QDF_GLOBAL_FTM_MODE == hdd_get_conparam()) {
 		hdd_err("Command not allowed in FTM mode");
 		return -EINVAL;
 	}
+
+	if (wlan_hdd_wdev_is_ap_vlan(wdev))
+		return -EINVAL;
 
 	*dbm = 0;
 
@@ -3568,7 +3756,13 @@ end:
 	return ret;
 }
 
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0))
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 17, 0))
+int wlan_hdd_cfg80211_get_txpower(struct wiphy *wiphy,
+				  struct wireless_dev *wdev,
+				  int radio_idx,
+				  unsigned int link_id,
+				  int *dbm)
+#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0))
 int wlan_hdd_cfg80211_get_txpower(struct wiphy *wiphy,
 				  struct wireless_dev *wdev,
 				  unsigned int link_id,
@@ -3609,6 +3803,8 @@ hdd_convert_opm_mode(enum qca_wlan_vendor_opm_mode opm_mode)
 		return WMA_STA_PS_OPM_AGGRESSIVE;
 	case QCA_WLAN_VENDOR_OPM_MODE_USER_DEFINED:
 		return WMA_STA_PS_USER_DEF;
+	case QCA_WLAN_VENDOR_OPM_MODE_LATENCY_BASED:
+		return WMA_STA_PS_LATENCY_DEF;
 	default:
 		hdd_err("Invalid opm_mode: %d", opm_mode);
 		return WMA_STA_PS_OPM_CONSERVATIVE;
@@ -3628,7 +3824,7 @@ int hdd_set_power_config(struct hdd_context *hddctx,
 		return -EINVAL;
 	}
 
-	if (*opm_mode > QCA_WLAN_VENDOR_OPM_MODE_USER_DEFINED ||
+	if (*opm_mode > QCA_WLAN_VENDOR_OPM_MODE_LATENCY_BASED ||
 	    *opm_mode < QCA_WLAN_VENDOR_OPM_MODE_DISABLE) {
 		hdd_err("invalid power value: %d", *opm_mode);
 		return -EINVAL;
@@ -3650,10 +3846,18 @@ int hdd_set_power_config(struct hdd_context *hddctx,
 }
 
 int hdd_set_power_config_params(struct hdd_context *hddctx,
-				struct hdd_adapter *adapter,
-				uint16_t ps_ito, uint16_t spec_wake)
+				struct hdd_adapter *adapter, uint16_t ps_ito,
+				uint8_t ps_opm_level, uint16_t spec_wake)
 {
 	QDF_STATUS status;
+
+	status =
+	      wma_set_power_config_opm_level(adapter->deflink->vdev_id,
+					     ps_opm_level);
+	if (status != QDF_STATUS_SUCCESS) {
+		hdd_err("failed to configure opm level: %d", status);
+		return -EINVAL;
+	}
 
 	status = wma_set_power_config_ito(adapter->deflink->vdev_id, ps_ito);
 	if (status != QDF_STATUS_SUCCESS) {

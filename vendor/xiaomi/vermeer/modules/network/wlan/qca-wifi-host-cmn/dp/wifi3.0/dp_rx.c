@@ -43,6 +43,7 @@
 #include "dp_ratetable.h"
 #endif
 #include "enet.h"
+#include "dp_dal.h"
 
 #ifndef WLAN_SOFTUMAC_SUPPORT /* WLAN_SOFTUMAC_SUPPORT */
 
@@ -158,7 +159,7 @@ QDF_STATUS dp_rx_desc_nbuf_sanity_check(struct dp_soc *soc,
 					hal_ring_desc_t ring_desc,
 					struct dp_rx_desc *rx_desc)
 {
-	struct hal_buf_info hbi;
+	struct hal_buf_info hbi = {0};
 
 	hal_rx_reo_buf_paddr_get(soc->hal_soc, ring_desc, &hbi);
 	/* Sanity check for possible buffer paddr corruption */
@@ -255,7 +256,7 @@ void dp_rx_mark_first_packet_after_wow_wakeup(struct dp_pdev *pdev,
  * Return: QDF_STATUS
  */
 #ifdef DP_RX_MON_MEM_FRAG
-static inline QDF_STATUS
+QDF_STATUS
 dp_pdev_frag_alloc_and_map(struct dp_soc *dp_soc,
 			   struct dp_rx_nbuf_frag_info *nbuf_frag_info_t,
 			   struct dp_pdev *dp_pdev,
@@ -285,15 +286,6 @@ dp_pdev_frag_alloc_and_map(struct dp_soc *dp_soc,
 		return QDF_STATUS_E_FAULT;
 	}
 
-	return QDF_STATUS_SUCCESS;
-}
-#else
-static inline QDF_STATUS
-dp_pdev_frag_alloc_and_map(struct dp_soc *dp_soc,
-			   struct dp_rx_nbuf_frag_info *nbuf_frag_info_t,
-			   struct dp_pdev *dp_pdev,
-			   struct rx_desc_pool *rx_desc_pool)
-{
 	return QDF_STATUS_SUCCESS;
 }
 #endif /* DP_RX_MON_MEM_FRAG */
@@ -357,7 +349,7 @@ dp_rx_refill_ring_record_entry(struct dp_soc *soc, uint8_t ring_num,
  *
  * Return: QDF_STATUS
  */
-static inline QDF_STATUS
+QDF_STATUS
 dp_pdev_nbuf_alloc_and_map_replenish(struct dp_soc *dp_soc,
 				     uint32_t mac_id,
 				     uint32_t num_entries_avail,
@@ -406,9 +398,6 @@ dp_pdev_nbuf_alloc_and_map_replenish(struct dp_soc *dp_soc,
 					  rx_desc_pool->buf_size,
 					  true, __func__, __LINE__,
 					  DP_RX_IPA_SMMU_MAP_REPLENISH);
-
-	dp_audio_smmu_map(dp_soc, (nbuf_frag_info_t->virt_addr).nbuf,
-			  rx_desc_pool->buf_size);
 
 	ret = dp_check_paddr(dp_soc, &((nbuf_frag_info_t->virt_addr).nbuf),
 			     &nbuf_frag_info_t->paddr,
@@ -969,20 +958,78 @@ void dp_rx_desc_reuse(struct dp_soc *soc, qdf_nbuf_t *nbuf_list)
 }
 #endif
 
-QDF_STATUS __dp_rx_buffers_replenish(struct dp_soc *dp_soc, uint32_t mac_id,
-				struct dp_srng *dp_rxdma_srng,
-				struct rx_desc_pool *rx_desc_pool,
-				uint32_t num_req_buffers,
-				union dp_rx_desc_list_elem_t **desc_list,
-				union dp_rx_desc_list_elem_t **tail,
-				bool req_only, bool force_replenish,
-				const char *func_name)
+#ifdef WLAN_DP_DYNAMIC_RESOURCE_MGMT
+static inline uint32_t
+dp_rx_get_max_repl_entries(struct rx_desc_pool *rx_desc_pool,
+			   struct dp_srng *dp_rxdma_srng)
+{
+	uint32_t required_count;
+
+	required_count = qdf_atomic_read(&rx_desc_pool->required_count);
+	if (!required_count)
+		return dp_rxdma_srng->num_entries;
+
+	return required_count;
+}
+static inline uint32_t dp_rx_get_max_repl_opp(struct rx_desc_pool *rx_desc_pool,
+					      struct dp_srng *dp_rxdma_srng,
+					      uint32_t num_entries_avail)
+{
+	uint64_t required_count, in_use_count;
+	uint32_t num_descs;
+
+	required_count = qdf_atomic_read(&rx_desc_pool->required_count);
+	in_use_count = qdf_atomic_read(&rx_desc_pool->in_use_count);
+
+	/*
+	 * This API is supposed to be used along with
+	 * dp_rx_buffers_is_skip_replenish(), which decides the refill
+	 * srngs that are allowed to be replenished.
+	 * The upscale/downscale limits should be applied only to the
+	 * primary refill ring.
+	 * For non-primary refill ring, dp_rx_buffers_is_skip_replenish() allows
+	 * the refill and hence, we can fully refill the non-primary
+	 * refill ring.
+	 */
+	if (in_use_count >= required_count)
+		return dp_rxdma_srng->primary_refill ?
+						0 :
+						dp_rxdma_srng->num_entries;
+
+	num_descs = required_count - in_use_count;
+
+	return num_descs;
+}
+#else
+static inline uint32_t
+dp_rx_get_max_repl_entries(struct rx_desc_pool *rx_desc_pool,
+			   struct dp_srng *dp_rxdma_srng)
+{
+	return dp_rxdma_srng->num_entries;
+}
+
+static inline uint32_t dp_rx_get_max_repl_opp(struct rx_desc_pool *rx_desc_pool,
+					      struct dp_srng *dp_rxdma_srng,
+					      uint32_t num_entries_avail)
+{
+	return num_entries_avail;
+}
+#endif
+
+uint32_t __dp_rx_buffers_replenish(struct dp_soc *dp_soc, uint32_t mac_id,
+				   struct dp_srng *dp_rxdma_srng,
+				   struct rx_desc_pool *rx_desc_pool,
+				   uint32_t num_req_buffers,
+				   union dp_rx_desc_list_elem_t **desc_list,
+				   union dp_rx_desc_list_elem_t **tail,
+				   bool req_only, bool force_replenish,
+				   const char *func_name)
 {
 	uint32_t num_alloc_desc;
 	uint16_t num_desc_to_free = 0;
 	struct dp_pdev *dp_pdev = dp_get_pdev_for_lmac_id(dp_soc, mac_id);
-	uint32_t num_entries_avail;
-	uint32_t count;
+	uint32_t num_entries_avail, num_entries_used;
+	uint32_t count = 0, map_fail_count = 0;
 	uint32_t extra_buffers;
 	int sync_hw_ptr = 1;
 	struct dp_rx_nbuf_frag_info nbuf_frag_info = {0};
@@ -990,6 +1037,7 @@ QDF_STATUS __dp_rx_buffers_replenish(struct dp_soc *dp_soc, uint32_t mac_id,
 	union dp_rx_desc_list_elem_t *next;
 	QDF_STATUS ret;
 	void *rxdma_srng;
+	uint32_t repl_opp_max, repl_max_entries;
 	union dp_rx_desc_list_elem_t *desc_list_append = NULL;
 	union dp_rx_desc_list_elem_t *tail_append = NULL;
 	union dp_rx_desc_list_elem_t *temp_list = NULL;
@@ -999,40 +1047,58 @@ QDF_STATUS __dp_rx_buffers_replenish(struct dp_soc *dp_soc, uint32_t mac_id,
 	if (qdf_unlikely(!dp_pdev)) {
 		dp_rx_err("%pK: pdev is null for mac_id = %d",
 			  dp_soc, mac_id);
-		return QDF_STATUS_E_FAILURE;
+		return 0;
 	}
 
 	if (qdf_unlikely(!rxdma_srng)) {
 		dp_rx_debug("%pK: rxdma srng not initialized", dp_soc);
 		DP_STATS_INC(dp_pdev, replenish.rxdma_err, num_req_buffers);
-		return QDF_STATUS_E_FAILURE;
+		return 0;
 	}
 
 	dp_verbose_debug("%pK: requested %d buffers for replenish",
 			 dp_soc, num_req_buffers);
 
-	if (dp_rx_buffers_is_skip_replenish(dp_soc, rx_desc_pool, desc_list,
+	/*
+	 * The skip logic is not required for non-primary replenish ring, since
+	 * the non-primary replenish ring should always be filled with buffers
+	 * (which are used for offloads cases)
+	 */
+	if (dp_rxdma_srng->primary_refill &&
+	    dp_rx_buffers_is_skip_replenish(dp_soc, rx_desc_pool, desc_list,
 					    tail, &num_req_buffers, mac_id))
-		return QDF_STATUS_SUCCESS;
+		return 0;
 
 	hal_srng_access_start(dp_soc->hal_soc, rxdma_srng);
 
 	num_entries_avail = hal_srng_src_num_avail(dp_soc->hal_soc,
 						   rxdma_srng,
 						   sync_hw_ptr);
-
 	dp_verbose_debug("%pK: no of available entries in rxdma ring: %d",
 			 dp_soc, num_entries_avail);
+	if (!num_entries_avail) {
+		/* Free all desc */
+		num_desc_to_free = num_req_buffers;
+		hal_srng_access_end(dp_soc->hal_soc, rxdma_srng);
+		if (dp_rxdma_srng->aux_refill)
+			goto exit;
+		goto free_descs;
+	}
+
+	repl_opp_max = dp_rx_get_max_repl_opp(rx_desc_pool, dp_rxdma_srng,
+					      num_entries_avail);
+	repl_max_entries = dp_rx_get_max_repl_entries(rx_desc_pool,
+						      dp_rxdma_srng);
+	num_entries_used = dp_rxdma_srng->num_entries - num_entries_avail;
 
 	if (!req_only && !(*desc_list) &&
-	    (force_replenish || (num_entries_avail >
-	     ((dp_rxdma_srng->num_entries * 3) / 4)))) {
-		num_req_buffers = num_entries_avail;
+	    (force_replenish || (num_entries_used < (repl_max_entries / 4)))) {
+		num_req_buffers = repl_opp_max;
 		DP_STATS_INC(dp_pdev, replenish.low_thresh_intrs, 1);
 	} else if (num_entries_avail < num_req_buffers) {
 		num_desc_to_free = num_req_buffers - num_entries_avail;
 		num_req_buffers = num_entries_avail;
-	} else if (((*desc_list) &&
+	} else if (((*desc_list) && dp_rxdma_srng->primary_refill &&
 		   dp_rxdma_srng->num_entries - num_entries_avail <
 		   CRITICAL_BUFFER_THRESHOLD) &&
 		   dp_rx_buffers_is_critical_threshold(rx_desc_pool)) {
@@ -1063,7 +1129,7 @@ QDF_STATUS __dp_rx_buffers_replenish(struct dp_soc *dp_soc, uint32_t mac_id,
 				     replenish.free_list,
 				     num_alloc_desc);
 		} else
-			dp_err_rl("%pK:  no free rx_descs in freelist", dp_soc);
+			dp_info_rl("%pK: no free rx_descs in freelist", dp_soc);
 	}
 
 	if (qdf_unlikely(!num_req_buffers)) {
@@ -1083,11 +1149,11 @@ QDF_STATUS __dp_rx_buffers_replenish(struct dp_soc *dp_soc, uint32_t mac_id,
 							  tail);
 
 		if (!num_alloc_desc) {
-			dp_rx_err("%pK: no free rx_descs in freelist", dp_soc);
+			dp_rx_info("%pK: no free rx_descs in freelist", dp_soc);
 			DP_STATS_INC(dp_pdev, err.desc_alloc_fail,
 					num_req_buffers);
 			hal_srng_access_end(dp_soc->hal_soc, rxdma_srng);
-			return QDF_STATUS_E_NOMEM;
+			return 0;
 		}
 
 		dp_verbose_debug("%pK: %d rx desc allocated", dp_soc,
@@ -1099,7 +1165,7 @@ QDF_STATUS __dp_rx_buffers_replenish(struct dp_soc *dp_soc, uint32_t mac_id,
 	count = 0;
 
 	dp_rx_buf_smmu_mapping_lock(dp_soc);
-	while (count < num_req_buffers) {
+	while ((*desc_list) && count < num_req_buffers) {
 		/* rx_desc.in_use should be zero at this time*/
 		if (dp_assert_always_internal_stat(
 			(!(*desc_list)->rx_desc.in_use), dp_soc,
@@ -1122,11 +1188,17 @@ QDF_STATUS __dp_rx_buffers_replenish(struct dp_soc *dp_soc, uint32_t mac_id,
 					dp_pdev, rx_desc_pool);
 
 		if (qdf_unlikely(QDF_IS_STATUS_ERROR(ret))) {
-			if (qdf_unlikely(ret  == QDF_STATUS_E_FAULT))
+			if (qdf_unlikely(ret  == QDF_STATUS_E_FAULT)) {
+				map_fail_count++;
+				if (map_fail_count >= DP_RX_MAX_MAP_FAIL_CNT) {
+					dp_err_rl("DMA map fail limit reached");
+					break;
+				}
 				continue;
+			}
 			break;
 		}
-
+		map_fail_count = 0;
 		count++;
 
 		rxdma_ring_entry = hal_srng_src_get_next(dp_soc->hal_soc,
@@ -1173,6 +1245,23 @@ QDF_STATUS __dp_rx_buffers_replenish(struct dp_soc *dp_soc, uint32_t mac_id,
 
 	dp_rx_schedule_refill_thread(dp_soc);
 
+	/*
+	 * Account for descriptors that could not be replenished during the
+	 * loop due to nbuf allocation / DMA-map failures.  num_desc_to_free
+	 * was already set to the ring-full portion (descriptors that could
+	 * not be posted because the ring had no available entries); add the
+	 * allocation-failure portion here so that dp_rx_desc_dec_in_use_count
+	 * decrements in_use_count by the *total* number of descriptors being
+	 * returned to the free-list.
+	 *
+	 * NOTE: this line is intentionally placed after the replenish loop
+	 * and before the goto targets (free_descs / exit) so that paths
+	 * which jump directly to free_descs (e.g. num_entries_avail == 0)
+	 * are not affected – in those cases num_desc_to_free already equals
+	 * the full original num_req_buffers and count is still 0.
+	 */
+	num_desc_to_free += (num_req_buffers - count);
+
 	dp_verbose_debug("replenished buffers %d, rx desc added back to free list %u",
 			 count, num_desc_to_free);
 
@@ -1180,10 +1269,33 @@ QDF_STATUS __dp_rx_buffers_replenish(struct dp_soc *dp_soc, uint32_t mac_id,
 	 * Therefore set replenish.pkts.bytes as 0.
 	 */
 	DP_STATS_INC_PKT(dp_pdev, replenish.pkts, count, 0);
-	DP_STATS_INC(dp_pdev, replenish.free_list, num_req_buffers - count);
-	dp_rx_desc_dec_in_use_count(rx_desc_pool, num_req_buffers, count);
 
+	/*
+	 * aux_refill flag is set only when direct_refill feature is enabled.
+	 * With direct_refill feature enabled, there would be two replenish
+	 * ring to post buffers:
+	 *	1) aux ring
+	 *	2) direct refill ring
+	 *
+	 * Since the direct refill ring replenish will be attempted after the
+	 * aux ring replenish, releasing the unused descs to freelist and
+	 * then fetching them back for the direct refill ring replenish
+	 * is unnecessary cycles, Do not release the desc for aux refill ring.
+	 * The rx_descs will be released to the pool when attempting
+	 * for direct_refill ring.
+	 */
+	if (dp_rxdma_srng->aux_refill)
+		return count;
+
+	/*
+	 * Only count descriptors actually returned to the free-list here.
+	 * For the aux_refill ring the unused descriptors are kept in
+	 * desc_list for the subsequent direct-refill ring replenish, so
+	 * they must NOT be counted as freed.
+	 */
+	DP_STATS_INC(dp_pdev, replenish.free_list, num_req_buffers - count);
 free_descs:
+	dp_rx_desc_dec_in_use_count(rx_desc_pool, num_desc_to_free);
 	DP_STATS_INC(dp_pdev, buf_freelist, num_desc_to_free);
 	/*
 	 * add any available free desc back to the free list
@@ -1192,14 +1304,66 @@ free_descs:
 		dp_rx_add_desc_list_to_free_list(dp_soc, desc_list, tail,
 			mac_id, rx_desc_pool);
 
-	return QDF_STATUS_SUCCESS;
+exit:
+	return count;
 }
 
 qdf_export_symbol(__dp_rx_buffers_replenish);
 
+#ifdef DRIVER_PASSTHRU_MODE
+#define DP_NORMALIZED_NOISE_FLOOR (-96)
+#define DP_PPDU_START_TS_LSHIFT_VAL 10
+#define DP_PPDU_START_TS_CLK_HZ 960
+
+int dp_rx_deliver_raw_passthru(struct dp_soc *soc, struct dp_vdev *vdev,
+			       struct dp_txrx_peer *txrx_peer, qdf_nbuf_t nbuf,
+			       uint8_t *rx_pkt_tlvs)
+{
+	struct mon_rx_status rx_status = {0};
+	struct cdp_tid_rx_stats tid_stats;
+
+	rx_status.tsft = hal_rx_tlv_get_ppdu_start_ts(soc->hal_soc,
+						      rx_pkt_tlvs);
+	rx_status.tsft = (rx_status.tsft << DP_PPDU_START_TS_LSHIFT_VAL) /
+			 DP_PPDU_START_TS_CLK_HZ;
+	rx_status.rs_fcs_err = hal_rx_tlv_mpdu_fcs_err_get(soc->hal_soc,
+							   rx_pkt_tlvs);
+	rx_status.mon_fcs_cap = 1;
+	rx_status.rssi_comb = hal_rx_tlv_get_user_rssi(soc->hal_soc,
+						       rx_pkt_tlvs);
+	rx_status.chan_noise_floor = DP_NORMALIZED_NOISE_FLOOR;
+	rx_status.nr_ant = hal_rx_msdu_start_nss_get(soc->hal_soc,
+						     rx_pkt_tlvs);
+	rx_status.chan_freq = vdev->passthru_freq;
+
+	rx_status.preamble_type = hal_rx_tlv_get_pkt_type(soc->hal_soc,
+							  rx_pkt_tlvs);
+	if (rx_status.preamble_type != HAL_DOT11B)
+		rx_status.ofdm_flag = 1;
+	else
+		rx_status.cck_flag = 1;
+
+	if (!qdf_nbuf_update_radiotap(&rx_status, nbuf,
+				      qdf_nbuf_headroom(nbuf))) {
+		DP_STATS_INC(vdev->pdev, dropped.mon_radiotap_update_err, 1);
+		return -EINVAL;
+	}
+
+	if (txrx_peer)
+		dp_rx_msdu_stats_update(soc, nbuf, rx_pkt_tlvs, txrx_peer, 0,
+					&tid_stats, 0);
+
+	if (vdev->osif_rx)
+		vdev->osif_rx(vdev->osif_vdev, nbuf);
+
+	return 0;
+}
+#endif
+
 void
 dp_rx_deliver_raw(struct dp_vdev *vdev, qdf_nbuf_t nbuf_list,
-		  struct dp_txrx_peer *txrx_peer, uint8_t link_id)
+		  struct dp_txrx_peer *txrx_peer, uint8_t link_id,
+		  uint8_t *rx_pkt_tlvs)
 {
 	qdf_nbuf_t deliver_list_head = NULL;
 	qdf_nbuf_t deliver_list_tail = NULL;
@@ -1209,12 +1373,27 @@ dp_rx_deliver_raw(struct dp_vdev *vdev, qdf_nbuf_t nbuf_list,
 	while (nbuf) {
 		qdf_nbuf_t next = qdf_nbuf_next(nbuf);
 
+		if (vdev->opmode == wlan_op_mode_passthru) {
+			if (next)
+				qdf_nbuf_set_next(nbuf, NULL);
+
+			dp_rx_deliver_raw_passthru(vdev->pdev->soc, vdev,
+						   txrx_peer, nbuf,
+						   rx_pkt_tlvs);
+
+			if (next)
+				goto next_nbuf;
+
+			return;
+		}
+
 		DP_RX_LIST_APPEND(deliver_list_head, deliver_list_tail, nbuf);
 
 		DP_STATS_INC(vdev->pdev, rx_raw_pkts, 1);
 		DP_PEER_PER_PKT_STATS_INC_PKT(txrx_peer, rx.raw, 1,
 					      qdf_nbuf_len(nbuf), link_id);
 
+next_nbuf:
 		nbuf = next;
 	}
 
@@ -1270,6 +1449,42 @@ void dp_rx_nbuf_queue_mapping_set(qdf_nbuf_t nbuf, uint8_t ring_id)
 #else
 static inline
 void dp_rx_nbuf_queue_mapping_set(qdf_nbuf_t nbuf, uint8_t ring_id)
+{
+}
+#endif
+
+#ifdef CONFIG_BORON
+/**
+ * dp_classify_txpt_idx() - Classify Tx MSDU flow pointer index
+ * @soc: Pointer to the dp_soc context
+ * @da_peer: Pointer to the destination peer
+ * @nbuf: Network buffer to be classified
+ *
+ * This function sets the classification metadata in the network buffer's
+ * control block based on the cached MSDU flow queue index from the destination
+ * peer entry. Specifically, it sets the following:
+ *
+ * - QDF_NBUF_CB_TXPT_CLASSIFY_INFO_VALID(nbuf) to 1
+ * - QDF_NBUF_CB_TXPT_IDX_VALUE(nbuf) to the peer's txpt_classify_idx
+ *
+ * These values are used to assist in transmit path classification.
+ *
+ * Return: None
+ */
+static inline void
+dp_classify_txpt_idx(struct dp_soc *soc,
+		     struct dp_peer *da_peer, qdf_nbuf_t nbuf)
+{
+	if (da_peer && da_peer->txpt_classify_idx_valid) {
+		QDF_NBUF_CB_PEER_SEARCH_IDX_VALID(nbuf) = 1;
+		QDF_NBUF_CB_PEER_SEARCH_IDX_VALUE(nbuf) =
+						da_peer->txpt_classify_idx;
+	}
+}
+#else
+static inline void
+dp_classify_txpt_idx(struct dp_soc *soc,
+		     struct dp_peer *da_peer, qdf_nbuf_t nbuf)
 {
 }
 #endif
@@ -1335,6 +1550,7 @@ bool dp_rx_intrabss_mcbc_fwd(struct dp_soc *soc, struct dp_txrx_peer *ta_peer,
 }
 
 bool dp_rx_intrabss_ucast_fwd(struct dp_soc *soc, struct dp_txrx_peer *ta_peer,
+			      struct dp_peer *da_peer,
 			      uint8_t tx_vdev_id,
 			      uint8_t *rx_tlv_hdr, qdf_nbuf_t nbuf,
 			      struct cdp_tid_rx_stats *tid_stats,
@@ -1377,6 +1593,7 @@ bool dp_rx_intrabss_ucast_fwd(struct dp_soc *soc, struct dp_txrx_peer *ta_peer,
 		QDF_NBUF_CB_PADDR(nbuf) = paddr;
 
 	dp_classify_critical_pkts(soc, ta_peer->vdev, nbuf);
+	dp_classify_txpt_idx(soc, da_peer, nbuf);
 
 	/* Don't send packets if tx is paused */
 	if (!soc->is_tx_pause && !dp_tx_send((struct cdp_soc_t *)soc,
@@ -1724,12 +1941,6 @@ uint8_t dp_rx_process_invalid_peer(struct dp_soc *soc, qdf_nbuf_t mpdu,
 
 	wh = (struct ieee80211_frame *)rx_pkt_hdr;
 
-	if (!DP_FRAME_IS_DATA(wh)) {
-		QDF_TRACE_ERROR_RL(QDF_MODULE_ID_DP,
-				   "only for data frames");
-		goto free;
-	}
-
 	nbuf_len = qdf_nbuf_len(mpdu);
 	if (nbuf_len < sizeof(struct ieee80211_frame)) {
 		dp_rx_info_rl("%pK: Invalid nbuf length: %u", soc, nbuf_len);
@@ -1744,10 +1955,26 @@ uint8_t dp_rx_process_invalid_peer(struct dp_soc *soc, qdf_nbuf_t mpdu,
 
 	qdf_spin_lock_bh(&pdev->vdev_list_lock);
 	DP_PDEV_ITERATE_VDEV_LIST(pdev, vdev) {
-		if (qdf_mem_cmp(wh->i_addr1, vdev->mac_addr.raw,
+		if (vdev->opmode != wlan_op_mode_passthru &&
+		    qdf_mem_cmp(wh->i_addr1, vdev->mac_addr.raw,
 				QDF_MAC_ADDR_SIZE) == 0) {
 			qdf_spin_unlock_bh(&pdev->vdev_list_lock);
 			goto out;
+		} else if (vdev->opmode == wlan_op_mode_passthru) {
+			uint32_t l3_hdr_pad;
+
+			qdf_spin_unlock_bh(&pdev->vdev_list_lock);
+
+			l3_hdr_pad =
+				hal_rx_msdu_end_l3_hdr_padding_get(soc->hal_soc,
+								   rx_tlv_hdr);
+
+			dp_rx_skip_tlvs(soc, mpdu, l3_hdr_pad);
+			if (dp_rx_deliver_raw_passthru(soc, vdev, NULL, mpdu,
+						       rx_tlv_hdr))
+				goto free;
+			else
+				return 0;
 		}
 	}
 	qdf_spin_unlock_bh(&pdev->vdev_list_lock);
@@ -1758,6 +1985,12 @@ uint8_t dp_rx_process_invalid_peer(struct dp_soc *soc, qdf_nbuf_t mpdu,
 	}
 
 out:
+	if (!DP_FRAME_IS_DATA(wh)) {
+		QDF_TRACE_ERROR_RL(QDF_MODULE_ID_DP,
+				   "only for data frames");
+		goto free;
+	}
+
 	if (vdev->opmode == wlan_op_mode_ap) {
 		peer = dp_peer_find_hash_find(soc, wh->i_addr2, 0,
 					      vdev->vdev_id,
@@ -1946,13 +2179,14 @@ static inline uint32_t dp_get_l3_hdr_pad_len(struct dp_soc *soc,
 	return l3_hdr_pad;
 }
 
-qdf_nbuf_t dp_rx_sg_create(struct dp_soc *soc, qdf_nbuf_t nbuf)
+qdf_nbuf_t dp_rx_sg_create(struct dp_soc *soc, qdf_nbuf_t nbuf, bool skip_tlvs)
 {
 	qdf_nbuf_t parent, frag_list, frag_tail, next = NULL;
 	uint16_t frag_list_len = 0;
 	uint16_t mpdu_len;
 	bool last_nbuf;
 	uint32_t l3_hdr_pad_offset = 0;
+	uint8_t *parent_tlvs;
 
 	/*
 	 * Use msdu len got from REO entry descriptor instead since
@@ -2000,6 +2234,18 @@ qdf_nbuf_t dp_rx_sg_create(struct dp_soc *soc, qdf_nbuf_t nbuf)
 	nbuf = nbuf->next;
 
 	/*
+	 * Delivering packet via invalid peer path uses parent nbuf tlvs
+	 * to find the l3_hdr_pad value. Since the MSDU_END tlv is valid
+	 * only for the last msdu, set the correct value in the parent
+	 * nbuf tlvs for referencing later.
+	 */
+	if (!skip_tlvs) {
+		parent_tlvs = qdf_nbuf_data(parent);
+		hal_rx_msdu_end_l3_hdr_padding_set(soc->hal_soc, parent_tlvs,
+						   l3_hdr_pad_offset);
+	}
+
+	/*
 	 * set the start bit in the first nbuf we encounter with continuation
 	 * bit set. This has the proper mpdu length set as it is the first
 	 * msdu of the mpdu. this becomes the parent nbuf and the subsequent
@@ -2021,8 +2267,10 @@ qdf_nbuf_t dp_rx_sg_create(struct dp_soc *soc, qdf_nbuf_t nbuf)
 	 */
 	if (last_nbuf) {
 		DP_STATS_INC(soc, rx.err.msdu_continuation_err, 1);
-		qdf_nbuf_pull_head(parent,
-				   soc->rx_pkt_tlv_size + l3_hdr_pad_offset);
+		if (skip_tlvs)
+			qdf_nbuf_pull_head(parent,
+					   soc->rx_pkt_tlv_size +
+					   l3_hdr_pad_offset);
 		return parent;
 	}
 
@@ -2052,8 +2300,9 @@ qdf_nbuf_t dp_rx_sg_create(struct dp_soc *soc, qdf_nbuf_t nbuf)
 	qdf_nbuf_append_ext_list(parent, frag_list, frag_list_len);
 	parent->next = next;
 
-	qdf_nbuf_pull_head(parent,
-			   soc->rx_pkt_tlv_size + l3_hdr_pad_offset);
+	if (skip_tlvs)
+		qdf_nbuf_pull_head(parent,
+				   soc->rx_pkt_tlv_size + l3_hdr_pad_offset);
 	return parent;
 }
 
@@ -2169,6 +2418,10 @@ dp_rx_deliver_to_stack_ext(struct dp_soc *soc, struct dp_vdev *vdev,
 	 */
 	if (!txrx_peer->wds_ext.init)
 		return false;
+
+	dp_verbose_debug("vdev_id %u peer_id %u dest_mac " QDF_MAC_ADDR_FMT,
+			 vdev->vdev_id, txrx_peer->peer_id,
+			 QDF_MAC_ADDR_REF(nbuf_head->data));
 
 	if (txrx_peer->osif_rx)
 		txrx_peer->osif_rx(txrx_peer->wds_ext.osif_peer, nbuf_head);
@@ -2844,6 +3097,9 @@ void dp_rx_msdu_stats_update(struct dp_soc *soc, qdf_nbuf_t nbuf,
 				   is_not_amsdu, link_id);
 	DP_PEER_PER_PKT_STATS_INCC(txrx_peer, rx.amsdu_cnt, 1,
 				   !is_not_amsdu, link_id);
+	DP_PEER_PER_PKT_STATS_INCC(txrx_peer, rx.mpdu_cnt, 1,
+				   qdf_nbuf_is_rx_chfrag_start(nbuf),
+				   link_id);
 	DP_PEER_PER_PKT_STATS_INCC(txrx_peer, rx.rx_retries, 1,
 				   qdf_nbuf_is_rx_retry_flag(nbuf), link_id);
 	dp_peer_update_rx_pkt_per_lmac(txrx_peer, nbuf, link_id);
@@ -3604,28 +3860,102 @@ void dp_rx_pdev_desc_pool_deinit(struct dp_pdev *pdev)
 	dp_rx_desc_pool_deinit(soc, rx_desc_pool, mac_for_pdev);
 }
 
-QDF_STATUS
-dp_rx_pdev_buffers_alloc(struct dp_pdev *pdev)
+#ifdef IPA_OPT_WIFI_DP
+#define DP_DUMP_GROUP_SIZE 6
+#define DP_OPT_DP_IPV4_DUMP_SIZE 40
+#define DP_OPT_DP_IPV6_DUMP_SIZE 60
+#define DP_OPT_DP_DUMP_BUF_SIZE 512
+static inline void dp_dump_opt_dp_pkt(uint8_t *pkt_data, size_t len,
+				      bool cce_match, uint16_t cce_metadata,
+				      enum dp_rx_path_tag rx_path_tag)
 {
-	int mac_for_pdev = pdev->lmac_id;
+	size_t offset = 0;
+	char fullbuf[DP_OPT_DP_DUMP_BUF_SIZE];
+	int total = 0;
+
+	while (offset < len) {
+		total += qdf_scnprintf(fullbuf + total, sizeof(fullbuf) - total,
+				       "%02x", pkt_data[offset]);
+		offset++;
+		if (offset % DP_DUMP_GROUP_SIZE == 0)
+			total += qdf_scnprintf(fullbuf + total,
+					       DP_OPT_DP_DUMP_BUF_SIZE - total,
+					       " ");
+	}
+
+	dp_ipa_info_rl("%d:%d:%d: RX: %s", rx_path_tag, cce_match,
+		       cce_metadata, fullbuf);
+}
+
+void __dp_ipa_rx_print_opt_dp_pkt(struct dp_soc *soc, qdf_nbuf_t nbuf,
+				  enum dp_rx_path_tag rx_path_tag)
+{
+	uint8_t *ip_v6, *l3hdr, *pkt_data, *rx_tlv_hdr;
+	uint16_t ether_type, cce_metadata;
+	struct dp_opt_dp_flt *ipa_flt;
+	bool cce_match = 0;
+	uint32_t ip_v4;
+	uint8_t l3_pad;
+	int i, j, skip;
+	uint16_t ipv4_l3_type = qdf_ntohs(QDF_NBUF_TRAC_IPV4_ETH_TYPE);
+	uint16_t ipv6_l3_type = qdf_ntohs(QDF_NBUF_TRAC_IPV6_ETH_TYPE);
+
+	ipa_flt = &soc->ipa_flt[0];
+	rx_tlv_hdr = qdf_nbuf_data(nbuf);
+	l3_pad = hal_rx_msdu_end_l3_hdr_padding_get(soc->hal_soc, rx_tlv_hdr);
+	pkt_data = nbuf->data + soc->rx_pkt_tlv_size + l3_pad;
+	l3hdr = pkt_data + sizeof(qdf_ether_header_t);
+	ether_type = hal_rx_tlv_l3_type_get(soc->hal_soc, rx_tlv_hdr);
+	cce_metadata = hal_rx_msdu_cce_metadata_get(soc->hal_soc, rx_tlv_hdr);
+	cce_match = hal_rx_msdu_cce_match_get(soc->hal_soc, rx_tlv_hdr);
+	if (ether_type == QDF_NBUF_TRAC_IPV4_ETH_TYPE)
+		ip_v4 = ((qdf_net_iphdr_t *)l3hdr)->ip_saddr;
+	else if (ether_type == QDF_NBUF_TRAC_IPV6_ETH_TYPE)
+		ip_v6 = ((qdf_net_ipv6hdr_t *)l3hdr)->ipv6_saddr.in6_u.u6_addr8;
+
+	for (i = 0; i < DP_OPT_DP_NUM_FILTER; i++) {
+		skip = 0;
+		if (ether_type == QDF_NBUF_TRAC_IPV4_ETH_TYPE &&
+		    ipa_flt[i].l3_type == ipv4_l3_type &&
+		    ip_v4 == ipa_flt[i].opt_dp_src_ipv4) {
+			dp_dump_opt_dp_pkt(pkt_data, DP_OPT_DP_IPV4_DUMP_SIZE,
+					   cce_match, cce_metadata,
+					   rx_path_tag);
+			DP_STATS_INC(soc, rx.opt_dp_pkts[rx_path_tag], 1);
+		} else if (ether_type == QDF_NBUF_TRAC_IPV6_ETH_TYPE &&
+			   ipa_flt[i].l3_type == ipv6_l3_type) {
+			for (j = 0; j < DP_IPV6_SRC_IP_LEN; j++) {
+				if (ipa_flt[i].opt_dp_src_ipv6[j] != ip_v6[j]) {
+					skip = 1;
+					break;
+				}
+			}
+
+			if (skip)
+				continue;
+			dp_dump_opt_dp_pkt(pkt_data, DP_OPT_DP_IPV6_DUMP_SIZE,
+					   cce_match, cce_metadata,
+					   rx_path_tag);
+			DP_STATS_INC(soc, rx.opt_dp_pkts[rx_path_tag], 1);
+		}
+	}
+}
+#endif
+
+static inline QDF_STATUS
+__dp_rx_pdev_buffers_alloc(struct dp_pdev *pdev, struct dp_srng *dp_rxdma_srng)
+{
 	struct dp_soc *soc = pdev->soc;
-	struct dp_srng *dp_rxdma_srng;
+	uint32_t target_type = hal_get_target_type(soc->hal_soc);
 	struct rx_desc_pool *rx_desc_pool;
 	uint32_t rxdma_entries;
-	uint32_t target_type = hal_get_target_type(soc->hal_soc);
 	uint32_t num_rx_buffers;
-
-	dp_rxdma_srng = &soc->rx_refill_buf_ring[mac_for_pdev];
+	int mac_for_pdev = pdev->lmac_id;
 
 	rxdma_entries = dp_get_num_entries(pdev,
 					   dp_rxdma_srng->num_entries,
 					   QDF_BUFF_TYPE_RX);
 	rx_desc_pool = &soc->rx_desc_buf[mac_for_pdev];
-
-	/* Initialize RX buffer pool which will be
-	 * used during low memory conditions
-	 */
-	dp_rx_buffer_pool_init(soc, mac_for_pdev);
 	num_rx_buffers = dp_rx_get_num_buffers_required(rx_desc_pool,
 							rxdma_entries);
 
@@ -3641,6 +3971,99 @@ dp_rx_pdev_buffers_alloc(struct dp_pdev *pdev)
 							num_rx_buffers);
 }
 
+#ifdef DP_FEATURE_DIRECT_REFILL
+static inline QDF_STATUS
+_dp_rx_pdev_buffers_alloc(struct dp_pdev *pdev)
+{
+	int i, mac_for_pdev = pdev->lmac_id;
+	struct dp_soc *soc = pdev->soc;
+	struct dp_srng *dp_rxdma_srng;
+	QDF_STATUS status;
+
+	/* Initialize RX buffer pool which will be
+	 * used during low memory conditions
+	 */
+	dp_rx_buffer_pool_init(soc, mac_for_pdev);
+
+	dp_info("mac_for_pdev %d num_replenish_rings %d",
+		mac_for_pdev, soc->num_replenish_rings[mac_for_pdev]);
+	for (i = 0; i < soc->num_replenish_rings[mac_for_pdev]; i++) {
+		dp_rxdma_srng = soc->replenish_rings[mac_for_pdev][i];
+		status = __dp_rx_pdev_buffers_alloc(pdev, dp_rxdma_srng);
+		if (QDF_IS_STATUS_ERROR(status))
+			break;
+	}
+
+	return status;
+}
+#else
+static inline QDF_STATUS
+_dp_rx_pdev_buffers_alloc(struct dp_pdev *pdev)
+{
+	int mac_for_pdev = pdev->lmac_id;
+	struct dp_soc *soc = pdev->soc;
+	struct dp_srng *dp_rxdma_srng;
+
+	/* Initialize RX buffer pool which will be
+	 * used during low memory conditions
+	 */
+	dp_rx_buffer_pool_init(soc, mac_for_pdev);
+	dp_rxdma_srng = &soc->rx_refill_buf_ring[mac_for_pdev];
+
+	return __dp_rx_pdev_buffers_alloc(pdev, dp_rxdma_srng);
+}
+#endif
+
+#ifndef FEATURE_DAL_DP_SUPPORT
+QDF_STATUS
+dp_rx_pdev_buffers_alloc(struct dp_pdev *pdev)
+{
+	return _dp_rx_pdev_buffers_alloc(pdev);
+}
+#else
+QDF_STATUS
+dp_rx_pdev_buffers_alloc(struct dp_pdev *pdev)
+{
+	struct dp_soc *soc = pdev->soc;
+
+	/* Buffers will be attached during DAL SOC init */
+	if (wlan_cfg_is_dal_feature_enabled(soc->wlan_cfg_ctx))
+		return QDF_STATUS_SUCCESS;
+
+	return _dp_rx_pdev_buffers_alloc(pdev);
+}
+#endif /* FEATURE_DAL_DP_SUPPORT */
+
+#ifdef DP_FEATURE_RX_BUFFER_RECYCLE
+void
+dp_rx_pdev_buffers_free(struct dp_pdev *pdev)
+{
+	int mac_for_pdev = pdev->lmac_id;
+	struct dp_soc *soc = pdev->soc;
+	struct rx_desc_pool *rx_desc_pool;
+	uint32_t target_type = hal_get_target_type(soc->hal_soc);
+	struct dp_rx_page_pool *rx_pp = &soc->rx_pp[mac_for_pdev];
+	struct dp_rx_pp_params *pp = &rx_pp->main_pool[0];
+
+	if (pp->pp) {
+		int bc = qdf_page_pool_get_buf_count(pp->pp, pp->pp_track_id);
+		uint32_t ac = qdf_page_pool_get_alloc_cache_count(pp->pp);
+
+		dp_info("pp deinit pre-free: pp=%pK track_id=%d"
+			" pool_size=%zu buff_count=%d alloc_cache=%u",
+			pp->pp, pp->pp_track_id, pp->pool_size, bc, ac);
+	}
+
+	rx_desc_pool = &soc->rx_desc_buf[mac_for_pdev];
+
+	if (target_type == TARGET_TYPE_QCN9160)
+		dp_rx_desc_frag_free(soc, rx_desc_pool);
+	else
+		dp_rx_desc_nbuf_free(soc, rx_desc_pool, false);
+
+	dp_rx_buffer_pool_deinit(soc, mac_for_pdev);
+}
+#else
 void
 dp_rx_pdev_buffers_free(struct dp_pdev *pdev)
 {
@@ -3658,6 +4081,7 @@ dp_rx_pdev_buffers_free(struct dp_pdev *pdev)
 
 	dp_rx_buffer_pool_deinit(soc, mac_for_pdev);
 }
+#endif
 
 #ifdef DP_RX_SPECIAL_FRAME_NEED
 bool dp_rx_deliver_special_frame(struct dp_soc *soc,
@@ -3823,6 +4247,9 @@ void dp_rx_calculate_per_ring_pkt_avg(struct cdp_soc_t *cdp_soc)
 	int cpu;
 
 	for (i = 0; i < MAX_REO_DEST_RINGS; i++) {
+		if (dp_srng_check_dal_owned_ring(&soc->reo_dest_ring[i]))
+			continue;
+
 		rx_pkt_cnt = 0;
 		for (cpu = 0; cpu < num_possible_cpus(); cpu++)
 			rx_pkt_cnt += soc->stats.rx.ring_packets[cpu][i];
@@ -3872,6 +4299,9 @@ void dp_rx_get_per_ring_pkt_avg(struct cdp_soc_t *cdp_soc,
 	int i;
 
 	for (i = 0; i < MAX_REO_DEST_RINGS; i++) {
+		if (dp_srng_check_dal_owned_ring(&soc->reo_dest_ring[i]))
+			continue;
+
 		rx_ring_stats = &soc->stats.rx.rx_pkt_cnt[i];
 		avg_pkt_cnt[i] = rx_ring_stats->avg_pkt_cnt;
 		*total_avg_pkts += rx_ring_stats->avg_pkt_cnt;
@@ -3953,10 +4383,8 @@ dp_rx_buffers_replenish_on_demand(struct cdp_soc_t *cdp_soc,
 		return num_alloc_desc;
 	}
 
-	dp_rx_buffers_replenish_simple(soc, pdev_id,
-				       &soc->rx_refill_buf_ring[pdev_id],
-				       rx_desc_pool, num_alloc_desc,
-				       &head, &tail);
+	dp_rx_buffers_replenish_wrapper(soc, pdev_id, num_alloc_desc,
+					&head, &tail, false);
 
 	return num_alloc_desc;
 }

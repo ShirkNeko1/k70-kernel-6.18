@@ -65,6 +65,16 @@ QDF_STATUS ucfg_pmo_psoc_close(struct wlan_objmgr_psoc *psoc);
 uint32_t ucfg_pmo_get_apf_instruction_size(struct wlan_objmgr_psoc *psoc);
 
 /**
+ * ucfg_pmo_store_apf_mode() - store the APF mode
+ * @psoc: pointer to psoc object
+ * @apf_mode: apf mode
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS ucfg_pmo_store_apf_mode(struct wlan_objmgr_psoc *psoc,
+				   uint32_t apf_mode);
+
+/**
  * ucfg_pmo_set_apf_mode() - set the APF mode
  * @psoc: pointer to psoc object
  * @apf_mode: apf mode
@@ -145,7 +155,7 @@ QDF_STATUS ucfg_pmo_update_psoc_config(struct wlan_objmgr_psoc *psoc,
 /**
  * ucfg_pmo_psoc_set_caps() - overwrite configured device capability flags
  * @psoc: the psoc for which the capabilities apply
- * @caps: the cabability information to configure
+ * @caps: the capability information to configure
  *
  * Return: QDF_STATUS
  */
@@ -550,6 +560,15 @@ QDF_STATUS ucfg_pmo_disable_hw_filter_in_fwr(struct wlan_objmgr_vdev *vdev);
  * Return: max mc addr supported count for all vdev in corresponding psoc
  */
 uint8_t ucfg_pmo_max_mc_addr_supported(struct wlan_objmgr_psoc *psoc);
+
+/**
+ * ucfg_pmo_rate_limit_needed() -  check allow or not to set mc addr list
+ * wmi cmd to fw based on pending cmds
+ * @psoc: objmgr psoc
+ *
+ * Return: bool
+ */
+bool ucfg_pmo_rate_limit_needed(struct wlan_objmgr_psoc *psoc);
 
 /**
  * ucfg_pmo_cache_mc_addr_list(): API to cache mc addr list in pmo vdev priv obj
@@ -1090,6 +1109,18 @@ QDF_STATUS ucfg_pmo_psoc_bus_runtime_suspend(struct wlan_objmgr_psoc *psoc,
  */
 QDF_STATUS ucfg_pmo_psoc_bus_runtime_resume(struct wlan_objmgr_psoc *psoc,
 					    pmo_pld_auto_resume_cb pld_cb);
+
+/**
+ * ucfg_pmo_psoc_apply_tbtt_nack_rtpm_delay(): arm RTPM TBTT-nack delay
+ * @psoc: objmgr psoc
+ *
+ * Call only after ucfg_pmo_psoc_bus_runtime_suspend() has returned, so
+ * the shortened delay it may arm is not immediately reset by that same
+ * suspend attempt's own WMI traffic.
+ *
+ * Return: none
+ */
+void ucfg_pmo_psoc_apply_tbtt_nack_rtpm_delay(struct wlan_objmgr_psoc *psoc);
 #endif
 
 /**
@@ -1595,6 +1626,13 @@ ucfg_pmo_set_apf_mode(struct wlan_objmgr_psoc *psoc,
 	return QDF_STATUS_SUCCESS;
 }
 
+static inline QDF_STATUS
+ucfg_pmo_store_apf_mode(struct wlan_objmgr_psoc *psoc,
+			uint32_t apf_mode)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
 static inline uint8_t
 ucfg_pmo_get_pkt_filter_bitmap(struct wlan_objmgr_psoc *psoc)
 {
@@ -1767,6 +1805,11 @@ ucfg_pmo_cache_mc_addr_list(
 		struct pmo_mc_addr_list_params *mc_list_config)
 {
 	return QDF_STATUS_SUCCESS;
+}
+
+bool ucfg_pmo_rate_limit_needed(struct wlan_objmgr_psoc *psoc)
+{
+	return false;
 }
 
 static inline QDF_STATUS
@@ -1985,6 +2028,11 @@ ucfg_pmo_psoc_bus_runtime_resume(
 		pmo_pld_auto_suspend_cb pld_cb)
 {
 	return QDF_STATUS_SUCCESS;
+}
+
+static inline void
+ucfg_pmo_psoc_apply_tbtt_nack_rtpm_delay(struct wlan_objmgr_psoc *psoc)
+{
 }
 #endif
 
@@ -2604,4 +2652,57 @@ QDF_STATUS ucfg_pmo_get_vdev_bridge_addr(struct wlan_objmgr_vdev *vdev,
  * Return: true if FW debug is enable otherwise false
  */
 bool ucfg_pmo_is_fw_debug_enable(struct wlan_objmgr_psoc *psoc);
+
+/**
+ * ucfg_pmo_get_ns_offload_enable_dynamic() - get NS offload dynamic enable
+ * @vdev: vdev objmgr handle
+ *
+ * Return: true is NS offload is dynamically disabled else false
+ */
+bool
+ucfg_pmo_get_ns_offload_enable_dynamic(struct wlan_objmgr_vdev *vdev);
+
+/**
+ * ucfg_pmo_set_ns_offload_enable_dynamic() - Set NS offload dynamic enable
+ * @vdev: vdev objmgr handle
+ * @trigger: pmo trigger
+ * @ns_offload_enable_dyn: NS offload enable dynamic
+ *
+ * Return: None
+ */
+void
+ucfg_pmo_set_ns_offload_enable_dynamic(struct wlan_objmgr_vdev *vdev,
+				       enum pmo_offload_trigger trigger,
+				       bool ns_offload_enable_dyn);
+
+/**
+ * ucfg_pmo_is_wow_optimization_enabled() - Check if WoW optimization is enabled
+ * @psoc: psoc objmgr handle
+ *
+ * Return: true if WoW timeline optimization is supported, false otherwise
+ */
+bool ucfg_pmo_is_wow_optimization_enabled(struct wlan_objmgr_psoc *psoc);
+
+/**
+ * ucfg_pmo_send_vdev_sta_ps_param() - Send STA power save parameter to firmware
+ * @vdev: vdev objmgr handle
+ * @ps_param: power save parameter type
+ * @param_value: parameter value
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+ucfg_pmo_send_vdev_sta_ps_param(struct wlan_objmgr_vdev *vdev,
+				enum pmo_sta_powersave_param ps_param,
+				uint32_t param_value);
+
+/**
+ * ucfg_pmo_get_beacon_lio_update_on_screen_on_off() - Get beacon LIO screen
+ * state update configuration
+ * @psoc: objmgr psoc handle
+ *
+ * Return: true if enabled, false otherwise
+ */
+bool
+ucfg_pmo_get_beacon_lio_update_on_screen_on_off(struct wlan_objmgr_psoc *psoc);
 #endif /* end  of _WLAN_PMO_UCFG_API_H_ */

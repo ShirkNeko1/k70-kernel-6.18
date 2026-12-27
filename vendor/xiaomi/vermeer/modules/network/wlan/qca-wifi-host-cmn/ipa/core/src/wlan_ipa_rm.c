@@ -1,6 +1,5 @@
 /*
  * Copyright (c) 2013-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
@@ -204,13 +203,6 @@ void wlan_ipa_init_metering(struct wlan_ipa_priv *ipa_ctx)
 }
 #endif
 
-#ifdef IPA_OPT_WIFI_DP
-void wlan_ipa_add_rem_flt_cb_event(struct wlan_ipa_priv *ipa_ctx)
-{
-	qdf_event_create(&ipa_ctx->ipa_flt_evnt);
-}
-#endif
-
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0)) && \
 	!defined(CONFIG_IPA_WDI_UNIFIED_API)
 /**
@@ -266,7 +258,8 @@ QDF_STATUS wlan_ipa_wdi_rm_request(struct wlan_ipa_priv *ipa_ctx)
 
 	if (ipa_ctx->wake_lock_released) {
 		qdf_wake_lock_acquire(&ipa_ctx->wake_lock,
-				      WIFI_POWER_EVENT_WAKELOCK_IPA);
+				      WIFI_POWER_EVENT_WAKELOCK_IPA,
+				      QDF_WAKE_TIME_DEFINED);
 		ipa_ctx->wake_lock_released = false;
 	}
 	qdf_spin_unlock_bh(&ipa_ctx->rm_lock);

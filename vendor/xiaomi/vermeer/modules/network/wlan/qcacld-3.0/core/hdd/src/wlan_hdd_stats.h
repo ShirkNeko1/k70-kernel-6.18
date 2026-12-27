@@ -111,10 +111,10 @@ extern const struct nla_policy qca_wlan_vendor_ll_get_policy[
  */
 struct index_he_data_rate_type {
 	uint8_t beacon_rate_index;
-	uint16_t supported_HE20_rate[MAX_HE_DCM_INDEX][3];
-	uint16_t supported_HE40_rate[MAX_HE_DCM_INDEX][3];
-	uint16_t supported_HE80_rate[MAX_HE_DCM_INDEX][3];
-	uint16_t supported_HE160_rate[MAX_HE_DCM_INDEX][3];
+	uint32_t supported_HE20_rate[MAX_HE_DCM_INDEX][3];
+	uint32_t supported_HE40_rate[MAX_HE_DCM_INDEX][3];
+	uint32_t supported_HE80_rate[MAX_HE_DCM_INDEX][3];
+	uint32_t supported_HE160_rate[MAX_HE_DCM_INDEX][3];
 };
 
 /**
@@ -420,6 +420,8 @@ void wlan_hdd_cfg80211_link_layer_stats_ext_callback(hdd_handle_t ctx,
 void hdd_lost_link_info_cb(hdd_handle_t hdd_handle,
 			   struct sir_lost_link_info *lost_link_info);
 
+void hdd_get_host_link_stats(struct wlan_hdd_link_info *link_info,
+			     struct wifi_host_link_stats *stats);
 #else /* WLAN_FEATURE_LINK_LAYER_STATS */
 
 static inline bool hdd_link_layer_stats_supported(void)
@@ -467,7 +469,6 @@ hdd_lost_link_info_cb(hdd_handle_t hdd_handle,
 		      struct sir_lost_link_info *lost_link_info)
 {
 }
-
 #endif /* End of WLAN_FEATURE_LINK_LAYER_STATS */
 
 #ifdef WLAN_FEATURE_STATS_EXT
@@ -502,6 +503,22 @@ int wlan_hdd_cfg80211_connected_chan_stats_req(struct wiphy *wiphy,
 					       const void *data,
 					       int data_len);
 
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 21) && \
+	LINUX_VERSION_CODE < KERNEL_VERSION(6, 19, 0))
+/**
+ * wlan_hdd_cfg80211_get_station() - get station statistics
+ * @wiphy: Pointer to wiphy
+ * @wdev: Pointer to wireless device
+ * @mac: Pointer to mac
+ * @sinfo: Pointer to station info
+ *
+ * Return: 0 for success, non-zero for failure
+ */
+int wlan_hdd_cfg80211_get_station(struct wiphy *wiphy,
+				  struct wireless_dev *wdev,
+				  const uint8_t *mac,
+				  struct station_info *sinfo);
+#else
 /**
  * wlan_hdd_cfg80211_get_station() - get station statistics
  * @wiphy: Pointer to wiphy
@@ -520,7 +537,25 @@ int wlan_hdd_cfg80211_get_station(struct wiphy *wiphy,
 				  struct net_device *dev, uint8_t *mac,
 				  struct station_info *sinfo);
 #endif
+#endif
 
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 21) && \
+	LINUX_VERSION_CODE < KERNEL_VERSION(6, 19, 0))
+/**
+ * wlan_hdd_cfg80211_dump_station() - dump station statistics
+ * @wiphy: Pointer to wiphy
+ * @wdev: Pointer to wireless device
+ * @idx: variable to determine whether to get stats or not
+ * @mac: Pointer to mac
+ * @sinfo: Pointer to station info
+ *
+ * Return: 0 for success, non-zero for failure
+ */
+int wlan_hdd_cfg80211_dump_station(struct wiphy *wiphy,
+				   struct wireless_dev *wdev,
+				   int idx, u8 *mac,
+				   struct station_info *sinfo);
+#else
 /**
  * wlan_hdd_cfg80211_dump_station() - dump station statistics
  * @wiphy: Pointer to wiphy
@@ -532,9 +567,10 @@ int wlan_hdd_cfg80211_get_station(struct wiphy *wiphy,
  * Return: 0 for success, non-zero for failure
  */
 int wlan_hdd_cfg80211_dump_station(struct wiphy *wiphy,
-				struct net_device *dev,
-				int idx, u8 *mac,
-				struct station_info *sinfo);
+				   struct net_device *dev,
+				   int idx, u8 *mac,
+				   struct station_info *sinfo);
+#endif
 
 struct net_device_stats *hdd_get_stats(struct net_device *dev);
 
@@ -651,6 +687,16 @@ QDF_STATUS wlan_hdd_get_rssi(struct wlan_hdd_link_info *link_info,
  * Return: QDF_STATUS_SUCCESS on success, QDF_STATUS_E_** on error
  */
 QDF_STATUS wlan_hdd_get_snr(struct wlan_hdd_link_info *link_info, int8_t *snr);
+
+/**
+ * wlan_hdd_get_station_ch_load() - Get latest channel load
+ * @link_info: Pointer to link_info in adapter
+ * @ch_load: pointer to where the channel load should be returned
+ *
+ * Return: 0 on success, negative errno on error
+ */
+int wlan_hdd_get_station_ch_load(struct wlan_hdd_link_info *link_info,
+				 int8_t *ch_load);
 
 /**
  * wlan_hdd_get_linkspeed_for_peermac() - Get link speed for a peer

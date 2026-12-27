@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2013-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -128,6 +128,26 @@ static inline void restore_tx_packet(HTC_TARGET *target, HTC_PACKET *pPacket)
 	}
 }
 
+#ifdef CONFIG_HL_SUPPORT
+static bool htc_control_tx_force_free(HTC_TARGET *target,
+				      HTC_PACKET *packet)
+{
+	return FALSE;
+}
+#else
+static bool htc_control_tx_force_free(HTC_TARGET *target,
+				      HTC_PACKET *packet)
+{
+	bool ret = FALSE;
+
+	if (target->hif_dev && hif_get_target_status(target->hif_dev)) {
+		htc_free_control_tx_packet(target, packet);
+		ret = TRUE;
+	}
+	return ret;
+}
+#endif
+
 static void send_packet_completion(HTC_TARGET *target, HTC_PACKET *pPacket)
 {
 	HTC_ENDPOINT *pEndpoint = &target->endpoint[pPacket->Endpoint];
@@ -143,10 +163,8 @@ static void send_packet_completion(HTC_TARGET *target, HTC_PACKET *pPacket)
 	 * In case of SSR, we cannot call the upper layer completion
 	 * callbacks, hence just free the nbuf and HTC packet here.
 	 */
-	if (target->hif_dev && hif_get_target_status(target->hif_dev)) {
-		htc_free_control_tx_packet(target, pPacket);
+	if (htc_control_tx_force_free(target, pPacket))
 		return;
-	}
 
 	/* do completion */
 	AR_DEBUG_PRINTF(ATH_DEBUG_SEND,
@@ -1089,7 +1107,7 @@ void htc_inc_wmi_runtime_cnt(HTC_TARGET *target, uint8_t rtpm_code)
  * htc_send_pkts_get_rtpm_id() - get runtime pm dbgid by service_id
  * @service_id: service for endpoint
  *
- * For service_id HTT_DATA_MSG_SVC, HTT message donot have a tx complete
+ * For service_id HTT_DATA_MSG_SVC, HTT message do not have a tx complete
  * from CE level, so they need runtime put which only can happen in fw
  * response. runtime put will happens at 2 ways.
  *    1 if packet tag HTC_TX_PACKET_TAG_RUNTIME_PUT, runtime put
@@ -1377,10 +1395,10 @@ static void get_htc_send_packets(HTC_TARGET *target,
 			ret = hif_rtpm_get(HIF_RTPM_GET_ASYNC, rtpm_code);
 			if (ret) {
 				/* bus suspended, runtime resume issued */
-			if (HTC_PACKET_QUEUE_DEPTH(pQueue) > 0)
-				AR_DEBUG_PRINTF(ATH_DEBUG_WARN,
-						(" pQueue depth: %d\n",
-						 HTC_PACKET_QUEUE_DEPTH(pQueue)));
+				if (HTC_PACKET_QUEUE_DEPTH(pQueue) > 0)
+					AR_DEBUG_PRINTF(ATH_DEBUG_WARN,
+							(" pQueue depth: %d\n",
+					      HTC_PACKET_QUEUE_DEPTH(pQueue)));
 
 				pPacket = htc_get_pkt_at_head(tx_queue);
 				if (!pPacket ||
@@ -2284,7 +2302,7 @@ QDF_STATUS htc_send_data_pkt(HTC_HANDLE htc_hdl, qdf_nbuf_t netbuf, int ep_id,
 	QDF_NBUF_UPDATE_TX_PKT_COUNT(netbuf, QDF_NBUF_TX_PKT_HTC);
 	DPTRACE(qdf_dp_trace(netbuf, QDF_DP_TRACE_HTC_PACKET_PTR_RECORD,
 		QDF_TRACE_DEFAULT_PDEV_ID, qdf_nbuf_data_addr(netbuf),
-		sizeof(qdf_nbuf_data(netbuf)), QDF_TX));
+		qdf_nbuf_len(netbuf), QDF_TX));
 	status = hif_send_head(target->hif_dev,
 			       pEndpoint->UL_PipeID,
 			       pEndpoint->Id, actual_length, netbuf, data_attr);
@@ -2377,7 +2395,7 @@ QDF_STATUS htc_send_data_pkt(HTC_HANDLE HTCHandle, HTC_PACKET *pPacket,
 		QDF_NBUF_UPDATE_TX_PKT_COUNT(netbuf, QDF_NBUF_TX_PKT_HTC);
 		DPTRACE(qdf_dp_trace(netbuf, QDF_DP_TRACE_HTC_PACKET_PTR_RECORD,
 			  QDF_TRACE_DEFAULT_PDEV_ID, qdf_nbuf_data_addr(netbuf),
-				sizeof(qdf_nbuf_data(netbuf)), QDF_TX));
+				qdf_nbuf_len(netbuf), QDF_TX));
 	} else {
 		LOCK_HTC_TX(target);
 		pEndpoint = &target->endpoint[1];

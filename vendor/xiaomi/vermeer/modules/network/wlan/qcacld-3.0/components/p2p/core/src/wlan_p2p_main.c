@@ -2006,6 +2006,13 @@ bool p2p_is_fw_support_wfd_r2(struct wlan_objmgr_psoc *psoc)
 }
 #endif /* FEATURE_WLAN_SUPPORT_P2P_R2 */
 
+#ifdef FEATURE_WLAN_SUPPORT_PCC
+bool p2p_is_fw_support_pcc(struct wlan_objmgr_psoc *psoc)
+{
+	return tgt_p2p_is_fw_support_pcc(psoc);
+}
+#endif  /* FEATURE_WLAN_SUPPORT_PCC */
+
 bool p2p_fw_support_ap_assist_dfs_group(struct wlan_objmgr_psoc *psoc)
 {
 	wmi_unified_t wmi_handle;
@@ -2025,7 +2032,8 @@ bool p2p_fw_support_ap_assist_dfs_group(struct wlan_objmgr_psoc *psoc)
 
 QDF_STATUS p2p_validate_ap_assist_dfs_group(struct wlan_objmgr_vdev *vdev)
 {
-	if (!p2p_is_vdev_wfd_r2_mode(vdev))
+	if (!p2p_is_vdev_wfd_r2_mode(vdev) ||
+	    !p2p_fw_support_ap_assist_dfs_group(wlan_vdev_get_psoc(vdev)))
 		return QDF_STATUS_SUCCESS;
 
 	switch (wlan_vdev_mlme_get_opmode(vdev)) {
@@ -2355,6 +2363,12 @@ bool p2p_is_p2p_go_noa_in_progress(struct wlan_objmgr_pdev *pdev,
 	struct p2p_vdev_priv_obj *p2p_vdev_obj;
 	bool noa_in_prog = false;
 	uint8_t index;
+	uint32_t num_desc;
+
+	if (!pdev) {
+		p2p_err("pdev is NULL");
+		return noa_in_prog;
+	}
 
 	vdev = wlan_objmgr_get_vdev_by_id_from_pdev(pdev, vdev_id,
 						    WLAN_P2P_ID);
@@ -2371,11 +2385,18 @@ bool p2p_is_p2p_go_noa_in_progress(struct wlan_objmgr_pdev *pdev,
 		goto end;
 	}
 
-	for (index = 0; index < p2p_vdev_obj->noa_info->num_desc; index++) {
+	num_desc = p2p_vdev_obj->noa_info->num_desc;
+	if (num_desc > P2P_MAX_NOA_DESC) {
+		p2p_err("num_desc %u exceeds max %u, clamping",
+			num_desc, P2P_MAX_NOA_DESC);
+		num_desc = P2P_MAX_NOA_DESC;
+	}
+
+	for (index = 0; index < num_desc; index++) {
 		if (p2p_vdev_obj->noa_info->noa_desc[index].type_count ==
-					SINGLE_SHOT_NOA &&
-					p2p_vdev_obj->noa_info->noa_desc[index].duration >
-					SINGLE_SHOT_NOA_THRESHOLD) {
+							SINGLE_SHOT_NOA &&
+		    p2p_vdev_obj->noa_info->noa_desc[index].duration >
+						SINGLE_SHOT_NOA_THRESHOLD) {
 			noa_in_prog = true;
 			goto end;
 		}

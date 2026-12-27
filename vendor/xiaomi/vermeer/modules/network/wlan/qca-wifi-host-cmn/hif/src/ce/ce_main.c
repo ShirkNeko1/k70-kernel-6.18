@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2013-2021 The Linux Foundation. All rights reserved.
- *  Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -44,13 +44,6 @@
 
 #define CE_POLL_TIMEOUT 10      /* ms */
 
-#define AGC_DUMP         1
-#define CHANINFO_DUMP    2
-#define BB_WATCHDOG_DUMP 3
-#ifdef CONFIG_ATH_PCIE_ACCESS_DEBUG
-#define PCIE_ACCESS_DUMP 4
-#endif
-#include "mp_dev.h"
 #ifdef HIF_CE_LOG_INFO
 #include "qdf_hang_event_notifier.h"
 #endif
@@ -440,39 +433,6 @@ static struct ce_int_assignment ce_int_context[NUM_CE_CONTEXT] = {
 	} },
 #endif
 };
-
-
-void hif_trigger_dump(struct hif_opaque_softc *hif_ctx,
-		      uint8_t cmd_id, bool start)
-{
-	struct hif_softc *scn = HIF_GET_SOFTC(hif_ctx);
-
-	switch (cmd_id) {
-	case AGC_DUMP:
-		if (start)
-			priv_start_agc(scn);
-		else
-			priv_dump_agc(scn);
-		break;
-	case CHANINFO_DUMP:
-		if (start)
-			priv_start_cap_chaninfo(scn);
-		else
-			priv_dump_chaninfo(scn);
-		break;
-	case BB_WATCHDOG_DUMP:
-		priv_dump_bbwatchdog(scn);
-		break;
-#ifdef CONFIG_ATH_PCIE_ACCESS_DEBUG
-	case PCIE_ACCESS_DUMP:
-		hif_target_access_log_dump();
-		break;
-#endif
-	default:
-		hif_err("Invalid htc dump command: %d", cmd_id);
-		break;
-	}
-}
 
 static void ce_poll_timeout(void *arg)
 {
@@ -1306,6 +1266,64 @@ static struct service_to_pipe target_service_to_ce_map_wcn7750[] = {
 };
 #endif
 
+#if (defined(QCA_WIFI_WCN8750))
+#ifdef FEATURE_DIRECT_LINK
+static struct service_to_pipe target_service_to_ce_map_wcn8750_direct_link[] = {
+	{ WMI_DATA_VO_SVC, PIPEDIR_OUT, 3, },
+	{ WMI_DATA_VO_SVC, PIPEDIR_IN, 2, },
+	{ WMI_DATA_BK_SVC, PIPEDIR_OUT, 3, },
+	{ WMI_DATA_BK_SVC, PIPEDIR_IN, 2, },
+	{ WMI_DATA_BE_SVC, PIPEDIR_OUT, 3, },
+	{ WMI_DATA_BE_SVC, PIPEDIR_IN, 2, },
+	{ WMI_DATA_VI_SVC, PIPEDIR_OUT, 3, },
+	{ WMI_DATA_VI_SVC, PIPEDIR_IN, 2, },
+	{ WMI_CONTROL_SVC, PIPEDIR_OUT, 3, },
+	{ WMI_CONTROL_SVC, PIPEDIR_IN, 2, },
+	{ HTC_CTRL_RSVD_SVC, PIPEDIR_OUT, 4, },
+	{ HTC_CTRL_RSVD_SVC, PIPEDIR_IN, 2, },
+	{ HTT_DATA_MSG_SVC, PIPEDIR_OUT, 4, },
+	{ HTT_DATA_MSG_SVC, PIPEDIR_IN, 1, },
+#ifdef WLAN_FEATURE_WMI_DIAG_OVER_CE7
+	{ WMI_CONTROL_DIAG_SVC, PIPEDIR_IN, 7, },
+#endif
+	{ LPASS_DATA_MSG_SVC, PIPEDIR_OUT, 0, },
+	{ LPASS_DATA_MSG_SVC, PIPEDIR_IN, 5, },
+	/* (Additions here) */
+	{ 0, 0, 0, },
+};
+#endif
+
+static struct service_to_pipe target_service_to_ce_map_wcn8750[] = {
+	{ WMI_DATA_VO_SVC, PIPEDIR_OUT, 3, },
+	{ WMI_DATA_VO_SVC, PIPEDIR_IN, 2, },
+	{ WMI_DATA_BK_SVC, PIPEDIR_OUT, 3, },
+	{ WMI_DATA_BK_SVC, PIPEDIR_IN, 2, },
+	{ WMI_DATA_BE_SVC, PIPEDIR_OUT, 3, },
+	{ WMI_DATA_BE_SVC, PIPEDIR_IN, 2, },
+	{ WMI_DATA_VI_SVC, PIPEDIR_OUT, 3, },
+	{ WMI_DATA_VI_SVC, PIPEDIR_IN, 2, },
+	{ WMI_CONTROL_SVC, PIPEDIR_OUT, 3, },
+	{ WMI_CONTROL_SVC, PIPEDIR_IN, 2, },
+	{ HTC_CTRL_RSVD_SVC, PIPEDIR_OUT, 0, },
+	{ HTC_CTRL_RSVD_SVC, PIPEDIR_IN, 2, },
+	{ HTT_DATA_MSG_SVC, PIPEDIR_OUT, 4, },
+	{ HTT_DATA_MSG_SVC, PIPEDIR_IN, 1, },
+#ifdef WLAN_FEATURE_WMI_DIAG_OVER_CE7
+	{ WMI_CONTROL_DIAG_SVC, PIPEDIR_IN, 7, },
+#endif
+	/* (Additions here) */
+	{ 0, 0, 0, },
+};
+#else
+#ifdef FEATURE_DIRECT_LINK
+static struct service_to_pipe target_service_to_ce_map_wcn8750_direct_link[] = {
+};
+#endif
+
+static struct service_to_pipe target_service_to_ce_map_wcn8750[] = {
+};
+#endif
+
 #if (defined(QCA_WIFI_QCC2072))
 static struct service_to_pipe target_service_to_ce_map_qcc2072[] = {
 	{ WMI_DATA_VO_SVC, PIPEDIR_OUT, 3, },
@@ -1569,6 +1587,32 @@ hif_select_service_to_pipe_map_wcn7750(struct hif_softc *scn,
 			sizeof(target_service_to_ce_map_wcn7750);
 	}
 }
+
+/**
+ * hif_select_service_to_pipe_map_wcn8750() - Select service to CE map
+ *  configuration for WCN8750
+ * @scn: HIF context
+ * @tgt_svc_map_to_use: returned service map
+ * @sz_tgt_svc_map_to_use: returned length of the service map
+ *
+ * Return: None
+ */
+static inline void
+hif_select_service_to_pipe_map_wcn8750(struct hif_softc *scn,
+				       struct service_to_pipe **tgt_svc_map_to_use,
+				       uint32_t *sz_tgt_svc_map_to_use)
+{
+	if (pld_is_direct_link_supported(scn->qdf_dev->dev)) {
+		*tgt_svc_map_to_use =
+			target_service_to_ce_map_wcn8750_direct_link;
+		*sz_tgt_svc_map_to_use =
+			sizeof(target_service_to_ce_map_wcn8750_direct_link);
+	} else {
+		*tgt_svc_map_to_use = target_service_to_ce_map_wcn8750;
+		*sz_tgt_svc_map_to_use =
+			sizeof(target_service_to_ce_map_wcn8750);
+	}
+}
 #else
 static inline void
 hif_select_service_to_pipe_map_kiwi(struct hif_softc *scn,
@@ -1586,6 +1630,15 @@ hif_select_service_to_pipe_map_wcn7750(struct hif_softc *scn,
 {
 	*tgt_svc_map_to_use = target_service_to_ce_map_wcn7750;
 	*sz_tgt_svc_map_to_use = sizeof(target_service_to_ce_map_wcn7750);
+}
+
+static inline void
+hif_select_service_to_pipe_map_wcn8750(struct hif_softc *scn,
+				       struct service_to_pipe **tgt_svc_map_to_use,
+				       uint32_t *sz_tgt_svc_map_to_use)
+{
+	*tgt_svc_map_to_use = target_service_to_ce_map_wcn8750;
+	*sz_tgt_svc_map_to_use = sizeof(target_service_to_ce_map_wcn8750);
 }
 #endif
 
@@ -1642,6 +1695,11 @@ static void hif_select_service_to_pipe_map(struct hif_softc *scn,
 			break;
 		case TARGET_TYPE_WCN7750:
 			hif_select_service_to_pipe_map_wcn7750(scn,
+							       tgt_svc_map_to_use,
+							       sz_tgt_svc_map_to_use);
+			break;
+		case TARGET_TYPE_WCN8750:
+			hif_select_service_to_pipe_map_wcn8750(scn,
 							       tgt_svc_map_to_use,
 							       sz_tgt_svc_map_to_use);
 			break;
@@ -2100,6 +2158,7 @@ bool ce_srng_based(struct hif_softc *scn)
 	case TARGET_TYPE_QCA5332:
 	case TARGET_TYPE_QCN6432:
 	case TARGET_TYPE_WCN7750:
+	case TARGET_TYPE_WCN8750:
 	case TARGET_TYPE_QCA5424:
 	case TARGET_TYPE_QCC2072:
 	case TARGET_TYPE_FIG:
@@ -2439,7 +2498,16 @@ void free_mem_ce_debug_hist_data(struct hif_softc *scn, uint32_t ce_id)
 #endif /* HIF_CE_DEBUG_DATA_BUF */
 
 #ifndef HIF_CE_DEBUG_DATA_DYNAMIC_BUF
-#if defined(HIF_CONFIG_SLUB_DEBUG_ON) || defined(HIF_CE_DEBUG_DATA_BUF)
+#ifdef RECORD_DP_CE_EVTS
+#define CE_DP_HISTORY_BUFF_CNT 3
+#define IS_CE_DEBUG_FOR_DP_ENABLED (BIT(1) | BIT(10) | BIT(11))
+#define HIF_CE_ALL_EVENT_MASK  0xFFFFFFFFFFFFFFFF
+#else
+#define CE_DP_HISTORY_BUFF_CNT 0
+#define IS_CE_DEBUG_FOR_DP_ENABLED 0
+#endif /* RECORD_DP_CE_EVTS */
+#if defined(HIF_CONFIG_SLUB_DEBUG_ON) || defined(HIF_CE_DEBUG_DATA_BUF) ||\
+	defined(RECORD_DP_CE_EVTS)
 
 /* define below variables for crashscope parse */
 struct hif_ce_desc_event *hif_ce_desc_history[CE_COUNT_MAX];
@@ -2455,17 +2523,17 @@ uint32_t hif_ce_count_max = CE_COUNT_MAX;
 #define CE_DESC_HISTORY_BUFF_CNT  CE_COUNT_MAX
 #define IS_CE_DEBUG_ONLY_FOR_CRIT_CE  0UL
 #else
-
 #ifdef QCA_WIFI_SUPPORT_SRNG
 /* Enable CE-1 history only on targets not using CE-1 for datapath */
 #define CE_DESC_HISTORY_BUFF_CNT  4
 #define IS_CE_DEBUG_ONLY_FOR_CRIT_CE (BIT(1) | BIT(2) | BIT(3) | BIT(7))
 #else
 /* CE2, CE3, CE7 */
-#define CE_DESC_HISTORY_BUFF_CNT  3
-#define IS_CE_DEBUG_ONLY_FOR_CRIT_CE (BIT(2) | BIT(3) | BIT(7))
+#define CE_DESC_HISTORY_BUFF_CNT  3 + CE_DP_HISTORY_BUFF_CNT
+#define IS_CE_DEBUG_ONLY_FOR_CRIT_CE (BIT(2) | BIT(3) | BIT(7) | IS_CE_DEBUG_FOR_DP_ENABLED)
 #endif /* QCA_WIFI_SUPPORT_SRNG */
 #endif
+
 bool hif_ce_only_for_crit = IS_CE_DEBUG_ONLY_FOR_CRIT_CE;
 struct hif_ce_desc_event
 	hif_ce_desc_history_buff[CE_DESC_HISTORY_BUFF_CNT][HIF_CE_HISTORY_MAX];
@@ -2520,6 +2588,38 @@ static struct hif_ce_desc_event *
 	return hif_ce_desc_history[ce_id];
 }
 
+#ifdef RECORD_DP_CE_EVTS
+/**
+ * assign_event_mask() - Assign event mask to ce indicating which events are
+ * allowed for ce history.
+ * @scn: hif scn handle
+ * @ce_id: Copy Engine Id
+ * Return: None
+ */
+static inline void
+assign_event_mask(struct hif_softc *scn, unsigned int ce_id)
+{
+	struct ce_desc_hist *ce_hist = &scn->hif_ce_desc_hist;
+	uint64_t dp_ce_mask = (uint64_t)((1ULL << HIF_IRQ_EVENT) |
+				       (1ULL << NAPI_SCHEDULE) |
+				       (1ULL << NAPI_POLL_ENTER) |
+				       (1ULL << FAST_RX_SOFTWARE_INDEX_UPDATE) |
+				       (1ULL << FAST_RX_WRITE_INDEX_UPDATE) |
+				       (1ULL << NAPI_POLL_EXIT) |
+				       (1ULL << NAPI_COMPLETE));
+	// Check if CE belongs to datapath
+	if (IS_CE_DEBUG_FOR_DP_ENABLED & BIT(ce_id))
+		ce_hist->evt_mask[ce_id] = dp_ce_mask;
+	else
+		ce_hist->evt_mask[ce_id] = HIF_CE_ALL_EVENT_MASK;
+}
+#else
+static inline void
+assign_event_mask(struct hif_softc *scn, unsigned int ce_id)
+{
+}
+#endif /*RECORD_DP_CE_EVTS*/
+
 /**
  * alloc_mem_ce_debug_history() - Allocate CE descriptor history
  * @scn: hif scn handle
@@ -2544,7 +2644,7 @@ alloc_mem_ce_debug_history(struct hif_softc *scn, unsigned int ce_id,
 
 	ce_hist->hist_ev[ce_id] = hif_ce_debug_history_buf_get(scn, ce_id);
 	ce_hist->enable[ce_id] = true;
-
+	assign_event_mask(scn, ce_id);
 	if (src_nentries) {
 		status = alloc_mem_ce_debug_hist_data(scn, ce_id);
 		if (status != QDF_STATUS_SUCCESS) {
@@ -2598,7 +2698,9 @@ alloc_mem_ce_debug_history(struct hif_softc *scn, unsigned int CE_id,
 
 static inline void
 free_mem_ce_debug_history(struct hif_softc *scn, unsigned int CE_id) { }
-#endif /* (HIF_CONFIG_SLUB_DEBUG_ON) || (HIF_CE_DEBUG_DATA_BUF) */
+#endif /* (HIF_CONFIG_SLUB_DEBUG_ON) || (HIF_CE_DEBUG_DATA_BUF) ||
+	* (RECORD_DP_CE_EVTS)
+	*/
 #else
 #if defined(HIF_CE_DEBUG_DATA_BUF)
 
@@ -2664,7 +2766,8 @@ free_mem_ce_debug_history(struct hif_softc *scn, unsigned int CE_id) { }
 #endif /* HIF_CE_DEBUG_DATA_BUF */
 #endif /* HIF_CE_DEBUG_DATA_DYNAMIC_BUF */
 
-#if defined(HIF_CONFIG_SLUB_DEBUG_ON) || defined(HIF_CE_DEBUG_DATA_BUF)
+#if defined(HIF_CONFIG_SLUB_DEBUG_ON) || defined(HIF_CE_DEBUG_DATA_BUF) ||\
+	defined(RECORD_DP_CE_EVTS)
 /**
  * reset_ce_debug_history() - reset the index and ce id used for dumping the
  * CE records on the console using sysfs.
@@ -2681,9 +2784,11 @@ static inline void reset_ce_debug_history(struct hif_softc *scn)
 	ce_hist->hist_index = 0;
 	ce_hist->hist_id = 0;
 }
-#else /* defined(HIF_CONFIG_SLUB_DEBUG_ON) || defined(HIF_CE_DEBUG_DATA_BUF) */
+#else
 static inline void reset_ce_debug_history(struct hif_softc *scn) { }
-#endif /*defined(HIF_CONFIG_SLUB_DEBUG_ON) || defined(HIF_CE_DEBUG_DATA_BUF) */
+#endif /* defined(HIF_CONFIG_SLUB_DEBUG_ON) || defined(HIF_CE_DEBUG_DATA_BUF) ||
+	* defined(RECORD_DP_CE_EVTS)
+	*/
 
 void ce_enable_polling(void *cestate)
 {
@@ -3643,7 +3748,7 @@ hif_send_head(struct hif_opaque_softc *hif_ctx,
 	QDF_NBUF_UPDATE_TX_PKT_COUNT(nbuf, QDF_NBUF_TX_PKT_HIF);
 	DPTRACE(qdf_dp_trace(nbuf, QDF_DP_TRACE_HIF_PACKET_PTR_RECORD,
 		QDF_TRACE_DEFAULT_PDEV_ID, qdf_nbuf_data_addr(nbuf),
-		sizeof(qdf_nbuf_data(nbuf)), QDF_TX));
+		qdf_nbuf_len(nbuf), QDF_TX));
 	status = ce_sendlist_send(ce_hdl, nbuf, &sendlist, transfer_id);
 	QDF_ASSERT(status == QDF_STATUS_SUCCESS);
 
@@ -3752,7 +3857,7 @@ hif_disable_ce_custom_cb(struct hif_opaque_softc *hif_ctx, uint8_t pipe)
 #if defined(CE_TASKLET_SCHEDULE_ON_FULL) && defined(CE_TASKLET_DEBUG_ENABLE)
 #define CE_RING_FULL_THRESHOLD_TIME 3000000
 #define CE_RING_FULL_THRESHOLD 1024
-/* This function is called from htc_send path. If there is no resourse to send
+/* This function is called from htc_send path. If there is no resource to send
  * packet via HTC, then check if interrupts are not processed from that
  * CE for last 3 seconds. If so, schedule a tasklet to reap available entries.
  * Also if Queue has reached 1024 entries within 3 seconds, then also schedule
@@ -3775,10 +3880,6 @@ void hif_schedule_ce_tasklet(struct hif_opaque_softc *hif_ctx, uint8_t pipe)
 			qdf_get_log_timestamp_usecs();
 		ce_dispatch_interrupt(pipe, &hif_state->tasklets[pipe]);
 	}
-}
-#else
-void hif_schedule_ce_tasklet(struct hif_opaque_softc *hif_ctx, uint8_t pipe)
-{
 }
 #endif
 
@@ -5104,6 +5205,7 @@ int hif_wlan_enable(struct hif_softc *scn)
 	case TARGET_TYPE_PEACH:
 	case TARGET_TYPE_WCN6450:
 	case TARGET_TYPE_WCN7750:
+	case TARGET_TYPE_WCN8750:
 	case TARGET_TYPE_QCC2072:
 	case TARGET_TYPE_FIG:
 		hif_prepare_hal_shadow_reg_cfg_v3(scn, &cfg);
@@ -5257,6 +5359,33 @@ void hif_ce_select_config_wcn7750(struct HIF_CE_state *hif_state)
 				sizeof(target_ce_config_wlan_wcn7750);
 	}
 }
+
+/**
+ * hif_ce_select_config_wcn8750() - Select the host and target CE
+ *  configuration for WCN8750
+ * @hif_state: HIF CE context
+ *
+ * Return: None
+ */
+static inline
+void hif_ce_select_config_wcn8750(struct HIF_CE_state *hif_state)
+{
+	struct hif_softc *hif_ctx = HIF_GET_SOFTC(hif_state);
+
+	if (pld_is_direct_link_supported(hif_ctx->qdf_dev->dev)) {
+		hif_state->host_ce_config =
+			host_ce_config_wlan_wcn8750_direct_link;
+		hif_state->target_ce_config =
+			target_ce_config_wlan_wcn8750_direct_link;
+		hif_state->target_ce_config_sz =
+			sizeof(target_ce_config_wlan_wcn8750_direct_link);
+	} else {
+		hif_state->host_ce_config = host_ce_config_wlan_wcn8750;
+		hif_state->target_ce_config = target_ce_config_wlan_wcn8750;
+		hif_state->target_ce_config_sz =
+				sizeof(target_ce_config_wlan_wcn8750);
+	}
+}
 #else
 static inline
 void hif_ce_select_config_kiwi(struct HIF_CE_state *hif_state)
@@ -5272,6 +5401,14 @@ void hif_ce_select_config_wcn7750(struct HIF_CE_state *hif_state)
 	hif_state->host_ce_config = host_ce_config_wlan_wcn7750;
 	hif_state->target_ce_config = target_ce_config_wlan_wcn7750;
 	hif_state->target_ce_config_sz = sizeof(target_ce_config_wlan_wcn7750);
+}
+
+static inline
+void hif_ce_select_config_wcn8750(struct HIF_CE_state *hif_state)
+{
+	hif_state->host_ce_config = host_ce_config_wlan_wcn8750;
+	hif_state->target_ce_config = target_ce_config_wlan_wcn8750;
+	hif_state->target_ce_config_sz = sizeof(target_ce_config_wlan_wcn8750);
 }
 #endif
 
@@ -5466,6 +5603,10 @@ void hif_ce_prepare_config(struct hif_softc *scn)
 	case TARGET_TYPE_WCN7750:
 		hif_ce_select_config_wcn7750(hif_state);
 		scn->ce_count = WCN_7750_CE_COUNT;
+		break;
+	case TARGET_TYPE_WCN8750:
+		hif_ce_select_config_wcn8750(hif_state);
+		scn->ce_count = WCN_8750_CE_COUNT;
 		break;
 	case TARGET_TYPE_QCC2072:
 		hif_state->host_ce_config = host_ce_config_wlan_qcc2072;
@@ -5787,7 +5928,8 @@ err:
 	return rv;
 }
 
-#if defined(HIF_CONFIG_SLUB_DEBUG_ON) || defined(HIF_CE_DEBUG_DATA_BUF)
+#if defined(HIF_CONFIG_SLUB_DEBUG_ON) || defined(HIF_CE_DEBUG_DATA_BUF) ||\
+	defined(RECORD_DP_CE_EVTS)
 static inline void hif_gen_ce_id_history_idx_mapping(struct hif_softc *scn)
 {
 	struct ce_desc_hist *ce_hist = &scn->hif_ce_desc_hist;
@@ -5949,7 +6091,8 @@ err:
 	return QDF_STATUS_SUCCESS != QDF_STATUS_E_FAILURE;
 }
 
-#ifdef IPA_OFFLOAD
+#if defined(IPA_OFFLOAD) && !defined(CONFIG_LITHIUM) && \
+	!defined(CONFIG_BERYLLIUM) && !defined(CONFIG_RHINE)
 /**
  * hif_ce_ipa_get_ce_resource() - get uc resource on hif
  * @scn: bus context
@@ -5976,7 +6119,7 @@ void hif_ce_ipa_get_ce_resource(struct hif_softc *scn,
 	ce_ipa_get_resource(ce_hdl, ce_sr, ce_sr_ring_size,
 			    ce_reg_paddr);
 }
-#endif /* IPA_OFFLOAD */
+#endif /* IPA_OFFLOAD && !LITHIUM && !BERYLLIUM && !RHINE */
 
 
 #ifdef ADRASTEA_SHADOW_REGISTERS

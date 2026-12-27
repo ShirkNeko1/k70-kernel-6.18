@@ -93,6 +93,17 @@ static void dp_print_fisa_stats(struct wlan_dp_psoc_context *dp_ctx)
 		fst->stats.reo_mismatch.allow_fse_metdata_mismatch);
 	dp_info("reo_mismatch: allow_non_aggr: %u",
 		fst->stats.reo_mismatch.allow_non_aggr);
+	dp_info("flush_vdev_ref_fail: %u", fst->stats.flush_vdev_ref_fail);
+	dp_info("udp_flush_linear_osif_rx_fail: %u",
+		fst->stats.udp_flush_linear_osif_rx_fail);
+	dp_info("udp_flush_sanity_len_mismatch_drop: %u",
+		fst->stats.udp_flush_sanity_len_mismatch_drop);
+	dp_info("udp_flush_nonlinear_osif_rx_fail: %u",
+		fst->stats.udp_flush_nonlinear_osif_rx_fail);
+	dp_info("udp_aggr_append_fail: %u", fst->stats.udp_aggr_append_fail);
+	dp_info("osif_rx_fail: %u", fst->stats.osif_rx_fail);
+	dp_info("flow_migration: Number of RX flows migrated: %u",
+		fst->stats.flow_migration);
 }
 
 /* Length of string to store tuple information for printing */
@@ -147,7 +158,7 @@ static QDF_STATUS dp_rx_dump_fisa_stats(struct wlan_dp_psoc_context *dp_ctx)
 				 tuple_str,
 				 sizeof(tuple_str));
 
-		dp_info("Flow[%d][%s][%s] ring %d msdu-aggr %d flushes %d bytes-agg %llu avg-bytes-aggr %llu same_mld_vdev_mismatch %llu",
+		dp_info("Flow[%d][%s][%s] ring %d msdu-aggr %d flushes %d bytes-agg %llu avg-bytes-aggr %llu same_mld_vdev_mismatch %llu head_vdev_ref_fail %u flow_vdev_ref_fail %u vdev_ptr_mismatch %u mld_mismatch_drop %u",
 			sw_ft_entry->flow_id,
 			sw_ft_entry->is_flow_udp ? "udp" : "tcp",
 			tuple_str,
@@ -155,9 +166,14 @@ static QDF_STATUS dp_rx_dump_fisa_stats(struct wlan_dp_psoc_context *dp_ctx)
 			sw_ft_entry->aggr_count,
 			sw_ft_entry->flush_count,
 			sw_ft_entry->bytes_aggregated,
-			qdf_do_div(sw_ft_entry->bytes_aggregated,
-				   sw_ft_entry->flush_count),
-			sw_ft_entry->same_mld_vdev_mismatch);
+			sw_ft_entry->flush_count ?
+				qdf_do_div(sw_ft_entry->bytes_aggregated,
+					   sw_ft_entry->flush_count) : 0,
+			sw_ft_entry->same_mld_vdev_mismatch,
+			sw_ft_entry->flush_head_vdev_ref_fail,
+			sw_ft_entry->flush_flow_vdev_ref_fail,
+			sw_ft_entry->flush_vdev_ptr_mismatch,
+			sw_ft_entry->flush_mld_mismatch_drop);
 	}
 	return QDF_STATUS_SUCCESS;
 }
@@ -357,6 +373,9 @@ static QDF_STATUS dp_rx_fst_cmem_init(struct dp_rx_fst *fst)
 		return QDF_STATUS_E_FAILURE;
 	}
 
+	fst->last_update_time_ns = 0;
+	fst->update_count = 0;
+
 	qdf_create_work(0, &fst->fst_update_work,
 			dp_fisa_rx_fst_update_work, fst);
 	qdf_list_create(&fst->fst_update_list, 128);
@@ -533,7 +552,8 @@ QDF_STATUS dp_rx_fst_attach(struct wlan_dp_psoc_context *dp_ctx)
 	fst->soc_hdl = soc;
 	fst->dp_ctx = dp_ctx;
 	dp_ctx->rx_fst = fst;
-	dp_ctx->fisa_enable = true;
+	fst->fisa_initialized = true;
+	fst->is_fisa_aggr_enabled = dp_cfg->is_fisa_aggr_enabled;
 	dp_ctx->fisa_lru_del_enable =
 				wlan_dp_cfg_is_rx_fisa_lru_del_enabled(dp_cfg);
 
@@ -748,7 +768,7 @@ QDF_STATUS dp_rx_fst_target_config(struct wlan_dp_psoc_context *dp_ctx)
 	struct dp_rx_fst *fst = dp_ctx->rx_fst;
 
 	/* Check if it is enabled in the INI */
-	if (!dp_ctx->fisa_enable) {
+	if (!fst || !fst->fisa_initialized) {
 		dp_err("RX FISA feature is disabled");
 		return QDF_STATUS_E_NOSUPPORT;
 	}
@@ -804,10 +824,10 @@ QDF_STATUS dp_rx_fisa_config(struct wlan_dp_psoc_context *dp_ctx)
 void dp_fisa_cfg_init(struct wlan_dp_psoc_cfg *config,
 		      struct wlan_objmgr_psoc *psoc)
 {
-	config->fisa_enable = cfg_get(psoc, CFG_DP_RX_FISA_ENABLE);
 	config->is_rx_fisa_enabled = cfg_get(psoc, CFG_DP_RX_FISA_ENABLE);
 	config->is_rx_fisa_lru_del_enabled =
 				cfg_get(psoc, CFG_DP_RX_FISA_LRU_DEL_ENABLE);
+	config->is_fisa_aggr_enabled = cfg_get(psoc, CFG_DP_RX_FISA_ENABLE);
 }
 #else /* WLAN_SUPPORT_RX_FISA */
 

@@ -55,6 +55,7 @@
 #include "wlan_cm_public_struct.h"
 #include "wlan_policy_mgr_i.h"
 #include <wlan_mlo_link_recfg.h>
+#include <wlan_smd_roam.h>
 
 #define MIN_FIRST_BMISS_CNT 2
 #define MIN_FINAL_BMISS_CNT 5
@@ -656,6 +657,20 @@ cm_roam_scan_offload_fill_lfr3_config(struct wlan_objmgr_vdev *vdev,
 	 */
 	/* RSN caps with global user MFP which can be used for cross-AKM roam */
 	rsn_caps = rso_cfg->rso_rsn_caps;
+	/*
+	 * Preserve STA self MFP capability bits (MFPC/MFPR) from the
+	 * original connection profile. These bits may be lost during roam
+	 * profile rebuild when user_mfp is not re-propagated. RSN self
+	 * capabilities are properties of the STA and must not change
+	 * across roam. Without this, firmware rejects roam candidates
+	 * from APs with MFP Required set.
+	 */
+	rsn_caps |= (rso_cfg->orig_sec_info.rsn_caps &
+		     (WLAN_CRYPTO_RSN_CAP_MFP_ENABLED |
+		      WLAN_CRYPTO_RSN_CAP_MFP_REQUIRED));
+	mlme_debug("orig_rsn_caps=0x%04x rso_rsn_caps=0x%04x final_rsn_caps=0x%04x",
+		   rso_cfg->orig_sec_info.rsn_caps,
+		   rso_cfg->rso_rsn_caps, rsn_caps);
 
 	/* Fill LFR3 specific self capabilities for roam scan mode TLV */
 	self_caps.ess = 1;
@@ -925,6 +940,7 @@ cm_roam_send_vendor_handoff_param_req(struct wlan_objmgr_psoc *psoc,
 	QDF_STATUS status;
 	struct mlme_legacy_priv *mlme_priv;
 	struct wlan_objmgr_vdev *vdev;
+	struct wlan_cm_vendor_handoff_param *vhp;
 
 	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, vdev_id,
 						    WLAN_MLME_CM_ID);
@@ -939,15 +955,53 @@ cm_roam_send_vendor_handoff_param_req(struct wlan_objmgr_psoc *psoc,
 		goto error;
 	}
 
-	if (mlme_priv->cm_roam.vendor_handoff_param.req_in_progress) {
-		mlme_debug("vendor handoff request is already in progress");
-		status = QDF_STATUS_E_FAILURE;
+	vhp = &mlme_priv->cm_roam.vendor_handoff_param;
+
+	/*
+	 * If this is a user-triggered request (non-NULL context) and an
+	 * MLO link switch is in progress on the assoc vdev, defer the
+	 * fetch by setting pending_fetch. The fetch will be triggered
+	 * automatically when RSO is re-enabled after the link switch via
+	 * cm_roam_trigger_deferred_vendor_handoff().
+	 *
+	 * The check is restricted to the assoc vdev because NCHO config
+	 * is stored on the assoc vdev only. If a link switch is in
+	 * progress on a partner/link vdev, the command is accepted
+	 * normally on the assoc vdev.
+	 */
+	if (vendor_handoff_context &&
+	    !wlan_vdev_mlme_get_is_mlo_link(psoc, vdev_id) &&
+	    mlo_mgr_is_link_switch_in_progress(vdev)) {
+		mlme_debug("vdev %d: link switch in progress, defer handoff",
+			   vdev_id);
+		vhp->pending_fetch = true;
+		status = QDF_STATUS_E_AGAIN;
+		goto error;
+	}
+
+	if (vhp->req_in_progress) {
+		/*
+		 * A deferred fire-and-forget fetch (NULL context) may be in
+		 * flight when a new user-triggered request arrives. In that
+		 * case, update the context so the pending FW response will
+		 * complete the new request instead of being silently dropped.
+		 * For any other in-progress case, reject the new request.
+		 */
+		if (vendor_handoff_context &&
+		    !vhp->vendor_handoff_context) {
+			mlme_debug("vdev %d: deferred fetch in flight, updating context",
+				   vdev_id);
+			vhp->vendor_handoff_context = vendor_handoff_context;
+			status = QDF_STATUS_SUCCESS;
+		} else {
+			mlme_debug("vendor handoff request is already in progress");
+			status = QDF_STATUS_E_FAILURE;
+		}
 		goto error;
 	} else {
 		mlme_debug("Set vendor handoff req in progress context");
-		mlme_priv->cm_roam.vendor_handoff_param.req_in_progress = true;
-		mlme_priv->cm_roam.vendor_handoff_param.vendor_handoff_context =
-							vendor_handoff_context;
+		vhp->req_in_progress = true;
+		vhp->vendor_handoff_context = vendor_handoff_context;
 	}
 
 	req = qdf_mem_malloc(sizeof(*req));
@@ -1419,18 +1473,21 @@ cm_roam_scan_offload_rssi_thresh(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
 
 		roam_high_rssi_delta =
 			wlan_cm_get_roam_scan_high_rssi_offset(psoc);
-		if (roam_high_rssi_delta) {
-			qdf_freq_t op_freq;
 
+		if (roam_high_rssi_delta != ROAM_HIGH_RSSI_OFFSET_INVALID) {
 			params->hi_rssi_scan_rssi_delta = roam_high_rssi_delta;
-			op_freq = wlan_get_operation_chan_freq(vdev);
-			/*
-			 * Firmware will use this flag to enable 5 to 6 GHz
-			 * high RSSI roam
-			 */
-			if (WLAN_REG_IS_5GHZ_CH_FREQ(op_freq))
-				params->flags |=
-					ROAM_SCAN_RSSI_THRESHOLD_FLAG_ROAM_HI_RSSI_EN_ON_5G;
+			if (roam_high_rssi_delta) {
+				qdf_freq_t op_freq;
+
+				op_freq = wlan_get_operation_chan_freq(vdev);
+				/*
+				 * Firmware will use this flag to enable 5 to 6 GHz
+				 * high RSSI roam
+				 */
+				if (WLAN_REG_IS_5GHZ_CH_FREQ(op_freq))
+					params->flags |=
+						ROAM_SCAN_RSSI_THRESHOLD_FLAG_ROAM_HI_RSSI_EN_ON_5G;
+			}
 		}
 		wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_CM_ID);
 	}
@@ -1451,6 +1508,7 @@ cm_roam_scan_offload_rssi_thresh(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
 	params->bg_scan_client_bitmap = lfr_cfg->roam_bg_scan_client_bitmap;
 	params->roam_bad_rssi_thresh_offset_2g =
 			lfr_cfg->roam_bg_scan_bad_rssi_offset_2g;
+	params->bg_roam_scan_flag = lfr_cfg->bg_roam_scan_flag;
 	params->roam_data_rssi_threshold_triggers =
 		lfr_cfg->roam_data_rssi_threshold_triggers;
 	params->roam_data_rssi_threshold = lfr_cfg->roam_data_rssi_threshold;
@@ -1478,6 +1536,12 @@ cm_roam_scan_offload_rssi_thresh(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
 
 	params->rssi_thresh_offset_5g =
 		rso_cfg->cfg_param.rssi_thresh_offset_5g;
+
+	params->rssi_thresh_5ghz =
+		rso_cfg->cfg_param.neighbor_lookup_threshold_5ghz * (-1);
+
+	params->rssi_thresh_6ghz =
+		rso_cfg->cfg_param.neighbor_lookup_threshold_6ghz * (-1);
 }
 
 /**
@@ -1560,6 +1624,21 @@ cm_roam_fill_11w_params(struct wlan_objmgr_vdev *vdev,
 	}
 }
 
+#ifdef WLAN_FEATURE_11BN
+static void
+cm_update_uhr_score_params(struct scoring_param *req_score_params,
+			   struct weight_cfg *weight_config)
+{
+	req_score_params->uhr_caps_weightage =
+			weight_config->uhr_caps_weightage;
+}
+#else
+static void
+cm_update_uhr_score_params(struct scoring_param *req_score_params,
+			   struct weight_cfg *weight_config)
+{}
+#endif
+
 #ifdef WLAN_FEATURE_11BE_MLO
 static void
 cm_update_mlo_score_params(struct scoring_param *req_score_params,
@@ -1581,6 +1660,23 @@ cm_update_mlo_score_params(struct scoring_param *req_score_params,
 #else
 static void
 cm_update_mlo_score_params(struct scoring_param *req_score_params,
+			   struct weight_cfg *weight_config)
+{
+}
+#endif
+
+#ifdef WLAN_FEATURE_11BN_SMD
+static void
+cm_update_smd_score_params(struct scoring_param *req_score_params,
+			   struct weight_cfg *weight_config)
+{
+	req_score_params->smd_weightage = weight_config->smd_weightage;
+	mlme_debug("smd score params: smd_weightage 0x%x",
+		   req_score_params->smd_weightage);
+}
+#else
+static void
+cm_update_smd_score_params(struct scoring_param *req_score_params,
 			   struct weight_cfg *weight_config)
 {
 }
@@ -1758,6 +1854,7 @@ static void cm_update_score_params(struct wlan_objmgr_psoc *psoc,
 		req_score_params->sta_sap_mcc_weightage = 0;
 
 	cm_update_mlo_score_params(req_score_params, weight_config);
+	cm_update_uhr_score_params(req_score_params, weight_config);
 
 	/* TODO: update scoring params corresponding to ML scoring */
 	req_score_params->bw_index_score =
@@ -1798,6 +1895,7 @@ static void cm_update_score_params(struct wlan_objmgr_psoc *psoc,
 	req_score_params->band_2g_weightage = cfg_params->band_2g_weightage;
 	req_score_params->band_5g_weightage = cfg_params->band_5g_weightage;
 	req_score_params->band_6g_weightage = cfg_params->band_6g_weightage;
+	cm_update_smd_score_params(req_score_params, weight_config);
 }
 
 static uint32_t cm_crpto_cipher_wmi_cipher(int32_t cipherset)
@@ -2587,7 +2685,7 @@ static void cm_update_rso_freq_list_from_partner_link(
 	if (!wlan_vdev_mlme_is_mlo_vdev(vdev))
 		return;
 
-	mlo_link_info = &vdev->mlo_dev_ctx->link_ctx->links_info[0];
+	mlo_link_info = &vdev->mlo_dev_ctx->sta_ctx->links_info[0];
 	for (link_info_iter = 0; link_info_iter < WLAN_MAX_ML_BSS_LINKS;
 	     link_info_iter++, mlo_link_info++) {
 		if (qdf_is_macaddr_zero(&mlo_link_info->ap_link_addr) ||
@@ -2707,6 +2805,9 @@ void cm_fill_rso_channel_list(struct wlan_objmgr_psoc *psoc,
 		else
 			break;
 	}
+
+	if (rso_cfg->roam_scan_scheme == ROAM_SCAN_FREQ_SCHEME_NEIGHBOR_REPORT)
+		chan_info->chan_cache_type = WMI_CHANNEL_LIST_NEIGHBOR_REPORT;
 
 	mlme_debug("chan_cache_type:%d, No of chan:%d, chan: %s",
 		   chan_info->chan_cache_type,
@@ -3077,7 +3178,8 @@ void wlan_cm_append_assoc_ies(struct wlan_roam_scan_offload_params *rso_mode_cfg
 {
 	uint32_t curr_length = rso_mode_cfg->assoc_ie_length;
 
-	if ((MAC_MAX_ADD_IE_LENGTH - curr_length) < ie_len) {
+	if ((curr_length >= MAX_ASSOC_IE_LENGTH) ||
+	    ((MAX_ASSOC_IE_LENGTH - curr_length) < (ie_len + 2))) {
 		mlme_err("Appending IE id: %d failed", ie_id);
 		return;
 	}
@@ -3292,7 +3394,8 @@ cm_roam_scan_offload_fill_rso_configs(struct wlan_objmgr_psoc *psoc,
 		if (reason == REASON_ROAM_STOP_ALL ||
 		    reason == REASON_DISCONNECTED ||
 		    reason == REASON_ROAM_SYNCH_FAILED ||
-		    reason == REASON_ROAM_SET_PRIMARY) {
+		    reason == REASON_ROAM_SET_PRIMARY ||
+		    reason == REASON_ROAM_MCC_SCC_TRANSITION) {
 			mode = WMI_ROAM_SCAN_MODE_NONE;
 		} else {
 			if (wlan_is_roam_offload_enabled(mlme_obj->cfg.lfr))
@@ -3464,6 +3567,34 @@ cm_roam_scan_btm_offload(struct wlan_objmgr_psoc *psoc,
 	params->btm_query_bitmask = btm_cfg->btm_query_bitmask;
 	params->btm_candidate_min_score = btm_cfg->btm_trig_min_candidate_score;
 }
+
+#ifdef OPLUS_BUG_STABILITY
+// OPLUS command to config roaming params
+void
+cm_roam_fill_scan_btm_offload(struct wlan_objmgr_psoc *psoc,
+			 struct wlan_objmgr_vdev *vdev,
+			 struct wlan_roam_btm_config *params,
+			 struct rso_config *rso_cfg)
+{
+	struct wlan_mlme_psoc_ext_obj *mlme_obj;
+	struct wlan_mlme_btm *btm_cfg;
+
+	mlme_obj = mlme_get_psoc_ext_obj(psoc);
+	if (!mlme_obj)
+		return;
+
+	btm_cfg = &mlme_obj->cfg.btm;
+	params->vdev_id = wlan_vdev_get_id(vdev);
+	cm_update_btm_offload_config(psoc, vdev, ROAM_SCAN_OFFLOAD_START,
+				     &params->btm_offload_config);
+	params->btm_solicited_timeout = btm_cfg->btm_solicited_timeout;
+	params->btm_max_attempt_cnt = btm_cfg->btm_max_attempt_cnt;
+	params->btm_sticky_time = btm_cfg->btm_sticky_time;
+	params->disassoc_timer_threshold = btm_cfg->disassoc_timer_threshold;
+	params->btm_query_bitmask = btm_cfg->btm_query_bitmask;
+	params->btm_candidate_min_score = btm_cfg->btm_trig_min_candidate_score;
+}
+#endif /* OPLUS_BUG_STABILITY */
 
 #ifdef WLAN_FEATURE_11BE_MLO
 /**
@@ -3890,6 +4021,8 @@ static void cm_fill_stop_reason(struct wlan_roam_stop_config *stop_req,
 		stop_req->reason = REASON_OS_REQUESTED_ROAMING_NOW;
 	else if (reason == REASON_ROAM_SET_PRIMARY)
 		stop_req->reason = REASON_ROAM_SET_PRIMARY;
+	else if (reason == REASON_ROAM_MCC_SCC_TRANSITION)
+		stop_req->reason = REASON_ROAM_MCC_SCC_TRANSITION;
 	else
 		stop_req->reason = REASON_SME_ISSUED;
 }
@@ -3932,8 +4065,23 @@ cm_roam_stop_req(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
 		return QDF_STATUS_SUCCESS;
 	}
 
+	if (smd_roam_skip_rso(vdev)) {
+		mlme_debug("vdev %d: skip RSO stop — SMD_ROAM_SYNC in progress",
+			   vdev_id);
+		wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_CM_ID);
+		return QDF_STATUS_E_FAILURE;
+	}
+
 	if (mlo_is_link_recfg_in_progress(vdev)) {
 		mlme_debug("skip RSO cmd for vdev %d due to link recfg is in progress",
+			   vdev_id);
+		wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_CM_ID);
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	if (wlan_vdev_mlme_is_mlo_link_switch_in_progress(vdev) &&
+	    mlo_mgr_is_sta_mlo_unified_connect_disconnect_enabled(psoc)) {
+		mlme_debug("skip RSO cmd vdev %d due to link switch in progress",
 			   vdev_id);
 		wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_CM_ID);
 		return QDF_STATUS_E_FAILURE;
@@ -4246,6 +4394,94 @@ rel_vdev_ref:
 
 	return status;
 }
+
+#ifdef OPLUS_BUG_STABILITY
+// OPLUS command to config roaming params
+QDF_STATUS cm_set_roam_bad_rssi_offset_2g(struct wlan_objmgr_psoc *psoc,
+					     uint8_t vdev_id,
+					     uint32_t param_value)
+{
+	struct rso_config *rso_cfg;
+	struct wlan_objmgr_vdev *vdev;
+	struct wlan_roam_offload_scan_rssi_params *roam_rssi_params;
+	QDF_STATUS status = QDF_STATUS_E_INVAL;
+
+	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, vdev_id,
+						    WLAN_MLME_CM_ID);
+	if (!vdev) {
+		mlme_err("vdev object is NULL for vdev %d", vdev_id);
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	rso_cfg = wlan_cm_get_rso_config(vdev);
+	if (!rso_cfg)
+		goto rel_vdev_ref;
+
+	roam_rssi_params = qdf_mem_malloc(sizeof(*roam_rssi_params));
+	if (!roam_rssi_params)
+		goto rel_vdev_ref;
+
+	wlan_cm_set_roam_bad_rssi_offset_2g(psoc, param_value);
+	if (param_value == 0) {
+		wlan_cm_set_roam_scan_hi_rssi_delta(psoc, param_value);
+	} else {
+		wlan_cm_set_roam_scan_hi_rssi_delta(psoc, 10);
+	}
+	rso_cfg->cfg_param.hi_rssi_scan_rssi_delta = wlan_cm_get_roam_scan_hi_rssi_delta(psoc);
+	qdf_mem_zero(roam_rssi_params, sizeof(*roam_rssi_params));
+	cm_roam_scan_offload_rssi_thresh(psoc, vdev_id,
+					 roam_rssi_params, rso_cfg);
+	mlme_debug("vdev:%d Configured bad RSSI offset 2G=%d, 5 GHZ roam flag=%d",
+		   vdev_id, roam_rssi_params->roam_bad_rssi_thresh_offset_2g,
+		   (roam_rssi_params->flags &
+		    ROAM_SCAN_RSSI_THRESHOLD_FLAG_ROAM_HI_RSSI_EN_ON_5G));
+
+	status = wlan_cm_tgt_send_roam_scan_offload_rssi_params(
+							vdev, roam_rssi_params);
+	if (QDF_IS_STATUS_ERROR(status))
+		mlme_err("fail to set roam bad RSSI offset 2G");
+
+	qdf_mem_free(roam_rssi_params);
+rel_vdev_ref:
+	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_CM_ID);
+
+	return status;
+}
+
+QDF_STATUS cm_set_roam_per_enable(struct wlan_objmgr_psoc *psoc,
+					     uint8_t vdev_id,
+					     uint32_t param_value)
+{
+	struct wlan_per_roam_config_req *roam_per_params;
+
+	QDF_STATUS status = QDF_STATUS_E_INVAL;
+
+	roam_per_params = qdf_mem_malloc(sizeof(*roam_per_params));
+	if (!roam_per_params)
+		return QDF_STATUS_E_NOMEM;
+
+	wlan_cm_set_roam_per_enable(psoc, param_value);
+	qdf_mem_zero(roam_per_params, sizeof(*roam_per_params));
+	roam_per_params->vdev_id = vdev_id;
+	status = cm_roam_fill_per_roam_request(psoc, roam_per_params);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		qdf_mem_free(roam_per_params);
+		mlme_debug("fail to fill per config");
+		return status;
+	}
+
+	mlme_debug("vdev:%d Configured per enable=%d.",
+		   vdev_id, roam_per_params->per_config.enable);
+
+	status = wlan_cm_tgt_send_roam_per_config(psoc, vdev_id, roam_per_params);
+	if (QDF_IS_STATUS_ERROR(status))
+		mlme_err("fail to set roam per enable");
+
+	qdf_mem_free(roam_per_params);
+
+	return status;
+}
+#endif /* OPLUS_BUG_STABILITY */
 #endif
 
 #ifdef WLAN_ADAPTIVE_11R
@@ -4578,10 +4814,6 @@ cm_roam_switch_to_deinit(struct wlan_objmgr_pdev *pdev,
 	case WLAN_ROAM_INIT:
 		break;
 
-	case WLAN_MLO_ROAM_SYNCH_IN_PROG:
-		mlme_set_roam_state(psoc, vdev_id, WLAN_ROAM_DEINIT);
-		break;
-
 	case WLAN_ROAM_DEINIT:
 	/*
 	 * Already the roaming module is de-initialized at fw,
@@ -4811,6 +5043,103 @@ cm_roam_switch_to_init(struct wlan_objmgr_pdev *pdev,
 	return QDF_STATUS_SUCCESS;
 }
 
+#ifdef WLAN_VENDOR_HANDOFF_CONTROL
+/**
+ * cm_roam_trigger_deferred_vendor_handoff() - Trigger deferred vendor
+ * handoff param fetch after RSO is re-enabled.
+ * @psoc: psoc pointer
+ * @vdev_id: vdev id
+ *
+ * If vendor handoff param fetch was deferred because an MLO link switch
+ * was in progress on the assoc vdev, send a fire-and-forget WMI command
+ * now that RSO is re-enabled. FW responds asynchronously and values are
+ * stored in rso_cfg->cfg_param via cm_roam_update_vendor_handoff_config().
+ * No timer or blocking is needed — if FW does not respond it is a
+ * firmware bug and INI defaults remain in effect.
+ *
+ * Return: None
+ */
+static void
+cm_roam_trigger_deferred_vendor_handoff(struct wlan_objmgr_psoc *psoc,
+					uint8_t vdev_id)
+{
+	struct wlan_objmgr_vdev *vdev;
+	struct mlme_legacy_priv *mlme_priv;
+	struct wlan_cm_vendor_handoff_param *vhp;
+	struct cm_roam_values_copy src_config = {};
+	QDF_STATUS status;
+
+	if (!cm_roam_is_vendor_handoff_control_enable(psoc))
+		return;
+
+	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, vdev_id,
+						    WLAN_MLME_CM_ID);
+	if (!vdev)
+		return;
+
+	mlme_priv = wlan_vdev_mlme_get_ext_hdl(vdev);
+	if (!mlme_priv)
+		goto release;
+
+	vhp = &mlme_priv->cm_roam.vendor_handoff_param;
+	if (!vhp->pending_fetch)
+		goto release;
+
+	wlan_cm_roam_cfg_get_value(psoc, vdev_id,
+				   ROAM_CONFIG_ENABLE, &src_config);
+	if (!src_config.bool_value) {
+		/*
+		 * NCHO is no longer enabled; discard the pending fetch
+		 * so it is not retried on subsequent RSO enables.
+		 */
+		vhp->pending_fetch = false;
+		goto release;
+	}
+
+	/*
+	 * If a vendor handoff request is already in flight, skip the
+	 * deferred fetch — the in-flight request will update the params
+	 * when FW responds.
+	 */
+	if (vhp->req_in_progress) {
+		mlme_debug("vdev %d: vendor handoff req in progress, skip deferred fetch",
+			   vdev_id);
+		vhp->pending_fetch = false;
+		goto release;
+	}
+
+	mlme_debug("vdev %d: deferred vendor handoff fetch", vdev_id);
+	vhp->pending_fetch = false;
+
+	/*
+	 * Send a fire-and-forget WMI command (NULL context). FW responds
+	 * asynchronously; values are stored in rso_cfg->cfg_param via
+	 * cm_roam_update_vendor_handoff_config(). req_in_progress is reset
+	 * in cm_roam_vendor_handoff_event_handler() when FW responds.
+	 * No timer or blocking needed here.
+	 */
+	status = cm_roam_send_vendor_handoff_param_req(psoc, vdev_id,
+					VENDOR_CONTROL_PARAM_ROAM_ALL,
+					NULL);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		mlme_err("vdev %d: deferred vendor handoff fetch failed, will retry on next RSO enable",
+			 vdev_id);
+		vhp->req_in_progress = false;
+		vhp->vendor_handoff_context = NULL;
+		vhp->pending_fetch = true;
+	}
+
+release:
+	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_CM_ID);
+}
+#else
+static inline void
+cm_roam_trigger_deferred_vendor_handoff(struct wlan_objmgr_psoc *psoc,
+					uint8_t vdev_id)
+{
+}
+#endif /* WLAN_VENDOR_HANDOFF_CONTROL */
+
 /**
  * cm_roam_switch_to_rso_enable() - roam state handling for rso started
  * @pdev: pdev pointer
@@ -4869,15 +5198,36 @@ cm_roam_switch_to_rso_enable(struct wlan_objmgr_pdev *pdev,
 		 * of roam invoke or if roaming was disabled due to
 		 * other reasons like SAP start/connect on other vdev,
 		 * the state should be transitioned to RSO STOPPED.
+		 *
+		 * Exception: when reason is ROAM_ABORT, control_bitmap may be
+		 * set by a concurrent SAP start that was deferred via
+		 * rso_pending_disable_req_bitmap while roaming was in progress.
+		 * Do not transition to RSO_STOPPED here — cm_roam_abort_event()
+		 * will flush the pending bitmap and send RSO_STOP cleanly after
+		 * FW completes the abort. Sending RSO_STOP now races with
+		 * in-flight FW scan IPC events and causes an ExIPC crash.
 		 */
-		if (sup_disabled_roaming || control_bitmap)
+		if (sup_disabled_roaming ||
+		    (control_bitmap && reason != REASON_ROAM_ABORT))
 			new_roam_state = WLAN_ROAM_RSO_STOPPED;
 		else
 			new_roam_state = WLAN_ROAM_RSO_ENABLED;
 
-		mlme_set_roam_state(psoc, vdev_id, new_roam_state);
+		/*
+		 * Check if host 4-way handshake supported.
+		 * If enabled, we need to send RSO config to FW after key
+		 * installation, so break out of switch to continue with
+		 * RSO command sending logic below.
+		 * If disabled (legacy behavior), return early as before.
+		 */
+		if (!wlan_psoc_nif_fw_ext2_cap_get(psoc,
+						   WLAN_ROAM_4WAY_HS_OFFLOAD_DISABLE) ||
+		    reason == REASON_ROAM_ABORT) {
+			mlme_set_roam_state(psoc, vdev_id, new_roam_state);
+			return QDF_STATUS_SUCCESS;
+		}
 
-		return QDF_STATUS_SUCCESS;
+		break;
 	case WLAN_ROAM_SYNCH_IN_PROG:
 		if (reason == REASON_ROAM_ABORT) {
 			mlme_debug("Roam synch in progress, drop Roam abort");
@@ -4908,7 +5258,7 @@ cm_roam_switch_to_rso_enable(struct wlan_objmgr_pdev *pdev,
 		return QDF_STATUS_E_FAILURE;
 	}
 
-	if (control_bitmap) {
+	if (control_bitmap && reason != REASON_ROAM_ABORT) {
 		mlme_debug("ROAM: RSO Disabled internally: vdev[%d] bitmap[0x%x]",
 			   vdev_id, control_bitmap);
 		return QDF_STATUS_E_FAILURE;
@@ -4920,6 +5270,13 @@ cm_roam_switch_to_rso_enable(struct wlan_objmgr_pdev *pdev,
 		return status;
 	}
 	mlme_set_roam_state(psoc, vdev_id, WLAN_ROAM_RSO_ENABLED);
+
+	/*
+	 * If vendor handoff param fetch was deferred because RSO was
+	 * disabled (e.g., during MLO link switch), re-fetch now that
+	 * RSO is re-enabled.
+	 */
+	cm_roam_trigger_deferred_vendor_handoff(psoc, vdev_id);
 
 	/* If the set_key for the connected bssid was received during Roam sync
 	 * in progress, then the RSO update to the FW will be rejected. The RSO
@@ -5059,7 +5416,8 @@ cm_roam_switch_to_roam_sync(struct wlan_objmgr_pdev *pdev,
 		* In this case host should send RSO STOP with scan mode = 0
 		* to allow FW to move into RSO STOP state
 		*/
-		status = cm_roam_stop_req(psoc, vdev_id, REASON_ROAM_ABORT,
+		status = cm_roam_stop_req(psoc, vdev_id,
+					  REASON_ROAM_SYNCH_FAILED,
 					  NULL, false);
 		if (QDF_IS_STATUS_ERROR(status))
 			mlme_err("ROAM: Unable to process RSO STOP req");
@@ -5230,58 +5588,6 @@ cm_record_state_change(struct wlan_objmgr_pdev *pdev,
 #endif
 
 #ifdef WLAN_FEATURE_11BE_MLO
-/**
- * cm_mlo_roam_switch_for_link() - roam state handling during mlo roam
- *  for link/s.
- * @pdev: pdev pointer
- * @vdev_id: vdev id
- * @reason: reason for changing roam state for the requested vdev id
- *
- * This function is used for WLAN_MLO_ROAM_SYNCH_IN_PROG roam state handling
- *
- * Return: QDF_STATUS
- */
-static QDF_STATUS
-cm_mlo_roam_switch_for_link(struct wlan_objmgr_pdev *pdev,
-			    uint8_t vdev_id, uint8_t reason)
-{
-	struct wlan_objmgr_psoc *psoc = wlan_pdev_get_psoc(pdev);
-	enum roam_offload_state cur_state = mlme_get_roam_state(psoc, vdev_id);
-
-	if (reason != REASON_ROAM_HANDOFF_DONE &&
-	    reason != REASON_ROAM_ABORT &&
-	    reason != REASON_ROAM_LINK_SWITCH_ASSOC_VDEV_CHANGE) {
-		mlo_debug("CM_RSO: link vdev:%d state switch received with invalid reason:%d",
-			  vdev_id, reason);
-		return QDF_STATUS_E_FAILURE;
-	}
-
-	/*
-	 * change roam state to deinit for assoc vdev that has now changed to
-	 * link vdev
-	 */
-	if (reason == REASON_ROAM_LINK_SWITCH_ASSOC_VDEV_CHANGE) {
-		mlme_set_roam_state(psoc, vdev_id, WLAN_ROAM_DEINIT);
-		return QDF_STATUS_SUCCESS;
-	}
-
-	switch (cur_state) {
-	case WLAN_ROAM_DEINIT:
-		/* Only used for link vdev during MLO roaming */
-		mlme_set_roam_state(psoc, vdev_id, WLAN_MLO_ROAM_SYNCH_IN_PROG);
-		break;
-	case WLAN_MLO_ROAM_SYNCH_IN_PROG:
-		mlme_set_roam_state(psoc, vdev_id, WLAN_ROAM_DEINIT);
-		break;
-	default:
-		mlme_err("ROAM: vdev:%d MLO Roam synch not allowed in [%d] state reason:%d",
-			 vdev_id, cur_state, reason);
-		return QDF_STATUS_E_FAILURE;
-	}
-
-	return QDF_STATUS_SUCCESS;
-}
-
 QDF_STATUS
 cm_handle_mlo_rso_state_change(struct wlan_objmgr_pdev *pdev, uint8_t *vdev_id,
 			       enum roam_offload_state requested_state,
@@ -5355,10 +5661,9 @@ cm_handle_mlo_rso_state_change(struct wlan_objmgr_pdev *pdev, uint8_t *vdev_id,
 		goto end;
 
 	if (reason == REASON_ROAM_HANDOFF_DONE || reason == REASON_ROAM_ABORT) {
-		status = cm_mlo_roam_switch_for_link(pdev, *vdev_id, reason);
-		mlme_debug("MLO ROAM: update rso state on link vdev %d",
-			   *vdev_id);
-			*is_rso_skip = true;
+		mlme_debug("MLO ROAM: update rso state on link vdev %d for reason %d",
+			   *vdev_id, reason);
+		*is_rso_skip = true;
 	} else if ((reason == REASON_DISCONNECTED ||
 		    reason == REASON_DRIVER_DISABLED) &&
 		   cm_is_vdev_disconnecting(vdev)) {
@@ -5397,6 +5702,7 @@ cm_roam_state_change(struct wlan_objmgr_pdev *pdev,
 	bool is_rso_skip = false;
 	enum roam_offload_state cur_state;
 	struct wlan_objmgr_psoc *psoc = wlan_pdev_get_psoc(pdev);
+	bool is_cross_vdev_roam = false;
 
 	if (!psoc)
 		return QDF_STATUS_E_INVAL;
@@ -5406,23 +5712,31 @@ cm_roam_state_change(struct wlan_objmgr_pdev *pdev,
 	if (!vdev)
 		return status;
 
+	if (smd_roam_skip_rso(vdev)) {
+		mlme_debug("vdev %d: skip RSO state change — SMD_ROAM_SYNC in progress",
+			   vdev_id);
+		wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_NB_ID);
+		return QDF_STATUS_E_INVAL;
+	}
+
+	if (wlan_vdev_mlme_is_mlo_link_switch_in_progress(vdev)) {
+		mlme_debug("link switch in progress. skip roam state change");
+		wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_NB_ID);
+		return status;
+	}
+
 	if (wlan_vdev_mlme_is_mlo_vdev(vdev))
 		is_up = mlo_check_if_all_vdev_up(vdev);
 	else
 		is_up = QDF_IS_STATUS_SUCCESS(wlan_vdev_is_up(vdev));
+
+	is_cross_vdev_roam = wlan_cm_is_cross_vdev_roaming(vdev);
 	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_NB_ID);
 
 	if ((requested_state != WLAN_ROAM_DEINIT &&
-	     requested_state != WLAN_ROAM_RSO_STOPPED) && !is_up) {
+	     requested_state != WLAN_ROAM_RSO_STOPPED) &&
+	     !is_up && !is_cross_vdev_roam) {
 		mlme_debug("ROAM: roam state(%d) change requested in non-connected state",
-			   requested_state);
-		goto end;
-	}
-
-	if (requested_state == WLAN_ROAM_RSO_ENABLED &&
-	    (policy_mgr_is_chan_switch_in_progress(psoc) ||
-	     policy_mgr_is_conc_sap_ready_for_mcc_to_scc_trans(psoc))) {
-		mlme_debug("ROAM: roam state(%d) change requested when a concurrent SAP is in MCC or CSA is in progress",
 			   requested_state);
 		goto end;
 	}
@@ -5710,6 +6024,9 @@ static const char *cm_get_config_item_string(uint8_t reason)
 	CASE_RETURN_STRING(REASON_ROAM_RESCAN_RSSI_DIFF_CHANGED);
 	CASE_RETURN_STRING(REASON_ROAM_BMISS_FIRST_BCNT_CHANGED);
 	CASE_RETURN_STRING(REASON_ROAM_BMISS_FINAL_BCNT_CHANGED);
+	CASE_RETURN_STRING(REASON_LOOKUP_THRESH_2P4GHZ_CHANGED);
+	CASE_RETURN_STRING(REASON_LOOKUP_THRESH_5GHZ_CHANGED);
+	CASE_RETURN_STRING(REASON_LOOKUP_THRESH_6GHZ_CHANGED);
 	default:
 		return "unknown";
 	}
@@ -5746,6 +6063,8 @@ QDF_STATUS cm_neighbor_roam_update_config(struct wlan_objmgr_pdev *pdev,
 		old_value = cfg_params->neighbor_lookup_threshold;
 		cfg_params->neighbor_lookup_threshold = value;
 		cfg_params->next_rssi_threshold = value;
+		cfg_params->neighbor_lookup_threshold_5ghz = value;
+		cfg_params->neighbor_lookup_threshold_6ghz = value;
 		break;
 	case REASON_OPPORTUNISTIC_THRESH_DIFF_CHANGED:
 		old_value = cfg_params->opportunistic_threshold_diff;
@@ -5763,6 +6082,18 @@ QDF_STATUS cm_neighbor_roam_update_config(struct wlan_objmgr_pdev *pdev,
 	case REASON_ROAM_BMISS_FINAL_BCNT_CHANGED:
 		old_value = cfg_params->roam_bmiss_final_cnt;
 		cfg_params->roam_bmiss_final_cnt = value;
+		break;
+	case REASON_LOOKUP_THRESH_2P4GHZ_CHANGED:
+		old_value = cfg_params->neighbor_lookup_threshold;
+		cfg_params->neighbor_lookup_threshold = value;
+		break;
+	case REASON_LOOKUP_THRESH_5GHZ_CHANGED:
+		old_value = cfg_params->neighbor_lookup_threshold_5ghz;
+		cfg_params->neighbor_lookup_threshold_5ghz = value;
+		break;
+	case REASON_LOOKUP_THRESH_6GHZ_CHANGED:
+		old_value = cfg_params->neighbor_lookup_threshold_6ghz;
+		cfg_params->neighbor_lookup_threshold_6ghz = value;
 		break;
 	default:
 		mlme_debug("Unknown update cfg reason");
@@ -5834,9 +6165,14 @@ cm_restore_default_roaming_params(struct wlan_mlme_psoc_ext_obj *mlme_obj,
 			mlme_obj->cfg.lfr.roam_scan_inactivity_time;
 	cfg_params->roam_inactive_data_packet_count =
 			mlme_obj->cfg.lfr.roam_inactive_data_packet_count;
+	cfg_params->neighbor_lookup_threshold_5ghz =
+		mlme_obj->cfg.lfr.neighbor_lookup_rssi_threshold_5ghz;
+	cfg_params->neighbor_lookup_threshold_6ghz =
+		mlme_obj->cfg.lfr.neighbor_lookup_rssi_threshold_6ghz;
 	wlan_mlme_reinit_real_time_roam_parms(vdev);
 	ucfg_reg_get_band(wlan_vdev_get_pdev(vdev), &current_band);
 	rso_cfg->roam_band_bitmask = current_band;
+	rso_cfg->roam_scan_scheme = ROAM_SCAN_FREQ_SCHEME_NONE;
 }
 
 QDF_STATUS cm_roam_control_restore_default_config(struct wlan_objmgr_pdev *pdev,
@@ -5997,6 +6333,8 @@ static void cm_roam_clear_is_disable_btm_flag(struct wlan_objmgr_pdev *pdev,
 {
 	struct rso_config *rso_cfg;
 	struct wlan_objmgr_vdev *vdev;
+	struct wlan_objmgr_psoc *psoc;
+	struct wlan_mlme_psoc_ext_obj *mlme_obj;
 
 	vdev = wlan_objmgr_get_vdev_by_id_from_pdev(pdev, vdev_id,
 						    WLAN_MLME_CM_ID);
@@ -6014,6 +6352,17 @@ static void cm_roam_clear_is_disable_btm_flag(struct wlan_objmgr_pdev *pdev,
 	if (rso_cfg->is_disable_btm) {
 		mlme_debug("vdev: %d clear is_disable_btm flag", vdev_id);
 		rso_cfg->is_disable_btm = false;
+	}
+
+	/*
+	 * Also clear the psoc-level cache so that the flag is not
+	 * re-applied on the next vdev init after a genuine disconnect.
+	 */
+	psoc = wlan_pdev_get_psoc(pdev);
+	if (psoc) {
+		mlme_obj = mlme_get_psoc_ext_obj(psoc);
+		if (mlme_obj)
+			mlme_obj->cfg.lfr.disable_btm_cfg = false;
 	}
 
 release_ref:
@@ -6415,10 +6764,8 @@ static void cm_roam_start_init(struct wlan_objmgr_psoc *psoc,
 	wlan_cm_roam_cfg_set_value(psoc, vdev_id,
 				   MIN_ROAM_SCORE_DELTA, &src_cfg);
 
-	src_cfg.uint_value =
-		mlme_obj->cfg.lfr.reconnect_disallow_period;
-	wlan_cm_roam_cfg_set_value(psoc, vdev_id,
-				   RECONNECT_DISALLOW_PERIOD, &src_cfg);
+	wlan_cm_set_reconnect_disallow_period(psoc, vdev_id);
+
 	/*
 	 * Store the current PMK info of the AP
 	 * to the single pmk global cache if the BSS allows
@@ -6426,12 +6773,13 @@ static void cm_roam_start_init(struct wlan_objmgr_psoc *psoc,
 	 */
 	cm_store_sae_single_pmk_to_global_cache(psoc, pdev, vdev);
 
-	if (!MLME_IS_ROAM_SYNCH_IN_PROGRESS(psoc, vdev_id)) {
+	if (!MLME_IS_ROAM_SYNCH_IN_PROGRESS(psoc, vdev_id) &&
+	    !MLME_IS_ROAMING_IN_PROG(psoc, vdev_id))
 		wlan_clear_sae_auth_logs_cache(psoc, vdev_id);
-		wlan_cm_roam_state_change(pdev, vdev_id,
-					  WLAN_ROAM_RSO_ENABLED,
-					  REASON_CTX_INIT);
-	}
+
+	wlan_cm_roam_state_change(pdev, vdev_id,
+				  WLAN_ROAM_RSO_ENABLED,
+				  REASON_CTX_INIT);
 }
 
 void cm_roam_start_init_on_connect(struct wlan_objmgr_pdev *pdev,
@@ -6460,6 +6808,13 @@ void cm_update_session_assoc_ie(struct wlan_objmgr_psoc *psoc,
 {
 	struct rso_config *rso_cfg;
 	struct wlan_objmgr_vdev *vdev;
+	QDF_STATUS status;
+	uint8_t *new_assoc_ie_ptr = NULL;
+
+	if (!assoc_ie || !assoc_ie->ptr || !assoc_ie->len) {
+		mlme_err("vdev:%d Invalid assoc IE (null or len 0)", vdev_id);
+		return;
+	}
 
 	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, vdev_id,
 						    WLAN_MLME_CM_ID);
@@ -6467,27 +6822,44 @@ void cm_update_session_assoc_ie(struct wlan_objmgr_psoc *psoc,
 		mlme_err("vdev object is NULL for vdev %d", vdev_id);
 		return;
 	}
+
 	rso_cfg = wlan_cm_get_rso_config(vdev);
 	if (!rso_cfg)
 		goto rel_vdev_ref;
+
+	status = cm_roam_acquire_lock(vdev);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		mlme_err("Fail to acquire cm_rso_lock vdev:%d status:%d",
+			 vdev_id, status);
+		goto rel_vdev_ref;
+	}
+
+	/*
+	 * If the memory allocation fails, the function returns with the
+	 * old association IE freed but no new one allocated, leaving
+	 * rso_cfg->assoc_ie in an inconsistent state (ptr is NULL but the
+	 * structure exists). So do the memory allocation first before
+	 * freeing up the existing old memory.
+	 */
+	new_assoc_ie_ptr = qdf_mem_malloc(assoc_ie->len);
+	if (!new_assoc_ie_ptr) {
+		cm_roam_release_lock(vdev);
+		goto rel_vdev_ref;
+	}
 
 	if (rso_cfg->assoc_ie.ptr) {
 		qdf_mem_free(rso_cfg->assoc_ie.ptr);
 		rso_cfg->assoc_ie.ptr = NULL;
 		rso_cfg->assoc_ie.len = 0;
 	}
-	if (!assoc_ie->len) {
-		sme_debug("Assoc IE len 0");
-		goto rel_vdev_ref;
-	}
-	rso_cfg->assoc_ie.ptr = qdf_mem_malloc(assoc_ie->len);
-	if (!rso_cfg->assoc_ie.ptr)
-		goto rel_vdev_ref;
 
 	cm_update_ext_cap_ie_at_source(psoc, assoc_ie);
 
+	rso_cfg->assoc_ie.ptr = new_assoc_ie_ptr;
 	rso_cfg->assoc_ie.len = assoc_ie->len;
 	qdf_mem_copy(rso_cfg->assoc_ie.ptr, assoc_ie->ptr, assoc_ie->len);
+
+	cm_roam_release_lock(vdev);
 rel_vdev_ref:
 	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_CM_ID);
 }
@@ -6574,7 +6946,8 @@ QDF_STATUS cm_start_roam_invoke(struct wlan_objmgr_psoc *psoc,
 		goto send_evt;
 	}
 
-	if (cm_dlm_is_bssid_in_reject_list(psoc, bssid, vdev_id)) {
+	if (source != CM_ROAMING_USER &&
+	    cm_dlm_is_bssid_in_reject_list(psoc, bssid, vdev_id)) {
 		mlme_debug("BSSID is in reject list, aborting roam invoke");
 		qdf_mem_free(cm_req);
 		return QDF_STATUS_E_FAILURE;
@@ -6649,10 +7022,57 @@ send_evt:
 #if (defined(CONNECTIVITY_DIAG_EVENT) || \
 	defined(WLAN_FEATURE_CONNECTIVITY_LOGGING)) && \
 	defined(WLAN_FEATURE_ROAM_OFFLOAD)
-static bool wlan_is_valid_frequency(uint32_t freq, uint32_t band_capability,
-				    uint32_t band_mask)
+/**
+ * wlan_is_valid_roam_frequency() - Validate frequency for roam scan
+ * @psoc: Pointer to psoc object
+ * @vdev_id: Vdev identifier
+ * @freq: Frequency to validate (in MHz)
+ * @band_capability: Device band capability mask
+ * @band_mask: Allowed band mask for roaming
+ *
+ * This function validates if a given frequency is allowed for roam scanning
+ * based on:
+ * 1. Current regulatory domain rules
+ * 2. Device band capabilities
+ * 3. Configured roaming band restrictions
+ *
+ * Return: true if frequency is valid for roaming, false otherwise
+ */
+static bool
+wlan_is_valid_roam_frequency(struct wlan_objmgr_psoc *psoc,
+			     uint8_t vdev_id, uint32_t freq,
+			     uint32_t band_capability,
+			     uint32_t band_mask)
 {
 	bool is_2g_band, is_5g_band, is_6g_band;
+	struct wlan_objmgr_vdev *vdev;
+	struct wlan_objmgr_pdev *pdev;
+	bool freq_enabled;
+
+	/* Get vdev and pdev objects */
+	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, vdev_id,
+						    WLAN_MLME_CM_ID);
+	if (!vdev) {
+		mlme_err("vdev_id %d: Failed to get vdev object", vdev_id);
+		return false;
+	}
+
+	pdev = wlan_vdev_get_pdev(vdev);
+	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_CM_ID);
+
+	if (!pdev) {
+		mlme_err("vdev_id %d: Failed to get pdev object", vdev_id);
+		return false;
+	}
+
+	/* Check if frequency is enabled based on country regulatory rules.
+	 * REG_CURRENT_PWR_MODE checks against the current power mode
+	 * (LPI/SP/VLP for 6GHz, standard for 2G/5G)
+	 */
+	freq_enabled = wlan_reg_is_freq_enabled(pdev, freq,
+						REG_CURRENT_PWR_MODE);
+	if (!freq_enabled)
+		return false;
 
 	if (band_capability == REG_BAND_MASK_ALL &&
 	    band_mask == REG_BAND_MASK_ALL)
@@ -6675,53 +7095,6 @@ static bool wlan_is_valid_frequency(uint32_t freq, uint32_t band_capability,
 		return false;
 
 	return true;
-}
-
-static
-void cm_roam_send_beacon_loss_event(struct wlan_objmgr_psoc *psoc,
-				    struct qdf_mac_addr bssid,
-				    uint8_t vdev_id,
-				    uint8_t trig_reason,
-				    uint8_t is_roam_success,
-				    bool is_full_scan,
-				    uint8_t roam_fail_reason)
-{
-	bool bmiss_skip_full_scan = false;
-
-	/*
-	 * When roam trigger reason is Beacon Miss, 2 roam scan
-	 * stats TLV will be received with reason as BMISS.
-	 * 1. First TLV is for partial roam scan data and
-	 * 2. Second TLV is for the full scan data when there is no candidate
-	 * found in the partial scan.
-	 * When bmiss_skip_full_scan flag is disabled, prints for 1 & 2 will be
-	 * seen.
-	 * when bmiss_skip_full_scan flag is enabled, only print for 1st TLV
-	 * will be seen.
-	 *
-	 * 1. BMISS_DISCONN event should be triggered only once for BMISS roam
-	 * trigger if roam result is failure after full scan TLV is received and
-	 * bmiss_skip_full_scan is disabled.
-	 *
-	 * 2. But if bmiss_skip_full_scan is enabled, then trigger
-	 * BMISS_DISCONN event after partial scan TLV is received
-	 *
-	 * 3. In some cases , Keepalive ACK from AP might come after the
-	 * final BMISS and FW can choose to stay connected to the current AP.
-	 * In this case, don't send discon event.
-	 */
-
-	wlan_mlme_get_bmiss_skip_full_scan_value(psoc, &bmiss_skip_full_scan);
-
-	if (trig_reason == ROAM_TRIGGER_REASON_BMISS &&
-	    !is_roam_success &&
-	    ((!bmiss_skip_full_scan && is_full_scan) ||
-	     (bmiss_skip_full_scan && !is_full_scan)) &&
-	    (roam_fail_reason ==
-	     ROAM_FAIL_REASON_NO_AP_FOUND_AND_FINAL_BMISS_SENT ||
-	     roam_fail_reason ==
-	     ROAM_FAIL_REASON_NO_CAND_AP_FOUND_AND_FINAL_BMISS_SENT))
-		cm_roam_beacon_loss_disconnect_event(psoc, bssid, vdev_id);
 }
 #endif
 
@@ -6880,8 +7253,6 @@ void cm_roam_scan_info_event(struct wlan_objmgr_psoc *psoc,
 		band_mask = policy_mgr_get_connected_roaming_vdev_band_mask(
 							psoc, vdev_id);
 
-		mlme_debug("mask:%d, capability:%d, scan_type:%d, num_chan:%d",
-			   band_mask, band_capability, scan->type, num_chan);
 		if (scan->type == ROAM_STATS_SCAN_TYPE_HIGHER_BAND_6GHZ)
 			scan_band_mask = BIT(REG_BAND_6G);
 		else if (scan->type ==
@@ -6892,9 +7263,10 @@ void cm_roam_scan_info_event(struct wlan_objmgr_psoc *psoc,
 			band_mask &= scan_band_mask;
 
 		for (i = 0; i < num_chan; i++) {
-			if (!wlan_is_valid_frequency(chan_freq[i],
-						     band_capability,
-						     band_mask))
+			if (!wlan_is_valid_roam_frequency(psoc, vdev_id,
+							  chan_freq[i],
+							  band_capability,
+							  band_mask))
 				continue;
 
 			wlan_diag_event->scan_freq[count] = chan_freq[i];
@@ -6902,6 +7274,9 @@ void cm_roam_scan_info_event(struct wlan_objmgr_psoc *psoc,
 		}
 
 		wlan_diag_event->num_scanned_freq = count;
+		mlme_debug("mask:%d, capability:%d, scan_type:%d, num_chan:%d num_scanned_freq:%d",
+			   band_mask, band_capability, scan->type, num_chan,
+			   wlan_diag_event->num_scanned_freq);
 	} else {
 		if (scan->num_chan > MAX_ROAM_SCAN_CHAN)
 			scan->num_chan = MAX_ROAM_SCAN_CHAN;
@@ -7111,6 +7486,8 @@ cm_roam_cancel_event(uint8_t vdev_id, enum wlan_roam_failure_reason_code reason,
 #define ROAM_STATUS_FAILURE 1
 #define ROAM_STATUS_NO_ROAM 2
 
+#define ROAM_FAIL_REASON_FW_INTERNAL 0
+
 void cm_roam_result_info_event(struct wlan_objmgr_psoc *psoc,
 			       struct wmi_roam_trigger_info *trigger,
 			       struct wmi_roam_result *res,
@@ -7127,8 +7504,6 @@ void cm_roam_result_info_event(struct wlan_objmgr_psoc *psoc,
 					ROAM_FAIL_REASON_INTERNAL_ABORT ||
 			   res->fail_reason ==
 				ROAM_FAIL_REASON_UNABLE_TO_START_ROAM_HO);
-	bool is_full_scan = (scan_data->present &&
-			scan_data->type == WLAN_ROAM_SCAN_TYPE_FULL_SCAN);
 	bool is_roam_cancel =
 		(res->fail_reason == ROAM_FAIL_REASON_SCAN_CANCEL);
 
@@ -7143,6 +7518,9 @@ void cm_roam_result_info_event(struct wlan_objmgr_psoc *psoc,
 			 WMI_ROAM_SCAN_CANCEL_OTHER_PRIORITY_ROAM_SCAN) {
 			roam_cancel_reason =
 				ROAM_FAIL_REASON_OTHER_PRIORITY_ROAM_SCAN;
+		} else if (res->roam_abort_reason ==
+			   WMI_ROAM_ABORT_UNSPECIFIED) {
+			roam_cancel_reason = ROAM_FAIL_REASON_FW_INTERNAL;
 		} else {
 			mlme_debug("vdev:%d Unsupported abort reason:%d",
 				   vdev_id, res->roam_abort_reason);
@@ -7175,6 +7553,7 @@ void cm_roam_result_info_event(struct wlan_objmgr_psoc *psoc,
 	 * ROAM_FAIL_REASON_NO_AP_FOUND_AND_FINAL_BMISS_SENT
 	 * ROAM_FAIL_REASON_NO_CAND_AP_FOUND_AND_FINAL_BMISS_SENT
 	 * ROAM_FAIL_REASON_CURR_AP_STILL_OK
+	 * ROAM_FAIL_REASON_SCAN_START
 	 */
 	wlan_diag_event.is_roam_successful = true;
 
@@ -7186,6 +7565,7 @@ void cm_roam_result_info_event(struct wlan_objmgr_psoc *psoc,
 		ROAM_FAIL_REASON_NO_CAND_AP_FOUND_AND_FINAL_BMISS_SENT ||
 	    res->fail_reason ==
 		ROAM_FAIL_REASON_NO_AP_FOUND_AND_FINAL_BMISS_SENT ||
+	    res->fail_reason == ROAM_FAIL_REASON_SCAN_START ||
 	    res->fail_reason == ROAM_FAIL_REASON_MLD_EXTRA_SCAN_REQUIRED ||
 	    res->fail_reason == ROAM_FAIL_REASON_TTLM_REQUIRED ||
 	    res->fail_reason == ROAM_FAIL_REASON_LINKRECONFIG_REQUIRED)
@@ -7226,11 +7606,6 @@ void cm_roam_result_info_event(struct wlan_objmgr_psoc *psoc,
 		WLAN_HOST_DIAG_EVENT_REPORT(&wlan_diag_event,
 					    EVENT_WLAN_ROAM_CANCEL);
 	}
-
-	cm_roam_send_beacon_loss_event(psoc, bssid, vdev_id,
-				       trigger->trigger_reason,
-				       wlan_diag_event.is_roam_successful,
-				       is_full_scan, res->fail_reason);
 }
 
 #endif
@@ -7242,6 +7617,7 @@ cm_find_roam_candidate(struct wlan_objmgr_pdev *pdev,
 		       struct cm_roam_req *roam_req,
 		       struct roam_invoke_req *roam_invoke_req)
 {
+	QDF_STATUS status;
 	struct scan_filter *filter;
 	qdf_list_t *candidate_list;
 	uint32_t num_bss = 0;
@@ -7286,30 +7662,46 @@ cm_find_roam_candidate(struct wlan_objmgr_pdev *pdev,
 		return QDF_STATUS_E_EMPTY;
 	}
 
-	qdf_list_peek_front(candidate_list, &cur_node);
+	status = qdf_list_peek_front(candidate_list, &cur_node);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		mlme_debug(CM_PREFIX_FMT "Failed to get node from list",
+			   CM_PREFIX_REF(roam_req->req.vdev_id,
+					 roam_req->cm_id));
+		goto purge_list;
+	}
+
 	candidate = qdf_container_of(cur_node,
-				     struct scan_cache_node,
-				     node);
+				     struct scan_cache_node, node);
+
+	if (util_is_scan_entry_non_tx_bssid(candidate->entry)) {
+		mlme_debug(CM_PREFIX_FMT "Drop scan entry for non-Tx BSSID",
+			   CM_PREFIX_REF(roam_req->req.vdev_id,
+					 roam_req->cm_id));
+		status = QDF_STATUS_E_EMPTY;
+		goto purge_list;
+	}
 
 	roam_invoke_req->frame_len = candidate->entry->raw_frame.len;
-
-	if (!roam_invoke_req->frame_len)
-		return QDF_STATUS_E_INVAL;
+	if (!roam_invoke_req->frame_len) {
+		status = QDF_STATUS_E_INVAL;
+		goto purge_list;
+	}
 
 	roam_invoke_req->frame_buf = qdf_mem_malloc(roam_invoke_req->frame_len);
-
 	if (!roam_invoke_req->frame_buf) {
 		roam_invoke_req->frame_len = 0;
-		return QDF_STATUS_E_NOMEM;
+		status = QDF_STATUS_E_NOMEM;
+		goto purge_list;
 	}
 
 	qdf_mem_copy(roam_invoke_req->frame_buf,
 		     candidate->entry->raw_frame.ptr,
 		     roam_invoke_req->frame_len);
 
+purge_list:
 	wlan_scan_purge_results(candidate_list);
 
-	return QDF_STATUS_SUCCESS;
+	return status;
 }
 #endif
 
@@ -7414,7 +7806,7 @@ bool cm_is_bssid_present_on_any_assoc_link(struct wlan_objmgr_vdev *vdev,
 		return qdf_is_macaddr_equal(bssid, &connected_bssid);
 	}
 
-	links_info = mlo_dev_ctx->link_ctx->links_info;
+	links_info = mlo_dev_ctx->sta_ctx->links_info;
 	for (i = 0; i < WLAN_MAX_ML_BSS_LINKS; i++) {
 		if (links_info[i].link_id == WLAN_INVALID_LINK_ID)
 			continue;
@@ -7511,6 +7903,10 @@ cm_send_roam_invoke_req(struct cnx_mgr *cm_ctx, struct cm_req *req)
 	}
 
 	roam_invoke_req->vdev_id = vdev_id;
+
+	if (req->roam_req.req.source == CM_ROAMING_STA_SAP_MCC)
+		roam_invoke_req->skip_full_scan = true;
+
 	if (roam_req->req.forced_roaming) {
 		roam_invoke_req->forced_roaming = true;
 		goto send_cmd;
@@ -7632,11 +8028,64 @@ cm_roam_get_eapol_tag(enum wlan_roam_frame_subtype subtype)
 		return WLAN_GTK_M1;
 	case ROAM_FRAME_SUBTYPE_GTK_M2:
 		return WLAN_GTK_M2;
+	case ROAM_FRAME_SUBTYPE_ST_PREP_REQ:
+		return WLAN_ST_PREP_REQ;
+	case ROAM_FRAME_SUBTYPE_ST_PREP_RESP:
+		return WLAN_ST_PREP_RESP;
+	case ROAM_FRAME_SUBTYPE_ST_EXEC_REQ:
+		return WLAN_ST_EXEC_REQ;
+	case ROAM_FRAME_SUBTYPE_ST_EXEC_RESP:
+		return WLAN_ST_EXEC_RESP;
 	default:
 		break;
 	}
 
 	return WLAN_TAG_MAX;
+}
+#endif
+
+#if defined(CONNECTIVITY_DIAG_EVENT) && defined(WLAN_FEATURE_ROAM_OFFLOAD) && \
+    defined(WLAN_FEATURE_11BN_SMD)
+/**
+ * cm_roam_log_smd_st_prep_frame() - Log SMD ST Preparation frame for
+ *                                   connectivity diagnostics
+ * @vdev: vdev pointer
+ * @bssid: BSSID of the AP with which ST Prep frame is exchanged
+ * @is_req: true if ST_PREP_REQ (TX), false if ST_PREP_RESP (RX)
+ * @tx_status: TX status for request frame, 0 for response frame
+ * @status_code: Status code from ST_PREP_RESP, 0 for request frame
+ *
+ * Called by the host ST Preparation frame TX/RX path to log the frame
+ * via connectivity diagnostics. ST_PREP_REQ and ST_PREP_RESP are
+ * host-handled (not reported by FW via roam frame info event).
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+cm_roam_log_smd_st_prep_frame(struct wlan_objmgr_vdev *vdev,
+			      struct qdf_mac_addr *bssid,
+			      bool is_req, uint32_t tx_status,
+			      uint16_t status_code)
+{
+	struct roam_frame_info frame_data = {0};
+	struct wmi_roam_scan_data scan_data = {0};
+	struct wmi_roam_result result = {0};
+
+	if (!vdev || !bssid)
+		return QDF_STATUS_E_INVAL;
+
+	frame_data.present = true;
+	qdf_mem_copy(&frame_data.bssid, bssid, sizeof(*bssid));
+	frame_data.timestamp = (uint32_t)qdf_get_time_of_the_day_ms();
+	frame_data.type = ROAM_FRAME_INFO_FRAME_TYPE_EXT;
+	frame_data.subtype = is_req ? ROAM_FRAME_SUBTYPE_ST_PREP_REQ :
+				      ROAM_FRAME_SUBTYPE_ST_PREP_RESP;
+	frame_data.is_rsp = !is_req;
+	frame_data.tx_status = tx_status;
+	frame_data.status_code = status_code;
+
+	return cm_roam_mgmt_frame_event(vdev, &frame_data,
+					&scan_data, &result);
 }
 #endif
 
@@ -7669,6 +8118,7 @@ void
 cm_roam_neigh_rpt_req_event(struct wmi_neighbor_report_data *neigh_rpt,
 			    struct wlan_objmgr_vdev *vdev)
 {
+	enum wlan_diag_tx_rx_status diag_tx_rx_status;
 	WLAN_HOST_DIAG_EVENT_DEF(wlan_diag_event, struct wlan_diag_nbr_rpt);
 
 	qdf_mem_zero(&wlan_diag_event, sizeof(wlan_diag_event));
@@ -7681,10 +8131,10 @@ cm_roam_neigh_rpt_req_event(struct wmi_neighbor_report_data *neigh_rpt,
 	wlan_diag_event.token = neigh_rpt->req_token;
 	wlan_diag_event.band = neigh_rpt->band;
 	wlan_diag_event.is_tx = true;
-	wlan_diag_event.tx_fail_reason =
-	wlan_convert_host_to_diag_tx_fail_reason(neigh_rpt->tx_status);
-	wlan_diag_event.tx_status =
-		wlan_diag_get_tx_status(neigh_rpt->tx_status);
+	diag_tx_rx_status =
+		wlan_convert_host_to_diag_tx_fail_reason(neigh_rpt->tx_status);
+	wlan_diag_event.tx_fail_reason = diag_tx_rx_status;
+	wlan_diag_event.tx_status = wlan_diag_get_tx_status(diag_tx_rx_status);
 
 	wlan_vdev_mlme_get_ssid(vdev, wlan_diag_event.ssid,
 				(uint8_t *)&wlan_diag_event.ssid_len);
@@ -7909,11 +8359,12 @@ wlan_convert_bitmap_to_band(uint8_t bitmap)
 {
 	uint8_t i;
 	enum wlan_diag_wifi_band band = WLAN_INVALID_BAND;
-	unsigned long band_bitmap = bitmap;
+	qdf_bitmap(band_bitmap, WLAN_6GHZ_BAND + 1);
 
+	band_bitmap[0] = bitmap;
 	for (i = WLAN_24GHZ_BAND; i <= WLAN_6GHZ_BAND; i++) {
 		/* 2.4 GHz band will be populated at 0th bit in the bitmap*/
-		if (qdf_test_bit((i - 1), &band_bitmap)) {
+		if (qdf_atomic_test_bit((i - 1), band_bitmap)) {
 			band = i;
 			break;
 		}
@@ -8041,6 +8492,7 @@ cm_roam_mgmt_frame_event(struct wlan_objmgr_vdev *vdev,
 	uint8_t i;
 	uint16_t diag_event;
 	bool is_mlo = false;
+	enum wlan_diag_tx_rx_status diag_tx_rx_status;
 
 	WLAN_HOST_DIAG_EVENT_DEF(wlan_diag_event, struct wlan_diag_packet_info);
 
@@ -8054,14 +8506,14 @@ cm_roam_mgmt_frame_event(struct wlan_objmgr_vdev *vdev,
 	wlan_diag_event.sn = frame_data->seq_num;
 	wlan_diag_event.auth_algo = frame_data->auth_algo;
 	wlan_diag_event.rssi = frame_data->rssi;
-	wlan_diag_event.tx_fail_reason =
+	diag_tx_rx_status =
 		wlan_convert_host_to_diag_tx_fail_reason(frame_data->tx_status);
-	wlan_diag_event.tx_status =
-				wlan_diag_get_tx_status(frame_data->tx_status);
+	wlan_diag_event.tx_fail_reason = diag_tx_rx_status;
+	wlan_diag_event.tx_status = wlan_diag_get_tx_status(diag_tx_rx_status);
 	wlan_diag_event.status = frame_data->status_code;
 	wlan_diag_event.assoc_id = frame_data->assoc_id;
 
-	if (scan_data->present) {
+	if (!frame_data->rssi && scan_data->present) {
 		for (i = 0; i < scan_data->num_ap; i++) {
 			if (i >= MAX_ROAM_CANDIDATE_AP)
 				break;
@@ -8098,8 +8550,14 @@ cm_roam_mgmt_frame_event(struct wlan_objmgr_vdev *vdev,
 		 * BIT 0: 2 GHz link
 		 * BIT 1: 5 GHz link
 		 * BIT 2: 6 GHz link
+		 * Populate MLO log params only for assoc/reassoc frames,
+		 * skip for auth frames.
 		 */
-		if (frame_data->band) {
+		if (frame_data->band &&
+		    (frame_data->subtype == MGMT_SUBTYPE_ASSOC_REQ ||
+		     frame_data->subtype == MGMT_SUBTYPE_ASSOC_RESP ||
+		     frame_data->subtype == MGMT_SUBTYPE_REASSOC_REQ ||
+		     frame_data->subtype == MGMT_SUBTYPE_REASSOC_RESP)) {
 			is_mlo = true;
 			status =
 			wlan_populate_roam_mld_log_param(vdev,

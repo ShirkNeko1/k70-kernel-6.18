@@ -342,7 +342,7 @@ static void __lim_process_operating_mode_action_frame(struct mac_context *mac_ct
 	}
 
 	lim_update_nss(mac_ctx, sta_ptr,
-		       operating_mode_frm->OperatingMode.rxNSS, session);
+		       operating_mode_frm->OperatingMode.rxNSS + 1, session);
 
 
 	omn_ch_width = operating_mode_frm->OperatingMode.chanWidth;
@@ -358,7 +358,7 @@ static void __lim_process_operating_mode_action_frame(struct mac_context *mac_ct
 	if (lim_update_channel_width(mac_ctx, sta_ptr, session, omn_ch_width,
 				     &ch_bw))
 		wlan_son_deliver_opmode(session->vdev, ch_bw,
-					sta_ptr->vhtSupportedRxNss,
+					sta_ptr->op_tx_nss,
 					mac_hdr->sa);
 
 end:
@@ -1550,7 +1550,7 @@ static void __lim_process_sa_query_request_action_frame(struct mac_context *mac,
 				 frame_len - SA_QUERY_IE_OFFSET)) {
 		/*
 		 * In case of channel switch, last ocv frequency will be
-		 * different from current frquency.
+		 * different from current frequency.
 		 * If there is channel switch and OCI is invalid in sa_query,
 		 * deauth STA on new channel.
 		 * Reset post csa sa query flag in case that post csa sa query
@@ -1752,7 +1752,7 @@ static void lim_process_addba_req(struct mac_context *mac_ctx, uint8_t *rx_pkt_i
 	struct wlan_mlme_qos *qos_aggr;
 
 	if (mlo_is_any_link_disconnecting(session->vdev)) {
-		pe_err("Ignore ADDBA, vdev:%d is in not in conncted state",
+		pe_err("Ignore ADDBA, vdev:%d is in not in connected state",
 		       wlan_vdev_get_id(session->vdev));
 		return;
 	}
@@ -1966,6 +1966,36 @@ lim_prepare_n_send_ttlm_action_rsp_frame(struct wlan_objmgr_peer *peer,
 {
 }
 #endif
+
+#ifdef WLAN_FEATURE_11BN_SMD
+/**
+ * lim_process_protected_uhr_action_frame() - Process Protected UHR action
+ * @session: PE session
+ * @action_hdr: Pointer to action frame header
+ * @rx_pkt_info: Pointer to RX packet info
+ *
+ * Return: none
+ */
+static void
+lim_process_protected_uhr_action_frame(struct pe_session *session,
+				       tpSirMacActionFrameHdr action_hdr,
+				       uint8_t *rx_pkt_info)
+{
+	if (action_hdr->actionID == UHR_LINK_RECONFIG_RESPONSE) {
+		mlo_debug("Received UHR Link Reconfig Response");
+		mlo_uhr_link_recfg_rx_rsp(session->vdev,
+					  WLAN_LINK_RECFG_SM_EV_RX_RSP,
+					  rx_pkt_info);
+	}
+}
+#else
+static inline void
+lim_process_protected_uhr_action_frame(struct pe_session *session,
+				       tpSirMacActionFrameHdr action_hdr,
+				       uint8_t *rx_pkt_info)
+{
+}
+#endif /* WLAN_FEATURE_11BN_SMD */
 
 /**
  * lim_process_action_frame() - to process action frames
@@ -2272,7 +2302,7 @@ void lim_process_action_frame(struct mac_context *mac_ctx,
 				RXMGMT_FLAG_NONE);
 		} else {
 			pe_debug("Dropping the vendor specific action frame SelfSta address system role: %d",
-				 GET_LIM_SYSTEM_ROLE(session));
+				 GET_LIM_BSS_TYPE(session));
 		}
 	break;
 	case ACTION_CATEGORY_PUBLIC:
@@ -2520,6 +2550,10 @@ void lim_process_action_frame(struct mac_context *mac_ctx,
 			pe_err("Unhandled T2LM/EPCS/Link recfg rsp action frame");
 			break;
 		}
+		break;
+	case ACTION_CATEGORY_PROTECTED_UHR:
+		lim_process_protected_uhr_action_frame(session, action_hdr,
+						       rx_pkt_info);
 		break;
 	default:
 		pe_debug_rl("Action category: %d not handled",

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -97,6 +97,7 @@ struct wma_caps_per_phy {
 
 struct wma_ps_params {
 	enum wmi_sta_ps_scheme_cfg opm_mode;
+	uint8_t ps_opm_level;
 	uint16_t ps_ito;
 	uint16_t spec_wake;
 };
@@ -106,11 +107,13 @@ struct wma_ps_params {
  * @WMA_STA_PS_OPM_CONSERVATIVE: Conservative OPM mode
  * @WMA_STA_PS_OPM_AGGRESSIVE: Aggressive OPM mode
  * @WMA_STA_PS_USER_DEF: User defined OPM mode
+ * @WMA_STA_PS_LATENCY_DEF: Latency based opm mode
  */
 enum wma_sta_ps_scheme_cfg {
 	WMA_STA_PS_OPM_CONSERVATIVE = 0,
 	WMA_STA_PS_OPM_AGGRESSIVE = 1,
 	WMA_STA_PS_USER_DEF = 2,
+	WMA_STA_PS_LATENCY_DEF = 3,
 };
 
 #define VDEV_CMD 1
@@ -162,6 +165,13 @@ int wma_rx_service_ready_ext_event(void *handle, uint8_t *ev, uint32_t len);
 int wma_rx_service_ready_ext2_event(void *handle, uint8_t *ev, uint32_t len);
 
 QDF_STATUS wma_wait_for_ready_event(WMA_HANDLE handle);
+
+/**
+ * wma_is_wmi_init_cmd_sent() - check if WMI init command has been sent
+ *
+ * Return: true if WMI init command was sent to firmware, false otherwise
+ */
+bool wma_is_wmi_init_cmd_sent(void);
 
 int wma_cli_get_command(int vdev_id, int param_id, int vpdev);
 int wma_cli_set_command(int vdev_id, int param_id, uint32_t sval, int vpdev);
@@ -296,6 +306,14 @@ bool wma_is_csa_offload_enabled(void);
  */
 bool wma_is_mbssid_enabled(void);
 
+/**
+ * wma_is_pdev_div_states_report_enabled - Checks support for antenna
+ * diversity state reporting
+ *
+ * Return: true or false
+ */
+bool wma_is_pdev_div_states_report_enabled(void);
+
 #ifdef FEATURE_P2P_LISTEN_OFFLOAD
 bool wma_is_p2p_lo_capable(void);
 #else
@@ -305,6 +323,15 @@ static inline bool wma_is_p2p_lo_capable(void)
 }
 #endif
 bool wma_capability_enhanced_mcast_filter(void);
+
+/**
+ * wma_is_vdev_operating_params_event_support_enabled() - Check if vdev
+ * operating params event is supported
+ *
+ * Return: true if supported, false otherwise
+ */
+bool wma_is_vdev_operating_params_event_support_enabled(void);
+
 void wma_process_pdev_hw_mode_trans_ind(void *wma,
 	wmi_pdev_hw_mode_transition_event_fixed_param *fixed_param,
 	wmi_pdev_set_hw_mode_response_vdev_mac_entry *vdev_mac_entry,
@@ -315,7 +342,7 @@ void wma_process_pdev_hw_mode_trans_ind(void *wma,
  * @wma_handle:                  pointer to wma handle.
  * @cts2self_for_p2p_go:         value needs to set to firmware.
  *
- * At the time of driver startup, inform about ini parma to FW that
+ * At the time of driver startup, inform about ini param to FW that
  * if legacy client connects to P2P GO, stop using NOA for P2P GO.
  *
  * Return: QDF_STATUS.
@@ -452,9 +479,9 @@ QDF_STATUS wma_set_tx_power_per_mcs(WMA_HANDLE handle,
 /**
  * wma_send_coex_config_cmd() - Send coex config params
  * @wma_handle: wma handle
- * @coex_cfg_params: struct to coex cofig params
+ * @coex_cfg_params: struct to coex config params
  *
- * This function sends WMI command to send coex cofig params
+ * This function sends WMI command to send coex config params
  *
  * Return: QDF_STATUS
  */
@@ -479,6 +506,16 @@ QDF_STATUS wma_set_power_config(uint8_t vdev_id,
  * Return: QDF_STATUS_SUCCESS on success, error number otherwise
  */
 QDF_STATUS wma_set_power_config_ito(uint8_t vdev_id, uint16_t ps_ito);
+
+/**
+ * wma_set_power_config_opm_level() - update power save opm level
+ * @vdev_id:	  the Id of the vdev to configure
+ * @ps_opm_level: new power save inactivity timeout level
+ *
+ * Return: QDF_STATUS_SUCCESS on success, error number otherwise
+ */
+QDF_STATUS
+wma_set_power_config_opm_level(uint8_t vdev_id, uint8_t ps_opm_level);
 
 /**
  * wma_set_power_config_spec_wake() - update opm speculative wake interval
@@ -726,7 +763,7 @@ wma_mlme_vdev_notify_down_complete(struct vdev_mlme_obj *vdev_mlme,
  *
  * API handle vdev stop during start req
  *
- * Return: SUCCESS alsways
+ * Return: SUCCESS always
  */
 QDF_STATUS wma_ap_mlme_vdev_stop_start_send(struct vdev_mlme_obj *vdev_mlme,
 					    enum vdev_cmd_type type,
@@ -782,6 +819,15 @@ wma_send_multi_pdev_vdev_set_params(enum mlme_dev_setparam param_type,
  */
 QDF_STATUS
 wma_validate_txrx_chain_mask(uint32_t paramid, uint32_t paramvalue);
+
+/**
+ * wma_get_txrx_default_chain_mask - get default chain mask
+ * @psoc: psoc
+ *
+ * Return: default chain mask
+ */
+
+uint8_t wma_get_txrx_default_chain_mask(struct wlan_objmgr_psoc *psoc);
 
 /**
  * wma_vdev_set_data_tx_callback() - Set dp vdev tx callback
@@ -1016,4 +1062,40 @@ wma_get_fw_active_apf_mode(enum active_apf_mode mode)
 	return WMI_HOST_ACTIVE_APF_DISABLED;
 }
 #endif /* FEATURE_WLAN_APF */
+
+/**
+ * wma_vdev_unified_disconnect_rsp_handler() - Handle unified disconnect
+ * response
+ * @vdev_mlme: vdev mlme obj
+ * @rsp: unified disconnect response
+ *
+ * This function handles the unified disconnect response when MLO link switching
+ * is in progress and unified connect/disconnect is enabled. It processes the
+ * response and updates the vdev state accordingly.
+ *
+ * Return: QDF_STATUS_SUCCESS for success or error code
+ */
+QDF_STATUS
+wma_vdev_unified_disconnect_rsp_handler(
+				struct vdev_mlme_obj *vdev_mlme,
+				struct vdev_unified_disconnect_response *rsp);
+
+/**
+ * wma_acquire_key_op_wakelock() - Prevent suspend for a key/color-change op
+ *
+ * Increments the shared WMA-level reference counter and acquires
+ * wlan_key_op_wake_lock with a timeout. Safe to call from any context;
+ * never called during vdev teardown so synchronize_srcu is never reached
+ * while RTNL or the scheduler lock is held.
+ */
+void wma_acquire_key_op_wakelock(void);
+
+/**
+ * wma_release_key_op_wakelock() - Allow suspend after a key/color-change op
+ *
+ * Decrements the shared reference counter and releases wlan_key_op_wake_lock
+ * when the count reaches zero.
+ */
+void wma_release_key_op_wakelock(void);
+
 #endif /* WMA_API_H */

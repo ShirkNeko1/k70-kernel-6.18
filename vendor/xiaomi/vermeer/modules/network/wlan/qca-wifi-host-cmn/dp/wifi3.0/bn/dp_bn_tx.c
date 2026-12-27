@@ -37,6 +37,15 @@ static inline uint8_t dp_tx_get_rbm_id_bn(struct dp_soc *soc,
 	return rbm;
 }
 
+#ifdef WLAN_MCAST_MLO_SAP
+static inline void
+dp_tx_vdev_id_set_hal_tx_desc(uint32_t *hal_tx_desc_cached,
+			      struct dp_vdev *vdev,
+			      struct dp_tx_msdu_info_s *msdu_info)
+{
+	hal_tx_desc_set_vdev_id(hal_tx_desc_cached, msdu_info->vdev_id);
+}
+#else
 static inline void
 dp_tx_vdev_id_set_hal_tx_desc(uint32_t *hal_tx_desc_cached,
 			      struct dp_vdev *vdev,
@@ -44,6 +53,7 @@ dp_tx_vdev_id_set_hal_tx_desc(uint32_t *hal_tx_desc_cached,
 {
 	hal_tx_desc_set_vdev_id(hal_tx_desc_cached, vdev->vdev_id);
 }
+#endif
 
 #ifdef QCA_SUPPORT_TX_MIN_RATES_FOR_SPECIAL_FRAMES
 
@@ -71,8 +81,10 @@ dp_tx_set_min_rates_for_critical_frames(struct dp_soc *soc,
 	 * HOL queue= TXPT_CLASSIFY_INFO_BANK1 and index 0, udp entry of peer.
 	 */
 	if (QDF_NBUF_CB_TX_EXTRA_IS_CRITICAL(nbuf)) {
-		hal_tx_desc_txpt_ci_sel(hal_tx_desc, 0);
-		hal_tx_desc_txpt_ci_use_udp_flow_entry(hal_tx_desc, 1);
+		hal_tx_desc_txpt_ci_sel(hal_tx_desc,
+					TXPT_CLASSIFY_INFO_SEL_HOL_QUEUE);
+		hal_tx_desc_txpt_ci_use_udp_flow_entry(hal_tx_desc,
+						       FP_USE_NON_UDP);
 		hal_tx_desc_set_tx_notify_frame(hal_tx_desc,
 						TX_SEMI_HARD_NOTIFY_E);
 	}
@@ -222,26 +234,21 @@ static inline void dp_tx_dump_tcl_desc(uint8_t *cached_desc)
 #endif /* QCA_WIFI_EMULATION */
 
 QDF_STATUS
-dp_tx_hw_enqueue_bn(struct dp_soc *soc, struct dp_vdev *vdev,
-		    struct dp_tx_desc_s *tx_desc, uint16_t fw_metadata,
-		    struct cdp_tx_exception_metadata *tx_exc_metadata,
-		    struct dp_tx_msdu_info_s *msdu_info)
+dp_tx_gen_hw_desc_bn(struct dp_soc *soc, struct dp_vdev *vdev,
+		     struct dp_tx_desc_s *tx_desc, uint16_t fw_metadata,
+		     struct cdp_tx_exception_metadata *tx_exc_metadata,
+		     struct dp_tx_msdu_info_s *msdu_info, void *tcl_desc)
 {
-	void *hal_tx_desc;
 	uint32_t *hal_tx_desc_cached;
-	int coalesce = 0;
 	struct dp_tx_queue *tx_q = &msdu_info->tx_queue;
 	uint8_t ring_id = tx_q->ring_id;
 	uint8_t tid;
 	struct dp_vdev_be *be_vdev;
-	uint8_t cached_desc[HAL_TX_DESC_LEN_BYTES] = { 0 };
 	uint8_t bm_id = dp_tx_get_rbm_id_bn(soc, ring_id);
-	hal_ring_handle_t hal_ring_hdl = NULL;
-	QDF_STATUS status = QDF_STATUS_E_RESOURCES;
-	uint8_t num_desc_bytes = HAL_TX_DESC_LEN_BYTES;
-	uint32_t hp;
-	qdf_nbuf_t nbuf = tx_desc->nbuf;
-
+	if (!tcl_desc) {
+		dp_err("tcl_desc is NULL");
+		return QDF_STATUS_E_INVAL;
+	}
 	be_vdev = dp_get_be_vdev_from_dp_vdev(vdev);
 
 	if (!dp_tx_is_desc_id_valid(soc, tx_desc->id)) {
@@ -249,38 +256,44 @@ dp_tx_hw_enqueue_bn(struct dp_soc *soc, struct dp_vdev *vdev,
 		return QDF_STATUS_E_RESOURCES;
 	}
 
-	hal_tx_desc_cached = (void *)cached_desc;
+	qdf_mem_zero(tcl_desc, HAL_TX_DESC_LEN_BYTES);
+	hal_tx_desc_cached = (uint32_t *)tcl_desc;
 
 	hal_tx_desc_set_buf_addr_bn(soc->hal_soc, hal_tx_desc_cached,
 				    tx_desc->dma_addr, bm_id, tx_desc->id,
 				    (tx_desc->flags & DP_TX_DESC_FLAG_FRAG));
-
 	/*
 	 * Bank_ID is used as DSCP_TABLE number in beryllium/boron
 	 * So there is no explicit field used for DSCP_TID_TABLE_NUM.
-	 */
+	*/
 	hal_tx_desc_set_fw_metadata(hal_tx_desc_cached, fw_metadata);
 	hal_tx_desc_set_buf_length(hal_tx_desc_cached, tx_desc->length);
 	hal_tx_desc_set_buf_offset(hal_tx_desc_cached, tx_desc->pkt_offset);
 
 	if (tx_desc->flags & DP_TX_DESC_FLAG_TO_FW)
 		hal_tx_desc_set_to_fw(hal_tx_desc_cached, 1);
-
 	/* verify checksum offload configuration*/
-	if ((qdf_nbuf_get_tx_cksum(tx_desc->nbuf) ==
-				   QDF_NBUF_TX_CKSUM_TCP_UDP) ||
-	      qdf_nbuf_is_tso(tx_desc->nbuf)) {
+	if ((vdev->opmode != wlan_op_mode_passthru &&
+	     (qdf_nbuf_get_tx_cksum(tx_desc->nbuf) ==
+				    QDF_NBUF_TX_CKSUM_TCP_UDP)) ||
+	    qdf_nbuf_is_tso(tx_desc->nbuf) ||
+	    qdf_nbuf_is_uso(tx_desc->nbuf)) {
 		hal_tx_desc_set_l3_checksum_en(hal_tx_desc_cached, 1);
 		hal_tx_desc_set_l4_checksum_en(hal_tx_desc_cached, 1);
 	}
 
 	hal_tx_desc_set_bank_id(hal_tx_desc_cached, vdev->bank_id);
-
 	dp_tx_vdev_id_set_hal_tx_desc(hal_tx_desc_cached, vdev, msdu_info);
 
-	if (qdf_likely(QDF_NBUF_CB_TXPT_CLASSIFY_INFO_VALID(nbuf))) {
+	if (qdf_likely(QDF_NBUF_CB_PEER_SEARCH_IDX_VALID(tx_desc->nbuf))) {
 		hal_tx_desc_set_peer_txpt_ci_index(hal_tx_desc_cached,
-					     QDF_NBUF_CB_TXPT_IDX_VALUE(nbuf));
+			QDF_NBUF_CB_PEER_SEARCH_IDX_VALUE(tx_desc->nbuf));
+		tx_desc->tx_info =
+			QDF_NBUF_CB_PEER_SEARCH_IDX_VALUE(tx_desc->nbuf);
+	} else if (qdf_likely(qdf_atomic_read(&vdev->txpt_classify_idx_valid))) {
+		hal_tx_desc_set_peer_txpt_ci_index(hal_tx_desc_cached,
+						   vdev->txpt_classify_idx);
+		tx_desc->tx_info = vdev->txpt_classify_idx;
 	} else {
 		dp_err_rl("TXPT classify_info idx invalid");
 		DP_STATS_INC(soc, tx.inv_txpt_ci, 1);
@@ -288,11 +301,9 @@ dp_tx_hw_enqueue_bn(struct dp_soc *soc, struct dp_vdev *vdev,
 
 	hal_tx_desc_set_peer_txpt_ci_tos_tc_val(hal_tx_desc_cached,
 						msdu_info->ip_dscp);
-
 	hal_tx_desc_set_da_is_bcast_mcast(hal_tx_desc_cached,
 					  msdu_info->is_bcast,
 					  msdu_info->is_mcast);
-
 	hal_tx_desc_set_l3_type(hal_tx_desc_cached, msdu_info->l3_type);
 	hal_tx_desc_set_l4_protocol(hal_tx_desc_cached, msdu_info->l4_proto);
 	hal_tx_desc_set_type_or_length(hal_tx_desc_cached,
@@ -312,6 +323,45 @@ dp_tx_hw_enqueue_bn(struct dp_soc *soc, struct dp_vdev *vdev,
 
 	dp_tx_set_min_rates_for_critical_frames(soc, hal_tx_desc_cached,
 						tx_desc->nbuf);
+
+	if (msdu_info->is_custom_flow_sel_valid)
+		hal_tx_desc_txpt_ci_use_udp_flow_entry(hal_tx_desc_cached,
+						       msdu_info->custom_flow_sel);
+
+	if (msdu_info->is_custom_txpt_sel_valid)
+		hal_tx_desc_txpt_ci_sel(hal_tx_desc_cached,
+					msdu_info->custom_txpt_classify_info_sel);
+	return QDF_STATUS_SUCCESS;
+}
+
+QDF_STATUS
+dp_tx_hw_enqueue_bn(struct dp_soc *soc, struct dp_vdev *vdev,
+		    struct dp_tx_desc_s *tx_desc, uint16_t fw_metadata,
+		    struct cdp_tx_exception_metadata *tx_exc_metadata,
+		    struct dp_tx_msdu_info_s *msdu_info)
+{
+	void *hal_tx_desc;
+	uint32_t *hal_tx_desc_cached;
+	int coalesce = 0;
+	struct dp_tx_queue *tx_q = &msdu_info->tx_queue;
+	uint8_t ring_id = tx_q->ring_id;
+	uint8_t tid;
+	uint8_t cached_desc[HAL_TX_DESC_LEN_BYTES] = { 0 };
+	hal_ring_handle_t hal_ring_hdl = NULL;
+	QDF_STATUS status = QDF_STATUS_E_RESOURCES;
+	uint8_t num_desc_bytes = HAL_TX_DESC_LEN_BYTES;
+	uint32_t hp;
+
+	/* Generate TCL descriptor */
+	status = dp_tx_gen_hw_desc_bn(soc, vdev, tx_desc, fw_metadata,
+				      tx_exc_metadata, msdu_info,
+				      (void *)cached_desc);
+	if (qdf_unlikely(status != QDF_STATUS_SUCCESS))
+		return status;
+
+	hal_tx_desc_cached = (void *)cached_desc;
+	tid = msdu_info->tid;
+
 	if (!dp_tx_desc_set_ktimestamp(vdev, tx_desc))
 		dp_tx_desc_set_timestamp(tx_desc);
 
@@ -366,6 +416,53 @@ dp_tx_hw_enqueue_bn(struct dp_soc *soc, struct dp_vdev *vdev,
 ring_access_fail:
 	dp_tx_ring_access_end_wrapper(soc, hal_ring_hdl, coalesce);
 	dp_pkt_add_timestamp(vdev, QDF_PKT_TX_DRIVER_EXIT,
-			     qdf_get_log_timestamp(), tx_desc->nbuf);
+			     qdf_get_log_timestamp_usecs(), tx_desc->nbuf);
 	return status;
 }
+
+#ifdef FEATURE_DAL_DP_SUPPORT
+/**
+ * dp_tx_hw_desc_sync_bn() - BN specific hw desc sync function
+ * @hal_tx_desc_cached: cached descriptor in host memory
+ * @hw_desc: descriptor in hardware memory
+ * @num_bytes: number of bytes to sync
+ *
+ * Return: None
+ */
+void dp_tx_hw_desc_sync_bn(void *hal_tx_desc_cached, void *hw_desc,
+			   uint8_t num_bytes)
+{
+	hal_tx_desc_sync(hal_tx_desc_cached, hw_desc, num_bytes);
+}
+
+/**
+ * dp_tx_desc_update_buffer_info_bn() - Update buffer info in HW descriptor
+ * @soc: DP soc handle
+ * @hal_tx_desc_cached: cached descriptor in host memory
+ * @tx_desc: tx descriptor
+ * @ring_id: ring ID
+ *
+ * This function updates the buffer address and related fields in the HW
+ * descriptor after ring_id has been overridden in DAL bypass mode.
+ *
+ * Return: None
+ */
+void dp_tx_desc_update_buffer_info_bn(struct dp_soc *soc,
+				      void *hal_tx_desc_cached,
+				      struct dp_tx_desc_s *tx_desc,
+				      uint8_t ring_id)
+{
+	uint8_t bm_id;
+
+	/* Get RBM ID from the new ring_id */
+	bm_id = dp_tx_get_rbm_id_bn(soc, ring_id);
+
+	/* Clear buffer address fields to prevent junk values */
+	hal_tx_desc_clear_buf_addr_info_bn(hal_tx_desc_cached);
+
+	/* Update buffer address with new BM ID */
+	hal_tx_desc_set_buf_addr_bn(soc->hal_soc, hal_tx_desc_cached,
+				    tx_desc->dma_addr, bm_id, tx_desc->id,
+				    (tx_desc->flags & DP_TX_DESC_FLAG_FRAG));
+}
+#endif

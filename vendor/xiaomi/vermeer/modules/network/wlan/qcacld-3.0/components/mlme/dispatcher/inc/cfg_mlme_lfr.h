@@ -629,6 +629,40 @@
 	40, \
 	CFG_VALUE_OR_DEFAULT, \
 	"RSSI threshold offset for 2G to 5G roam")
+/**
+ * enum roam_bg_scan - Background roam scan from 2.4 GHz to 2.4 GHz/5 GHz/6 GHz
+ * @BG_ROAM_SCAN_ALLOW_ALL_BANDS: Allow background roam scan from 2.4 GHz to
+ * 2.4 GHz/5 GHz/6 GHz
+ * @BG_ROAM_SCAN_ALLOW_2G_TO_OTHER: Allow background roam scan from 2.4 GHz to
+ * 5 GHz/6 GHz, 2.4 GHz to 2.4 GHz is not allowed.
+ */
+enum roam_bg_scan {
+	BG_ROAM_SCAN_ALLOW_ALL_BANDS = 0,
+	BG_ROAM_SCAN_ALLOW_2G_TO_OTHER = 1,
+};
+
+/*
+ * <ini>
+ * bg_roam_scan_flag - Enable/Disable background roam scan from 2.4 GHz to
+ * 2.4 GHz
+ * @Min: 0 - BG_ROAM_SCAN_ALLOW_ALL_BANDS
+ * @Max: 1 - BG_ROAM_SCAN_ALLOW_2G_TO_OTHER
+ * @Default: BG_ROAM_SCAN_ALLOW_2G_TO_OTHER
+ *
+ * This ini is used to enable or disable roaming from 2.4 GHz band to 2.4 GHz
+ * band. When enabled, the firmware will consider 5 GHz/6 GHz band APs as
+ * roaming candidates when performing background roam scans while connected to
+ * a 2.4 GHz AP. When disabled, background roam scans will consider
+ * 2.4 GHz/5 GHz/6 GHz band APs as candidates.
+ *
+ * Supported Feature: Roaming
+ *
+ * </ini>
+ */
+#define CFG_LFR_BG_ROAM_SCAN_FLAG CFG_INI_BOOL( \
+	"bg_roam_scan_flag", \
+	BG_ROAM_SCAN_ALLOW_2G_TO_OTHER, \
+	"Enable/Disable background roam scan from 2G to 5G")
 
 /*
  * <ini>
@@ -1618,6 +1652,57 @@
 	CFG_VALUE_OR_DEFAULT, \
 	"Neighbor lookup rssi threshold")
 
+
+/*
+ * <ini>
+ * gNeighborLookupThreshold5ghz - Set neighbor lookup rssi threshold for 5GHz
+ * @Min: -100
+ * @Max: -50
+ * @Default: -76
+ *
+ * This is used to set the RSSI threshold for neighbor lookup in 5GHz band.
+ *
+ * Related: None
+ *
+ * Supported Feature: LFR Scan
+ *
+ * Usage: External
+ *
+ * </ini>
+ */
+#define CFG_LFR_NEIGHBOR_LOOKUP_RSSI_THRESHOLD_5GHZ CFG_INI_INT( \
+	"gNeighborLookupThreshold5ghz", \
+	RoamRSSI_Trigger_min, \
+	RoamRSSI_Trigger_max, \
+	RoamRSSI_Trigger_default, \
+	CFG_VALUE_OR_DEFAULT, \
+	"Neighbor lookup rssi threshold for 5GHz")
+
+/*
+ * <ini>
+ * gNeighborLookupThreshold6ghz - Set neighbor lookup rssi threshold for 6GHz
+ * @Min: -100
+ * @Max: -50
+ * @Default: -76
+ *
+ * This is used to set the RSSI threshold for neighbor lookup in 6GHz band.
+ *
+ * Related: None
+ *
+ * Supported Feature: LFR Scan
+ *
+ * Usage: External
+ *
+ * </ini>
+ */
+#define CFG_LFR_NEIGHBOR_LOOKUP_RSSI_THRESHOLD_6GHZ CFG_INI_INT( \
+	"gNeighborLookupThreshold6ghz", \
+	RoamRSSI_Trigger_min, \
+	RoamRSSI_Trigger_max, \
+	RoamRSSI_Trigger_default, \
+	CFG_VALUE_OR_DEFAULT, \
+	"Neighbor lookup rssi threshold for 6GHz")
+
 /*
  * <ini>
  * Aggressive_RoamRSSI_Trigger  - Set neighbor
@@ -2231,9 +2316,9 @@
 /*
  * <ini>
  * gDelayBeforeVdevStop - wait time for tx complete before vdev stop
- * @Min: 2
+ * @Min: 0
  * @Max: 200
- * @Default: 20
+ * @Default: 0
  *
  * This INI is used to set wait time for tx complete before vdev stop.
  *
@@ -2245,9 +2330,9 @@
  */
 #define CFG_LFR_DELAY_BEFORE_VDEV_STOP CFG_INI_UINT( \
 	"gDelayBeforeVdevStop", \
-	2, \
+	0, \
 	200, \
-	20, \
+	0, \
 	CFG_VALUE_OR_DEFAULT, \
 	"wait time for tx complete before vdev stop")
 /*
@@ -3170,6 +3255,43 @@
 #define ADAPTIVE_11R_ALL
 #endif
 
+
+#ifdef WLAN_STA_SEAMLESS_ROAMING
+/*
+ * <ini>
+ * enable_sta_seamless_roaming - Enable/disable sta seamless roaming.
+ * @Min: 0
+ * @Max: 1
+ * @Default: 0
+ *
+ * This ini is used to enable/disable the feature of seamless roaming
+ * for STA mode if ipa enabled.
+ * 0 - To disable the sta seamless roaming
+ * 1 - To enable the sta seamless roaming
+ *
+ * For some STA roaming scenario which external APs work in the same
+ * gateway, the seamless roaming can be enabled that do not need to
+ * make the ipa cleanup and re-setup, and make the data transfer low
+ * latency during during roaming.
+ *
+ * Related: None.
+ *
+ * Supported Feature: Roaming
+ *
+ * Usage: External
+ *
+ * </ini>
+ */
+#define CFG_STA_SEAMLESS_ROAMING CFG_INI_BOOL( \
+		"enable_sta_seamless_roaming", \
+		false, \
+		"Enable/disable sta seamless roaming")
+
+#define STA_SEAMLESS_ROAMING_ALL CFG(CFG_STA_SEAMLESS_ROAMING)
+#else
+#define STA_SEAMLESS_ROAMING_ALL
+#endif
+
 /*
  * <ini>
  * roaming_scan_policy - To config roaming scan policy
@@ -3484,6 +3606,7 @@
 	CFG(CFG_LFR_ROAM_BG_SCAN_BAD_RSSI_THRESHOLD) \
 	CFG(CFG_LFR_ROAM_BG_SCAN_CLIENT_BITMAP) \
 	CFG(CFG_LFR_ROAM_BG_SCAN_BAD_RSSI_OFFSET_2G) \
+	CFG(CFG_LFR_BG_ROAM_SCAN_FLAG) \
 	CFG(CFG_ROAM_DATA_RSSI_THRESHOLD_TRIGGERS) \
 	CFG(CFG_ROAM_DATA_RSSI_THRESHOLD) \
 	CFG(CFG_RX_DATA_INACTIVITY_TIME) \
@@ -3562,6 +3685,7 @@
 	CFG(CFG_BSS_LOAD_TRIG_2G_RSSI_THRES) \
 	CFG(CFG_LFR_FULL_ROAM_SCAN_REFRESH_PERIOD) \
 	ADAPTIVE_11R_ALL \
+	STA_SEAMLESS_ROAMING_ALL \
 	ROAM_OFFLOAD_ALL \
 	LFR_ESE_ALL \
 	LFR_SUBNET_DETECTION_ALL \
@@ -3572,6 +3696,8 @@
 	CFG(CFG_LFR3_ROAM_INFO_STATS_NUM) \
 	CFG(CFG_HS_20_BTM_OFFLOAD_DISABLE) \
 	CFG(CFG_LFR_AGGRESSIVE_NEIGHBOR_LOOKUP_RSSI_THRESHOLD) \
+	CFG(CFG_LFR_NEIGHBOR_LOOKUP_RSSI_THRESHOLD_5GHZ) \
+	CFG(CFG_LFR_NEIGHBOR_LOOKUP_RSSI_THRESHOLD_6GHZ) \
 	CFG_CONNECTION_ROAMING_CFG
 
 #endif /* CFG_MLME_LFR_H__ */

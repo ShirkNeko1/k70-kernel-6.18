@@ -44,7 +44,7 @@ static QDF_STATUS send_twt_enable_cmd_tlv(wmi_unified_t wmi_handle,
 			(wmi_twt_enable_cmd_fixed_param));
 
 	cmd->pdev_id =
-		wmi_handle->ops->convert_pdev_id_host_to_target(
+		wmi_handle->ops->convert_host_pdev_id_to_target(
 						wmi_handle,
 						params->pdev_id);
 	cmd->sta_cong_timer_ms =            params->sta_cong_timer_ms;
@@ -64,6 +64,7 @@ static QDF_STATUS send_twt_enable_cmd_tlv(wmi_unified_t wmi_handle,
 	cmd->mode_check_interval =          params->mode_check_interval;
 	cmd->add_sta_slot_interval =        params->add_sta_slot_interval;
 	cmd->remove_sta_slot_interval =     params->remove_sta_slot_interval;
+	cmd->voip_pkt_ul_delay_ms =         params->voip_pkt_ul_delay_ms;
 
 	TWT_EN_DIS_FLAGS_SET_BTWT(cmd->flags, params->b_twt_enable);
 	TWT_EN_DIS_FLAGS_SET_B_R_TWT(cmd->flags, params->r_twt_enable);
@@ -212,6 +213,8 @@ send_twt_add_dialog_cmd_tlv(wmi_unified_t wmi_handle,
 	TWT_FLAGS_SET_TRIGGER(cmd->flags, params->flag_trigger);
 	TWT_FLAGS_SET_FLOW_TYPE(cmd->flags, params->flag_flow_type);
 	TWT_FLAGS_SET_PROTECTION(cmd->flags, params->flag_protection);
+	TWT_FLAGS_SET_PM_RESPONDER_MODE_VALID(cmd->flags, 1);
+	TWT_FLAGS_SET_PM_RESPONDER_MODE(cmd->flags, params->responder_pm_mode);
 
 	twt_add_dialog_set_bcast_twt_params(params, cmd);
 
@@ -389,6 +392,59 @@ static QDF_STATUS send_twt_resume_dialog_cmd_tlv(wmi_unified_t wmi_handle,
 	return status;
 }
 
+static QDF_STATUS
+send_twt_add_ch_usage_cmd_tlv(wmi_unified_t wmi_handle,
+			      struct twt_p2p_chan_usage_unavail_params *params)
+{
+	wmi_ch_usage_add_dialog_cmd_fixed_param *cmd;
+	wmi_buf_t buf;
+	QDF_STATUS status;
+
+	buf = wmi_buf_alloc(wmi_handle, sizeof(*cmd));
+	if (!buf) {
+		wmi_err("Failed to allocate memory");
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	cmd = (wmi_ch_usage_add_dialog_cmd_fixed_param *)wmi_buf_data(buf);
+	WMITLV_SET_HDR(&cmd->tlv_header,
+		       WMITLV_TAG_STRUC_wmi_ch_usage_add_dialog_cmd_fixed_param,
+		       WMITLV_GET_STRUCT_TLVLEN
+		       (wmi_ch_usage_add_dialog_cmd_fixed_param));
+
+	cmd->vdev_id = params->vdev_id;
+	WMI_CHAR_ARRAY_TO_MAC_ADDR(params->peer_macaddr.bytes,
+				   &cmd->peer_macaddr);
+	cmd->twt_request = params->twt_request;
+	cmd->twt_setup_cmd = params->twt_setup_cmd;
+	cmd->responder_pm_mode = params->responder_pm_mode;
+	cmd->negotiation_type = params->req_type;
+	cmd->is_triggered = params->is_trigger_enabled;
+	cmd->flow_type = params->flow_type;
+	cmd->wake_interval_exp = params->wake_intvl_exp;
+	cmd->twt_protection = params->is_protection_enabled;
+	cmd->nominal_min_wake_duration = params->wake_duration;
+	cmd->wake_interval_mantisa = params->wake_intvl_mantissa;
+
+	wmi_debug("vdev_id=%d peer=" QDF_MAC_ADDR_FMT" twt_req=%d twt_cmd=%d pm_mode=%d req_type=%d trigger=%d flow=%d exp=%d prot=%d dur=%d mant=%d",
+		  cmd->vdev_id,
+		  QDF_MAC_ADDR_REF(params->peer_macaddr.bytes),
+		  cmd->twt_request, cmd->twt_setup_cmd,
+		  cmd->responder_pm_mode, cmd->negotiation_type,
+		  cmd->is_triggered, cmd->flow_type, cmd->wake_interval_exp,
+		  cmd->twt_protection, cmd->nominal_min_wake_duration,
+		  cmd->wake_interval_mantisa);
+
+	status = wmi_unified_cmd_send(wmi_handle, buf, sizeof(*cmd),
+				      WMI_TWT_ADD_CH_USAGE_CMDID);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		wmi_err("Failed to send WMI_TWT_ADD_CH_USAGE_CMDID");
+		wmi_buf_free(buf);
+	}
+
+	return status;
+}
+
 #ifdef WLAN_SUPPORT_BCAST_TWT
 static QDF_STATUS
 send_twt_btwt_invite_sta_cmd_tlv(wmi_unified_t wmi_handle,
@@ -498,11 +554,8 @@ static QDF_STATUS extract_twt_enable_comp_event_tlv(wmi_unified_t wmi_handle,
 
 	ev = param_buf->fixed_param;
 
-	/*
-	 * No conversion required
-	 * as target already converted the PDEV ID to host
-	 */
-	params->mac_id = ev->pdev_id;
+	params->mac_id = wmi_handle->ops->convert_target_pdev_id_to_host(
+						wmi_handle, ev->pdev_id);
 	params->status = wmi_twt_enable_status_to_host_twt_status(ev->status);
 
 	return QDF_STATUS_SUCCESS;
@@ -540,11 +593,8 @@ static QDF_STATUS extract_twt_disable_comp_event_tlv(wmi_unified_t wmi_handle,
 
 	ev = param_buf->fixed_param;
 
-	/*
-	 * No conversion required
-	 * as target already converted the PDEV ID to host
-	 */
-	params->mac_id = ev->pdev_id;
+	params->mac_id = wmi_handle->ops->convert_target_pdev_id_to_host(
+						wmi_handle, ev->pdev_id);
 	params->status = wmi_twt_disable_status_to_host_twt_status(ev->status);
 
 	return QDF_STATUS_SUCCESS;
@@ -592,7 +642,7 @@ wmi_get_converted_twt_add_dialog_status(WMI_ADD_TWT_STATUS_T tgt_status)
 }
 
 /**
- * extract_twt_add_dialog_comp_event_tlv - Extacts twt add dialog complete wmi
+ * extract_twt_add_dialog_comp_event_tlv - Extracts twt add dialog complete wmi
  * event from firmware
  * @wmi_handle: WMI handle
  * @evt_buf: Pointer to wmi event buf of twt add dialog complete event
@@ -1121,7 +1171,7 @@ extract_twt_session_stats_event_data(wmi_unified_t wmi_handle,
 	 * even if twt session is not present using event_type as
 	 * WMI_TWT_SESSION_QUERY_RSP
 	 */
-	if (idx > param_buf->num_twt_sessions) {
+	if (idx >= param_buf->num_twt_sessions) {
 		wmi_err("wrong idx, idx=%d, num_sessions=%d",
 			 idx, param_buf->num_twt_sessions);
 		return QDF_STATUS_E_INVAL;
@@ -1766,7 +1816,7 @@ wmi_get_converted_twt_add_dialog_status(WMI_ADD_TWT_STATUS_T tgt_status)
 }
 
 /**
- * extract_twt_add_dialog_comp_event_tlv - Extacts twt add dialog complete wmi
+ * extract_twt_add_dialog_comp_event_tlv - Extracts twt add dialog complete wmi
  * event from firmware
  * @wmi_handle: WMI handle
  * @evt_buf: Pointer to wmi event buf of twt add dialog complete event
@@ -2402,6 +2452,7 @@ void wmi_twt_attach_tlv(wmi_unified_t wmi_handle)
 	ops->send_twt_pause_dialog_cmd = send_twt_pause_dialog_cmd_tlv;
 	ops->send_twt_nudge_dialog_cmd = send_twt_nudge_dialog_cmd_tlv;
 	ops->send_twt_resume_dialog_cmd = send_twt_resume_dialog_cmd_tlv;
+	ops->send_twt_add_ch_usage_cmd = send_twt_add_ch_usage_cmd_tlv;
 	ops->extract_twt_enable_comp_event = extract_twt_enable_comp_event_tlv;
 	ops->extract_twt_disable_comp_event =
 				extract_twt_disable_comp_event_tlv;

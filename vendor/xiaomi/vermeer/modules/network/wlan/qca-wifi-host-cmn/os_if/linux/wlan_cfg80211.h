@@ -187,7 +187,7 @@
  * switch event index
  * @QCA_NL80211_VENDOR_SUBCMD_TX_LATENCY_INDEX: event index for transmit
  *	latency stats
- * @QCA_NL80211_VENDOR_SUBCMD_HIGH_AP_AVAILABILITY_INDEX: High AP availablility
+ * @QCA_NL80211_VENDOR_SUBCMD_HIGH_AP_AVAILABILITY_INDEX: High AP availability
  * index
  * @QCA_NL80211_VENDOR_SUBCMD_TTLM_LINK_UPDATE_INDEX: MLO Link
  * enable/disable event index
@@ -208,6 +208,13 @@
  * get station sent for ucast cmd
  * @QCA_NL80211_VENDOR_SUBCMD_IDLE_SHUTDOWN_INDEX: Idle shutdown event index
  * @QCA_NL80211_VENDOR_SUBCMD_TX_POWER_BOOST_INDEX: Power boost event index
+ * @QCA_NL80211_VENDOR_SUBCMD_LINK_STATE_CHANGE_INDEX: Event index for MLO
+ * link state switch event
+ * @QCA_NL80211_VENDOR_SUBCMD_EXTERNAL_AUTH_INDEX: Event index for external
+ * authentication event.
+ * @QCA_NL80211_VENDOR_SUBCMD_TDLS_STATS_INDEX: TDLS stats event index
+ * @QCA_NL80211_VENDOR_SUBCMD_GVP_OP_CTRL_INDEX: Event index for GVP op control
+ * event.
  */
 
 enum qca_nl80211_vendor_subcmds_index {
@@ -359,6 +366,14 @@ enum qca_nl80211_vendor_subcmds_index {
 #ifdef FEATURE_WLAN_TX_POWERBOOST
 	QCA_NL80211_VENDOR_SUBCMD_TX_POWER_BOOST_INDEX,
 #endif
+#ifdef WLAN_FEATURE_11BE_MLO
+	QCA_NL80211_VENDOR_SUBCMD_LINK_STATE_CHANGE_INDEX,
+#endif
+	QCA_NL80211_VENDOR_SUBCMD_EXTERNAL_AUTH_INDEX,
+#ifdef FEATURE_TDLS_STATS_VENDOR_EVENTS
+	QCA_NL80211_VENDOR_SUBCMD_TDLS_STATS_INDEX,
+#endif /* FEATURE_TDLS_STATS_VENDOR_EVENTS */
+	QCA_NL80211_VENDOR_SUBCMD_GVP_OP_CTRL_INDEX,
 };
 
 #if !defined(SUPPORT_WDEV_CFG80211_VENDOR_EVENT_ALLOC) && \
@@ -696,6 +711,20 @@ static inline void wlan_cfg80211_unregister_netdevice(struct net_device *dev)
 static inline void wlan_cfg80211_unregister_netdevice(struct net_device *dev)
 {
 	unregister_netdevice(dev);
+}
+#endif
+
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 4, 0)  || \
+	(defined CFG80211_SETUP_LINK_RECONFIG_SUPPORT))
+static inline void wlan_cfg80211_links_removed(struct net_device *dev,
+					       u16 link_mask)
+{
+	cfg80211_links_removed(dev, link_mask);
+}
+#else
+static inline void wlan_cfg80211_links_removed(struct net_device *dev,
+					       u16 link_mask)
+{
 }
 #endif
 

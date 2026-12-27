@@ -186,6 +186,9 @@ static inline void dp_wds_ext_peer_learn(struct dp_soc *soc,
 					 &ta_peer->txrx_peer->wds_ext.init)) {
 		qdf_mem_copy(wds_ext_src_mac, &ta_peer->mac_addr.raw[0],
 			     QDF_MAC_ADDR_SIZE);
+		dp_info("wds_ext: peer_learn vdev_id %u peer_id %u init %lu",
+			ta_peer->vdev->vdev_id, ta_peer->peer_id,
+			ta_peer->txrx_peer->wds_ext.init);
 		soc->cdp_soc.ol_ops->rx_wds_ext_peer_learn(
 						soc->ctrl_psoc,
 						ta_peer->peer_id,
@@ -294,7 +297,7 @@ dp_rx_wds_add_or_update_ast(struct dp_soc *soc,
 		 * invalidate this GSE cache entry and new AST entry gets
 		 * cached.
 		 */
-		if (!soc->ast_override_support) {
+		if (soc->da_war_enabled) {
 			qdf_mem_copy(wds_src_mac,
 				     (qdf_nbuf_data(nbuf) + QDF_MAC_ADDR_SIZE),
 				     QDF_MAC_ADDR_SIZE);
@@ -511,7 +514,7 @@ dp_rx_ipa_wds_srcport_learn(struct dp_soc *soc,
 	if (qdf_unlikely(!ta_peer))
 		return;
 
-	peer = (struct dp_txrx_peer *)ta_peer;
+	peer = dp_get_txrx_peer(ta_peer);
 
 	/*
 	 * Get the AST entry from HW SA index and mark it as active

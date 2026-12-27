@@ -97,6 +97,20 @@ struct hdd_context;
 netdev_tx_t hdd_hard_start_xmit(struct sk_buff *skb, struct net_device *dev);
 
 /**
+ * hdd_hard_start_xmit_passthru() - Transmit a frame in passthrough mode
+ * @skb: pointer to OS packet
+ * @dev: pointer to net_device structure
+ *
+ * Function for raw packet transmission without WMM admission control.
+ * This version directly passes the packet to Transport Layer without
+ * checking for FTM mode, getting AC/user priority, or WMM admission control.
+ *
+ * Return: Always returns NETDEV_TX_OK
+ */
+netdev_tx_t hdd_hard_start_xmit_passthru(struct sk_buff *skb,
+					 struct net_device *dev);
+
+/**
  * hdd_tx_timeout() - Wrapper function to protect __hdd_tx_timeout from SSR
  * @dev: pointer to net_device structure
  * @txqueue: tx queue
@@ -122,27 +136,22 @@ void hdd_tx_timeout(struct net_device *dev);
  * Return: None
  */
 void hdd_tsf_timestamp_rx(hdd_cb_handle ctx, qdf_nbuf_t netbuf);
-
-/**
- * hdd_get_tsf_time_cb() - HDD helper function to get TSF time
- * @netdev: netdev
- * @input_time: Input time
- * @tsf_time: time from TFS module
- *
- * Return: None
- */
-void hdd_get_tsf_time_cb(qdf_netdev_t netdev, uint64_t input_time,
-			 uint64_t *tsf_time);
 #else
 static inline
 void hdd_tsf_timestamp_rx(hdd_cb_handle ctx, qdf_nbuf_t netbuf) { }
 
-static inline
-void hdd_get_tsf_time_cb(qdf_netdev_t netdev, uint64_t input_time,
-			 uint64_t *tsf_time)
-{
-}
 #endif
+
+/**
+ * hdd_get_tsf_time_cb() - HDD helper function to get TSF time
+ * @netdev: netdev
+ * @qtime: qtime
+ * @tsf_time: time from TFS module
+ *
+ * Return: None
+ */
+void hdd_get_tsf_time_cb(qdf_netdev_t netdev, uint64_t qtime,
+			 uint64_t *tsf_time);
 
 /**
  * hdd_legacy_gro_get_napi() - HDD function to get napi in legacy gro case
@@ -426,4 +435,36 @@ void wlan_hdd_get_txq_info_for_ac(struct hdd_adapter *adapter,
 	*txq_base_idx = TX_GET_NON_HI_PRIO_QUEUE_IDX(ac, 0);
 }
 #endif
+
+/**
+ * wlan_hdd_qos_null_tx_compl_cb() - QoS NULL TX completion callback
+ * @vdev_id: vdev id
+ * @status: TX completion status
+ * @ack_rssi: ACK RSSI in dBm
+ * @ppdu_id: Hardware PPDU ID
+ * @ieee_link_id_valid: IEEE link ID valid flag, true for valid for MLO
+ * @ieee_link_id: IEEE link ID for MLO
+ * @context: Callback context
+ *
+ * Return: void
+ */
+void wlan_hdd_qos_null_tx_compl_cb(uint8_t vdev_id, uint32_t status,
+				   int32_t ack_rssi, uint32_t ppdu_id,
+				   uint32_t ieee_link_id_valid,
+				   uint32_t ieee_link_id, void *context);
+
+#ifdef WLAN_FEATURE_ICMP_ITO_MGMT
+/**
+ * hdd_icmp_ito_restore_timer_cb() - Timer callback to restore original ITO
+ * @context: pointer to hdd_adapter
+ *
+ * This callback is invoked when no ICMP request is received for x seconds
+ * after the power save mode was temporarily disabled. It restores the power
+ * save mode to PMO_PS_ADVANCED_POWER_SAVE_USER_DEFINED.
+ *
+ * Return: None
+ */
+void hdd_icmp_ito_restore_timer_cb(void *context);
+#endif
+
 #endif /* end #if !defined(WLAN_HDD_TX_RX_H) */

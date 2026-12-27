@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -123,11 +123,11 @@ typedef uint32_t wlan_scan_id;
 #define ELEM_ID_LIST_LEN_POS 3
 #define ELEM_ID_LIST_POS 4
 
-/* Active dwell time and repeat probe time for p2p scan with bssid
- * in msec
+/* Active dwell time and repeat probe time in msec for a single channel
+ * p2p scan with bssid or SSID
  */
-#define P2P_ACTIVE_DWELL_TIME_WITH_BSSID 100
-#define P2P_REPEAT_PROBE_TIME_WITH_BSSID 10
+#define P2P_ACTIVE_DWELL_TIME_SINGLE_CHAN 100
+#define P2P_REPEAT_PROBE_TIME_SINGLE_CHAN 10
 
 /* Active dwell time in low span scan mode(NL80211_SCAN_FLAG_LOW_SPAN)
  * in msec
@@ -229,6 +229,9 @@ struct channel_info {
  * @wifi6_rsno: pointer to Wifi-6 vendor RSNO IE
  * @rsnxo: pointer to vendor RSNX override IE
  * @wifi7_rsno: pointer to Wifi-7 vendor RSNO IE
+ * @uhrcap: pointer to UHR capability IE
+ * @uhrop: pointer to UHR operation IE
+ * @smd_info: pointer to SMD information IE
  */
 struct ie_list {
 	uint8_t *tim;
@@ -297,6 +300,13 @@ struct ie_list {
 	uint8_t *wifi6_rsno;
 	uint8_t *rsnxo;
 	uint8_t *wifi7_rsno;
+#ifdef WLAN_FEATURE_11BN
+	uint8_t *uhrcap;
+	uint8_t *uhrop;
+#endif
+#ifdef WLAN_FEATURE_11BN_SMD
+	uint8_t *smd_info;
+#endif
 
 /*
  * For any new IEs in this structure, add handling in
@@ -446,7 +456,7 @@ struct non_inheritance_ie {
  * struct rnr_bss_info - Reduced Neighbor Report BSS information
  * @neighbor_ap_tbtt_offset: Neighbor AP TBTT offset
  * @channel_number: channel number
- * @operating_class: operting class
+ * @operating_class: operating class
  * @bssid: BSS MAC address
  * @short_ssid: short ssid
  * @bss_params: BSS parameters
@@ -569,16 +579,12 @@ struct partner_link_info {
  * @num_links: Number of links supported by ML AP
  * @self_link_id: Link id of the scan entry
  * @link_info: Array containing partner links information
- * @ml_bss_score: Multi link BSS score
- * @link_score: MLO link score
  */
 struct ml_info {
 	struct qdf_mac_addr mld_mac_addr;
 	uint8_t num_links;
 	uint8_t self_link_id;
 	struct partner_link_info link_info[MLD_MAX_LINKS - 1];
-	uint16_t ml_bss_score;
-	uint16_t link_score;
 };
 
 /**
@@ -595,6 +601,32 @@ enum number_of_partner_link {
 	THREE_LINK,
 };
 #endif
+
+/**
+ * struct scan_bss_scores: scoring calculation results for a BSS
+ * @bss_score: BSS score calculated on basis of RSSI/caps etc.
+ * @ml_bss_score: Multi link BSS score
+ * @link_score: MLO link score
+ */
+struct scan_bss_scores {
+	uint32_t bss_score;
+#ifdef WLAN_FEATURE_11BE_MLO
+	uint16_t ml_bss_score;
+	uint16_t link_score;
+#endif
+};
+
+#define WLAN_BSS_SCORE_ARBITRATOR_NSS_BITPOS 0
+
+/**
+ * struct bss_score_arbitrators: arbitrator inputs used for scoring
+ * @valid_flag: bitmask to indicate which arbitrator values are valid
+ * @nss: supported NSS information
+ */
+struct bss_score_arbitrators {
+	uint32_t valid_flag;
+	uint8_t nss;
+};
 
 /**
  * struct scan_cache_entry: structure containing scan entry
@@ -626,6 +658,8 @@ enum number_of_partner_link {
  * @rssi_timestamp: boottime in microsec when RSSI was updated
  * @hidden_ssid_timestamp: boottime in microsec when hidden
  *                         ssid was received
+ * @uhr_cap_timestamp: boottime in ms when UHR CAP IE was last seen in a
+ *                     probe response; used to age out cached UHR CAP IE
  * @mbssid_info: Multi bssid information
  * @rnr: Reduced neighbor report information
  * @channel: channel info on which AP is present
@@ -633,7 +667,6 @@ enum number_of_partner_link {
  *                    doesn't match the one in beacon
  * @mlme_info: Mlme info, this will be updated by MLME for the scan entry
  * @tsf_delta: TSF delta
- * @bss_score: bss score calculated on basis of RSSI/caps etc.
  * @neg_sec_info: negotiated security info
  * @per_chain_rssi: per chain RSSI value received.
  * @boottime_ns: boottime in ns.
@@ -647,6 +680,8 @@ enum number_of_partner_link {
  * @non_intersected_phymode: Non intersected phy mode of the AP
  * @recv_freq: Frequency on which the frame is received
  * @ap_pwr_type_6g: 6GHz AP power type
+ * @entry_scores: scoring related calculation results
+ * @score_arbitrators: arbitrator inputs used for scoring
  */
 struct scan_cache_entry {
 	uint8_t frm_subtype;
@@ -679,13 +714,15 @@ struct scan_cache_entry {
 	qdf_time_t scan_entry_time;
 	qdf_time_t rssi_timestamp;
 	qdf_time_t hidden_ssid_timestamp;
+#ifdef WLAN_FEATURE_11BN
+	qdf_time_t uhr_cap_timestamp;
+#endif
 	struct scan_mbssid_info mbssid_info;
 	struct reduced_neighbor_report rnr;
 	struct channel_info channel;
 	bool channel_mismatch;
 	struct mlme_info mlme_info;
 	uint32_t tsf_delta;
-	uint32_t bss_score;
 	struct security_info neg_sec_info;
 	uint8_t per_chain_rssi[WLAN_MGMT_TXRX_HOST_MAX_ANTENNA];
 	uint64_t boottime_ns;
@@ -706,6 +743,13 @@ struct scan_cache_entry {
 	enum wlan_phymode non_intersected_phymode;
 	uint32_t recv_freq;
 	uint8_t ap_pwr_type_6g;
+	struct scan_bss_scores entry_scores;
+	struct bss_score_arbitrators score_arbitrators;
+#ifdef OPLUS_FEATURE_WIFI_VENDOR_FT
+	bool vendor_ft_adaptive;
+	uint8_t vendor_ft_mdie[WLAN_MOBILITY_DOMAIN_IE_MAX_LEN + 2];
+	uint32_t vendor_ft_rsn_offset;
+#endif /* OPLUS_FEATURE_WIFI_VENDOR_FT */
 };
 
 #define MAX_FAVORED_BSSID 16
@@ -768,6 +812,7 @@ enum dot11_mode_filter {
  * @match_link_id: Flag to match self IEEE link id of scan entry
  * @flush_all_except_conn_entry: FLag to flush all the scan entry except entry
  *                               which are connected
+ * @flush_local_gen: Flag to match and flush locally generated entries
  * @reserved: Reserved
  * @age_threshold: If set return entry which are newer than the age_threshold
  * @num_of_bssid: number of bssid passed
@@ -808,7 +853,8 @@ struct scan_filter {
 		match_mld_addr:1,
 		match_link_id:1,
 		flush_all_except_conn_entry:1,
-		reserved:7;
+		flush_local_gen:1,
+		reserved:6;
 	qdf_time_t age_threshold;
 	uint8_t num_of_bssid;
 	uint8_t num_of_ssid;
@@ -1149,6 +1195,7 @@ enum scan_request_type {
  * @scan_f_pause_home_channel: To pause home channel in FW when scan channel is
  * same as home channel
  * @scan_f_report_cca_busy_for_each_20mhz: Allow FW to report CCA busy for each
+ * @scan_f_skip_6ghz: indicates whether 6GHz channels can be skipped in scan
  * possible 20Mhz subbands of the wideband scan channel
  * @scan_flags: variable to read and set scan_f_* flags in one shot
  *              can be used to dump all scan_f_* flags for debug
@@ -1244,7 +1291,8 @@ struct scan_req_params {
 				 scan_f_5ghz:1,
 				 scan_f_wide_band:1,
 				 scan_f_pause_home_channel:1,
-				 scan_f_report_cca_busy_for_each_20mhz:1;
+				 scan_f_report_cca_busy_for_each_20mhz:1,
+				 scan_f_skip_6ghz:1;
 		};
 		uint32_t scan_flags;
 	};
@@ -1318,6 +1366,16 @@ struct scan_cancel_param {
 	enum scan_cancel_req_type req_type;
 	uint32_t vdev_id;
 	uint32_t pdev_id;
+};
+
+/**
+ * struct suppress_scan_param - suppress scan cmd parameter
+ * @scan_req_id: module id for which scan has to be suppressed
+ * @suppress_scan: flag to disable scan
+ */
+struct suppress_scan_param {
+	uint8_t scan_req_id;
+	uint8_t suppress_scan;
 };
 
 /**

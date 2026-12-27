@@ -28,9 +28,15 @@
 #include <i_qdf_util.h>
 
 #ifdef QCA_CONFIG_SMP
-#define QDF_MAX_AVAILABLE_CPU	NR_CPUS
+/*
+ * WLAN_MAX_CPUS is configured via Kconfig (CONFIG_WLAN_MAX_CPUS)
+ * with a default of 8. It caps NR_CPUS to avoid excessive static
+ * memory allocation when NR_CPUS is large on upstream kernels.
+ */
+#define QDF_MAX_AVAILABLE_CPU \
+	(NR_CPUS < WLAN_MAX_CPUS ? NR_CPUS : WLAN_MAX_CPUS)
 #else
-#define QDF_MAX_AVAILABLE_CPU	1
+#define QDF_MAX_AVAILABLE_CPU 1
 #endif
 
 typedef __qdf_wait_queue_head_t qdf_wait_queue_head_t;
@@ -420,7 +426,7 @@ static inline bool qdf_is_macaddr_group(struct qdf_mac_addr *mac_addr)
  * is a "broadcast" address.
  *
  * Return: true if the input MacAddress is a broadcast address
- * flase if the input MacAddress is not a broadcast address
+ * false if the input MacAddress is not a broadcast address
  */
 static inline bool qdf_is_macaddr_broadcast(const struct qdf_mac_addr *mac_addr)
 {
@@ -1037,5 +1043,28 @@ static inline uint64_t qdf_siphash(const void *data, size_t len,
 static inline qdf_page_t qdf_virt_to_head_page(void *addr)
 {
 	return __qdf_virt_to_head_page(addr);
+}
+
+/**
+ * qdf_log2_ceil() - Calculate ceil(log2(value))
+ *
+ * @value: input integer
+ *
+ * Return: calculated value of ceil(log2(value))
+ */
+static inline int qdf_log2_ceil(unsigned int value)
+{
+	unsigned int tmp = value;
+	int log2 = -1;
+
+	if (qdf_unlikely(value == 0))
+		return 0;
+	while (tmp) {
+		log2++;
+		tmp >>= 1;
+	}
+	if (1U << log2 != value)
+		log2++;
+	return log2;
 }
 #endif /*_QDF_UTIL_H*/

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -30,6 +30,7 @@
 #include <wlan_cfg.h>
 #include "wlan_utility.h"
 #include "wlan_mlo_link_recfg.h"
+#include "wlan_smd_roam.h"
 
 void mlo_get_link_information(struct qdf_mac_addr *mld_addr,
 			      struct mlo_link_info *info)
@@ -708,15 +709,23 @@ mlo_link_set_active(struct wlan_objmgr_psoc *psoc,
 	}
 
 	if (req->ctx.validate_set_mlo_link_cb) {
-		status = req->ctx.validate_set_mlo_link_cb(psoc, param);
-		if (QDF_IS_STATUS_ERROR(status)) {
-			qdf_mem_zero(&rsp_evt, sizeof(rsp_evt));
-			rsp_evt.status = status;
-			if (req->ctx.set_mlo_link_cb)
-				req->ctx.set_mlo_link_cb(req->ctx.vdev,
-							 req->ctx.cb_arg,
-							 &rsp_evt);
-			return status;
+		/*
+		 * Skip the connectivity validator for the SMD roam DEL_LINK
+		 * path. Vdevs are intentionally disconnected/repurposed at
+		 * this point; blocking on "not connected" state would cause
+		 * a spurious abort of the whole roam sequence.
+		 */
+		if (!param->control_flags.set_link_for_smd_recfg) {
+			status = req->ctx.validate_set_mlo_link_cb(psoc, param);
+			if (QDF_IS_STATUS_ERROR(status)) {
+				qdf_mem_zero(&rsp_evt, sizeof(rsp_evt));
+				rsp_evt.status = status;
+				if (req->ctx.set_mlo_link_cb)
+					req->ctx.set_mlo_link_cb(req->ctx.vdev,
+								 req->ctx.cb_arg,
+								 &rsp_evt);
+				return status;
+			}
 		}
 	}
 
@@ -800,7 +809,8 @@ mlo_link_set_resp_link_recfg_handler(struct wlan_objmgr_psoc *psoc,
 
 	if (!wlan_serialization_get_active_cmd(psoc,
 					       wlan_vdev_get_id(vdev),
-					       WLAN_SER_CMD_LINK_RECFG))
+					       WLAN_SER_CMD_LINK_RECFG) &&
+	    !smd_roam_in_progress(recfg_ctx))
 		return;
 
 	mlo_dev_lock_acquire(mlo_dev_ctx);
@@ -1011,7 +1021,8 @@ QDF_STATUS mlo_ser_set_link_req(struct mlo_link_set_active_req *req)
 
 	vdev = req->ctx.vdev;
 	if (req->param.control_flags.set_link_for_recfg) {
-		if (!wlan_serialization_get_active_cmd(
+		if (!req->param.control_flags.set_link_for_smd_recfg &&
+		    !wlan_serialization_get_active_cmd(
 				wlan_vdev_get_psoc(vdev),
 				wlan_vdev_get_id(vdev),
 				WLAN_SER_CMD_LINK_RECFG)) {
@@ -1112,16 +1123,46 @@ static void ml_extract_link_state(struct wlan_objmgr_psoc *psoc,
 	QDF_STATUS status;
 	get_ml_link_state_cb resp_cb = NULL;
 	void *context = NULL;
-	uint8_t vdev_id;
+	uint8_t vdev_id, i;
+	struct wlan_objmgr_vdev *vdev;
+	struct mlo_link_switch_params params = {0};
+	struct mlo_mgr_context *g_mlo_ctx = wlan_objmgr_get_mlo_ctx();
+
+	if (!g_mlo_ctx) {
+		mlo_err("Global MLO context NULL");
+		return;
+	}
 
 	vdev_id = event->vdev_id;
-
-	status = mlo_get_link_state_context(psoc,
-					    &resp_cb, &context, vdev_id);
-
+	status = mlo_get_link_state_context(psoc, &resp_cb, &context, vdev_id);
 	if (QDF_IS_STATUS_ERROR(status))
 		return;
 
+	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, vdev_id,
+						    WLAN_MLO_MGR_ID);
+	if (!vdev) {
+		mlo_err("Failed to get VDEV %d", vdev_id);
+		goto exit;
+	}
+
+	if (!vdev->mlo_dev_ctx) {
+		mlo_err("MLD context NULL for vdev %d", vdev_id);
+		goto ref_rel;
+	}
+
+	for (i = 0; i < event->num_mlo_vdev_link_info; i++)
+		if (event->link_info[i].link_status)
+			params.active_link_bitmap |=
+				BIT(event->link_info[i].link_id);
+
+	mlo_mgr_update_links_current_active_state(psoc, g_mlo_ctx,
+						  vdev->mlo_dev_ctx,
+						  &params, false);
+
+ref_rel:
+	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLO_MGR_ID);
+
+exit:
 	if (resp_cb)
 		resp_cb(event, context);
 }

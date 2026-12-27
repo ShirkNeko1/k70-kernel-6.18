@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -219,7 +219,6 @@ struct dp_htt_htc_pkt {
 	qdf_dma_addr_t nbuf_paddr;
 	HTC_PACKET htc_pkt;
 };
-
 struct dp_htt_htc_pkt_union {
 	union {
 		struct dp_htt_htc_pkt pkt;
@@ -269,6 +268,12 @@ struct htt_soc {
 		int htt_ver_req_put_skip;
 		int reserve_fail_cnt;
 		int abort_count;
+#ifdef WLAN_SOFTUMAC_SUPPORT
+		struct {
+			uint64_t rx_data_ind;
+			uint64_t tx_completion_ind;
+		} htt_msg_stats[CE_COUNT_MAX];
+#endif /* WLAN_SOFTUMAC_SUPPORT */
 	} stats;
 
 	HTT_TX_MUTEX_TYPE htt_tx_mutex;
@@ -1269,6 +1274,33 @@ QDF_STATUS htt_h2t_tx_super_rule_setup(struct htt_soc *htt_soc,
 				       void *flt_params);
 #endif
 #endif
+
+#ifdef FEATURE_DAL_DP_SUPPORT
+/**
+ * struct htt_h2t_msg_dal_suspend_info - HTT message for DAL suspend info
+ * @pdev_id: Pdev ID
+ * @mode: DAL mode (0: bypass, 1: offload)
+ * @write_data_addr_lo: Lower 32 bits of write data address
+ * @write_data_addr_hi: Upper 32 bits of write data address
+ * @write_msi_addr_lo: Lower 32 bits of write MSI address
+ * @write_msi_addr_hi: Upper 32 bits of write MSI address
+ * @write_msi_data: MSI data value
+ */
+struct htt_h2t_msg_dal_suspend_info {
+	uint8_t pdev_id;
+	uint8_t mode;
+	uint32_t write_data_addr_lo;
+	uint32_t write_data_addr_hi;
+	uint32_t write_msi_addr_lo;
+	uint32_t write_msi_addr_hi;
+	uint32_t write_msi_data;
+};
+
+/* HTT Message for DAL Mode Info */
+
+QDF_STATUS dp_h2t_dal_mode_info_send(struct dp_soc *dp_soc,
+				     struct htt_h2t_msg_dal_suspend_info *info);
+#endif /* FEATURE_DAL_DP_SUPPORT */
 
 #ifdef QCA_SUPPORT_PRIMARY_LINK_MIGRATE
 /**

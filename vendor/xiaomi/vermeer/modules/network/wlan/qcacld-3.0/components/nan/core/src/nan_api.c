@@ -130,6 +130,7 @@ static QDF_STATUS nan_vdev_obj_created_notification(
 		return QDF_STATUS_E_NOMEM;
 
 	qdf_spinlock_create(&nan_obj->lock);
+	qdf_event_create(&nan_obj->migration_complete_event);
 	status = wlan_objmgr_vdev_component_obj_attach(vdev, WLAN_UMAC_COMP_NAN,
 						       (void *)nan_obj,
 						       QDF_STATUS_SUCCESS);
@@ -142,6 +143,7 @@ static QDF_STATUS nan_vdev_obj_created_notification(
 
 nan_vdev_notif_failed:
 
+	qdf_event_destroy(&nan_obj->migration_complete_event);
 	qdf_spinlock_destroy(&nan_obj->lock);
 	qdf_mem_free(nan_obj);
 	return status;
@@ -183,6 +185,7 @@ static QDF_STATUS nan_vdev_obj_destroyed_notification(
 		nan_err("nan_obj detach failed");
 
 	nan_debug("nan_obj deleted with status %d", status);
+	qdf_event_destroy(&nan_obj->migration_complete_event);
 	qdf_spinlock_destroy(&nan_obj->lock);
 	qdf_mem_free(nan_obj);
 
@@ -472,6 +475,11 @@ bool wlan_is_nan_allowed_on_freq(struct wlan_objmgr_pdev *pdev, uint32_t freq)
 	bool nan_allowed = true;
 	bool enable_nan_on_dfs_channels = false;
 	wmi_unified_t wmi_handle;
+	uint8_t sta_count = 0;
+	uint32_t freq_list[MAX_NUMBER_OF_CONC_CONNECTIONS] = {0};
+	uint8_t cfg_sta_indoor_ch_peer_scc = 0;
+	uint8_t i;
+	QDF_STATUS status;
 
 	wmi_handle = get_wmi_unified_hdl_from_pdev(pdev);
 	if (!wmi_handle) {
@@ -479,8 +487,20 @@ bool wlan_is_nan_allowed_on_freq(struct wlan_objmgr_pdev *pdev, uint32_t freq)
 		return false;
 	}
 
+	sta_count = policy_mgr_get_mode_specific_conn_info(wlan_pdev_get_psoc(pdev),
+							   freq_list,
+							   NULL, PM_STA_MODE);
+
 	wlan_mlme_get_support_for_nan_dfs_channel(wlan_pdev_get_psoc(pdev),
 						  &enable_nan_on_dfs_channels);
+
+	status = policy_mgr_get_cfg_sta_indoor_ch_peer_scc(wlan_pdev_get_psoc(pdev),
+							   &cfg_sta_indoor_ch_peer_scc);
+
+	if (QDF_IS_STATUS_ERROR(status)) {
+		nan_err("Failed to get cfg_sta_indoor_ch_peer_scc");
+		cfg_sta_indoor_ch_peer_scc = 0;
+	}
 
 	/* Check for 6GHz channels */
 	if (wlan_reg_is_6ghz_chan_freq(freq)) {
@@ -501,6 +521,13 @@ bool wlan_is_nan_allowed_on_freq(struct wlan_objmgr_pdev *pdev, uint32_t freq)
 		} else
 			return false;
 	} else if (wlan_reg_is_freq_indoor(pdev, freq)) {
+		if ((cfg_sta_indoor_ch_peer_scc & PM_INDOOR_STA_NAN_SCC)) {
+			for (i = 0; i < sta_count; i++) {
+				if (freq_list[i] == freq)
+					return true;
+			}
+		}
+
 		wlan_mlme_get_indoor_support_for_nan(wlan_pdev_get_psoc(pdev),
 						     &nan_allowed);
 	} else if (wlan_reg_is_passive_for_freq(pdev, freq)) {
@@ -520,6 +547,44 @@ bool wlan_get_disable_6g_nan(struct wlan_objmgr_psoc *psoc)
 	}
 
 	return nan_obj->cfg_param.disable_6g_nan;
+}
+
+QDF_STATUS nan_set_ndi_state(struct wlan_objmgr_vdev *vdev,
+			     enum nan_datapath_state state,
+			     const char *func)
+{
+	struct nan_vdev_priv_obj *priv_obj = nan_get_vdev_priv_obj(vdev);
+	enum nan_datapath_state current_state;
+
+	if (!priv_obj) {
+		nan_err("priv_obj is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+	qdf_spin_lock_bh(&priv_obj->lock);
+	current_state = priv_obj->state;
+	priv_obj->state = state;
+	qdf_spin_unlock_bh(&priv_obj->lock);
+	nan_nofl_debug("%s: ndi state: current: %u, new: %u", func,
+		       current_state, state);
+
+	return QDF_STATUS_SUCCESS;
+}
+
+QDF_STATUS nan_set_active_peers(struct wlan_objmgr_vdev *vdev,
+				uint32_t val)
+{
+	struct nan_vdev_priv_obj *priv_obj = nan_get_vdev_priv_obj(vdev);
+
+	if (!priv_obj) {
+		nan_err("priv_obj is null");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	qdf_spin_lock_bh(&priv_obj->lock);
+	priv_obj->active_ndp_peers = val;
+	qdf_spin_unlock_bh(&priv_obj->lock);
+
+	return QDF_STATUS_SUCCESS;
 }
 
 #ifdef WLAN_FEATURE_11BE_MLO
@@ -636,3 +701,11 @@ void nan_cstats_log_nan_disable_resp_evt(uint8_t vdev_id,
 			       &stat);
 }
 #endif /* WLAN_CHIPSET_STATS */
+
+#if defined(WLAN_FEATURE_NAN) && defined(FEATURE_WLAN_SUPPORT_NAN_STANDARD_MODE)
+QDF_STATUS nan_get_device_caps(struct wlan_objmgr_psoc *psoc,
+			       struct nan_capabilities *caps)
+{
+	return target_if_nan_set_device_caps(psoc, caps);
+}
+#endif

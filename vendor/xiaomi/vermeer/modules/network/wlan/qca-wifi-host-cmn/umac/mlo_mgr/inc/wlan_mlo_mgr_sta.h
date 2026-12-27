@@ -164,6 +164,88 @@ bool mlo_is_mld_vdevs_active(struct wlan_objmgr_vdev *vdev);
  */
 bool mlo_is_mld_connected(struct wlan_objmgr_vdev *vdev);
 
+#ifdef WLAN_FEATURE_ROAM_OFFLOAD
+/**
+ * mlo_sta_allocate_shared_roam_objects() - Allocates shared
+ * roaming-related objects for an MLO STA context
+ * creates roam_ext_obj and initializes RSO config.
+ * creates shared_mlme_roam create.
+ * @vdev: Pointer to vdev object
+ * @ml_dev: Pointer to MLO device context
+ *
+ * Return: QDF_STATUS_SUCCESS on success, error code otherwise
+ */
+QDF_STATUS
+mlo_sta_allocate_shared_roam_objects(struct wlan_objmgr_vdev *vdev,
+				     struct wlan_mlo_dev_context *ml_dev);
+
+/**
+ * mlo_sta_assign_shared_roam_objects() - Assign shared roaming objects to
+ * vdev
+ * Binds previously allocated shared roaming objects to vdev-local structures
+ * Assigns @sta_ctx->roam_ext_obj to the connection manager @cm_ctx->ext_cm_ptr.
+ * Assigns @sta_ctx->shared_mlme_roam to the legacy MLME private mlme_priv->mlme_roam.
+ * @vdev: Pointer to vdev object
+ * @ml_dev: Pointer to MLO device context
+ *
+ * Return: QDF_STATUS_SUCCESS on success, error code otherwise
+ */
+QDF_STATUS
+mlo_sta_assign_shared_roam_objects(struct wlan_objmgr_vdev *vdev,
+				   struct wlan_mlo_dev_context *ml_dev);
+
+/**
+ * mlo_sta_free_shared_roam_objects() - Frees the shared roaming objects
+ * owner by MLO STA context
+ * @ml_dev: Pointer to MLO device context
+ *
+ * Return: None
+ */
+void mlo_sta_free_shared_roam_objects(struct wlan_mlo_dev_context *ml_dev);
+
+/**
+ * mlo_sta_clear_vdev_roam_pointers() - Clears vdev-local references
+ * to shared roaming objects that are owned by the MLO STA
+ * @vdev: Pointer to vdev object
+ *
+ * Return: None
+ */
+void mlo_sta_clear_vdev_roam_pointers(struct wlan_objmgr_vdev *vdev);
+
+#else
+QDF_STATUS
+mlo_sta_allocate_shared_roam_objects(struct wlan_objmgr_vdev *vdev,
+				     struct wlan_mlo_dev_context *ml_dev)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+static inline
+QDF_STATUS
+mlo_sta_assign_shared_roam_objects(struct wlan_objmgr_vdev *vdev,
+				   struct wlan_mlo_dev_context *ml_dev)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+static inline
+void mlo_sta_free_shared_roam_objects(struct wlan_mlo_dev_context *ml_dev)
+{}
+
+static inline
+void mlo_sta_clear_vdev_roam_pointers(struct wlan_objmgr_vdev *vdev)
+{}
+#endif /* WLAN_FEATURE_ROAM_OFFLOAD */
+
+/**
+ * mlo_get_assoc_vdev_from_idle_link - get assoc link from idle vdev of ML STA
+ * @vdev: vdev object
+ *
+ * Return: MLD assoc link vdev
+ */
+struct wlan_objmgr_vdev *
+mlo_get_assoc_vdev_from_idle_link(struct wlan_objmgr_vdev *vdev);
+
 #ifndef WLAN_FEATURE_11BE_MLO_ADV_FEATURE
 /**
  * ucfg_mlo_is_mld_connected - Check whether MLD is connected
@@ -411,7 +493,7 @@ wlan_mlo_get_assoc_link_vdev(struct wlan_objmgr_vdev *vdev);
 /**
  * mlo_update_connected_links_bmap: update connected links bitmap
  * @mlo_dev_ctx: mlo dev context ptr
- * @ml_partner_info: ml parnter info ptr
+ * @ml_partner_info: ml partner info ptr
  *
  * Return: none
  */
@@ -808,6 +890,15 @@ bool mlo_is_sta_csa_synced(struct wlan_mlo_dev_context *mlo_dev_ctx,
 QDF_STATUS mlo_sta_csa_save_params(struct wlan_mlo_dev_context *mlo_dev_ctx,
 				   uint8_t link_id,
 				   struct csa_offload_params *csa_param);
+
+/**
+ * mlo_mgr_get_def_dp_link_vdev - Get default dp link vdev id
+ * @vdev: vdev object
+ *
+ * Return: default dp link vdev id
+ */
+uint8_t mlo_mgr_get_def_dp_link_vdev(struct wlan_objmgr_vdev *vdev);
+
 #ifdef WLAN_FEATURE_11BE_MLO_ADV_FEATURE
 /**
  * mlo_sta_handle_csa_standby_link - Handle csa parameters for standby link
@@ -1048,6 +1139,27 @@ QDF_STATUS
 mlo_get_link_state_context(struct wlan_objmgr_psoc *psoc,
 			   get_ml_link_state_cb *resp_cb,
 			   void **context, uint8_t vdev_id);
+
+/**
+ * mlo_get_standby_mlo_link_chan_in_freq_range() - Get channel info from
+ * standby MLO link
+ * @psoc: Pointer to PSOC object
+ * @device_mode: Device mode to match with mlo vdev
+ * @start_freq: Start frequency of range
+ * @end_freq: End frequency of range
+ *
+ * This function checks for standby MLO links (links without vdev_id) and
+ * returns channel information if a standby link is found in the given
+ * frequency range. This is used for FCC constraint handling to preserve
+ * existing standby link connections.
+ *
+ * Return: pointer to link_chan or return NULL
+ */
+struct wlan_channel *
+mlo_get_standby_mlo_link_chan_in_freq_range(struct wlan_objmgr_psoc *psoc,
+					    enum QDF_OPMODE device_mode,
+					    qdf_freq_t start_freq,
+					    qdf_freq_t end_freq);
 #else
 static inline
 void mlo_clear_bridge_sta_ctx(struct wlan_objmgr_vdev *vdev)
@@ -1087,6 +1199,12 @@ QDF_STATUS mlo_connect(struct wlan_objmgr_vdev *vdev,
 		       struct wlan_cm_connect_req *req)
 {
 	return wlan_cm_start_connect(vdev, req);
+}
+
+static inline struct wlan_objmgr_vdev *
+wlan_mlo_get_assoc_link_vdev(struct wlan_objmgr_vdev *vdev)
+{
+	return vdev;
 }
 
 static inline
@@ -1148,6 +1266,13 @@ bool mlo_is_ml_connection_in_progress(struct wlan_objmgr_psoc *psoc,
 				      uint8_t vdev_id)
 {
 	return false;
+}
+
+static inline
+struct wlan_objmgr_vdev *
+mlo_get_assoc_vdev_from_idle_link(struct wlan_objmgr_vdev *vdev)
+{
+	return vdev;
 }
 
 static inline
@@ -1301,6 +1426,15 @@ void wlan_mlo_send_vdev_pause(struct wlan_objmgr_psoc *psoc,
 			      uint16_t vdev_pause_dur,
 			      enum mlo_vdev_pause_type type)
 {}
+
+static inline struct wlan_channel *
+mlo_get_standby_mlo_link_chan_in_freq_range(struct wlan_objmgr_psoc *psoc,
+					    enum QDF_OPMODE device_mode,
+					    qdf_freq_t start_freq,
+					    qdf_freq_t end_freq)
+{
+	return NULL;
+}
 #endif
 
 #ifdef WLAN_FEATURE_11BE_MLO_TTLM
@@ -1379,6 +1513,21 @@ mlo_sta_reset_requested_emlsr_mode(struct wlan_mlo_dev_context *ml_dev);
 uint8_t mlo_get_ml_links_info(struct wlan_objmgr_psoc *psoc,
 			      uint8_t vdev_id,
 			      struct ml_link_info *link_info);
+/**
+ * mlo_mgr_flush_connected_profile_scan_entry: Flush local entries of connected
+ * ssid
+ * @vdev: Pointer to the vdev object manager
+ *
+ * This function is used to flush (remove or invalidate) the scan entry
+ * corresponding to the currently connected ssid profile.
+ * This is necessary to ensure that stale or incorrect scan information is
+ * removed, especially in scenarios like MLO reconfig or disconnections,
+ * where the network topology or link capabilities might change.
+ *
+ * Return: void
+ */
+void
+mlo_mgr_flush_connected_profile_scan_entry(struct wlan_objmgr_vdev *vdev);
 #else
 static inline
 void mlo_defer_set_keys(struct wlan_objmgr_vdev *vdev,
@@ -1416,6 +1565,11 @@ mlo_sta_reset_requested_emlsr_mode(struct wlan_mlo_dev_context *ml_dev)
 {
 	return QDF_STATUS_E_NOSUPPORT;
 }
+
+static inline void
+mlo_mgr_flush_connected_profile_scan_entry(struct wlan_objmgr_vdev *vdev)
+{
+}
 #endif
 
 #ifdef WLAN_FEATURE_11BE_MLO_ADV_FEATURE
@@ -1449,6 +1603,17 @@ uint8_t mlo_get_sta_num_links(struct wlan_mlo_dev_context *mld_ctx);
  */
 int mlo_mgr_set_per_link_chan_info(struct wlan_objmgr_vdev *vdev, int link_id,
 				   enum phy_ch_width ch_width);
+
+/**
+ * mlo_clear_sta_key_mgmt() - Clear pending key mgmt context in MLO STA
+ * @vdev: vdev obj
+ *
+ * Zeros out the sta_key_mgmt array in the MLO STA context to discard
+ * any pending key management state, e.g. on roam synch from firmware.
+ *
+ * Return: void
+ */
+void mlo_clear_sta_key_mgmt(struct wlan_objmgr_vdev *vdev);
 #else
 static inline int
 mlo_mgr_get_per_link_chan_info(struct wlan_objmgr_vdev *vdev, int link_id,
@@ -1468,6 +1633,11 @@ mlo_mgr_set_per_link_chan_info(struct wlan_objmgr_vdev *vdev, int link_id,
 			       enum phy_ch_width ch_width)
 {
 	return -EINVAL;
+}
+
+static inline void
+mlo_clear_sta_key_mgmt(struct wlan_objmgr_vdev *vdev)
+{
 }
 #endif /* WLAN_FEATURE_11BE_MLO_ADV_FEATURE */
 #endif

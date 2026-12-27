@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2020-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -288,6 +288,7 @@ void dp_mon_filter_h2t_setup(struct dp_soc *soc, struct dp_pdev *pdev,
 	dp_mon_filter_show_filter(mon_pdev, 0, filter);
 }
 
+#ifdef BORON_MONITOR
 /**
  * dp_update_num_mac_rings() - Update number of MAC rings based on connection
  *                             mode and DBS check
@@ -296,6 +297,12 @@ void dp_mon_filter_h2t_setup(struct dp_soc *soc, struct dp_pdev *pdev,
  *
  * Return: None
  */
+static inline
+void dp_update_num_mac_rings(struct dp_soc *soc, int *mon_mac_rings)
+{
+	dp_update_num_mac_rings_for_dbs(soc, mon_mac_rings);
+}
+#else
 static void
 dp_update_num_mac_rings(struct dp_soc *soc, int *mon_mac_rings)
 {
@@ -308,6 +315,7 @@ dp_update_num_mac_rings(struct dp_soc *soc, int *mon_mac_rings)
 		dp_update_num_mac_rings_for_dbs(soc, mon_mac_rings);
 	}
 }
+#endif
 
 QDF_STATUS
 dp_mon_ht2_rx_ring_cfg(struct dp_soc *soc,
@@ -329,8 +337,7 @@ dp_mon_ht2_rx_ring_cfg(struct dp_soc *soc,
 	/*
 	 * Overwrite the max_mac_rings for the status rings.
 	 */
-	if (srng_type == DP_MON_FILTER_SRNG_TYPE_RXDMA_MONITOR_STATUS)
-		dp_update_num_mac_rings(soc, &max_mac_rings);
+	dp_update_num_mac_rings(soc, &max_mac_rings);
 
 	dp_mon_filter_info("%pK: srng type %d Max_mac_rings %d ",
 			   soc, srng_type, max_mac_rings);
@@ -472,34 +479,6 @@ void dp_mon_filter_reset_mcopy_mode(struct dp_pdev *pdev)
 }
 #endif /* QCA_MCOPY_SUPPORT */
 
-#if defined(ATH_SUPPORT_NAC_RSSI) || defined(ATH_SUPPORT_NAC)
-void dp_mon_filter_setup_smart_monitor(struct dp_pdev *pdev)
-{
-	struct dp_mon_ops *mon_ops = NULL;
-
-	mon_ops = dp_mon_ops_get(pdev->soc);
-	if (mon_ops && mon_ops->mon_filter_setup_smart_monitor)
-		mon_ops->mon_filter_setup_smart_monitor(pdev);
-}
-
-void dp_mon_filter_reset_smart_monitor(struct dp_pdev *pdev)
-{
-	struct dp_mon_ops *mon_ops = NULL;
-
-	mon_ops = dp_mon_ops_get(pdev->soc);
-	if (mon_ops && mon_ops->mon_filter_reset_smart_monitor)
-		mon_ops->mon_filter_reset_smart_monitor(pdev);
-}
-#endif /* ATH_SUPPORT_NAC_RSSI || ATH_SUPPORT_NAC */
-
-void dp_mon_filter_set_reset_mon_mac_filter(struct dp_pdev *pdev, bool val)
-{
-	struct dp_mon_ops *mon_ops = NULL;
-
-	mon_ops = dp_mon_ops_get(pdev->soc);
-	if (mon_ops && mon_ops->mon_filter_set_reset_mon_mac_filter)
-		mon_ops->mon_filter_set_reset_mon_mac_filter(pdev, val);
-}
 
 #ifdef WLAN_RX_PKT_CAPTURE_ENH
 void dp_mon_filter_setup_rx_enh_capture(struct dp_pdev *pdev)
@@ -575,7 +554,7 @@ void dp_rx_mon_hdr_length_set(uint32_t *msg_word,
 }
 #endif
 
-#ifdef WDI_EVENT_ENABLE
+#if defined(WDI_EVENT_ENABLE) && !defined(REMOVE_PKT_LOG)
 void dp_mon_filter_setup_rx_pkt_log_full(struct dp_pdev *pdev)
 {
 	struct dp_mon_ops *mon_ops = NULL;
@@ -726,6 +705,7 @@ void dp_mon_filter_adjust(struct dp_pdev *pdev, struct dp_mon_filter *filter)
 	case TARGET_TYPE_MANGO:
 	case TARGET_TYPE_PEACH:
 	case TARGET_TYPE_WCN7750:
+	case TARGET_TYPE_WCN8750:
 	case TARGET_TYPE_QCC2072:
 	case TARGET_TYPE_FIG:
 		filter->tlv_filter.msdu_start = 0;
@@ -804,6 +784,7 @@ void dp_mon_filter_set_status_cmn(struct dp_mon_pdev *mon_pdev,
 	}
 }
 
+#if defined(WDI_EVENT_ENABLE) && !defined(REMOVE_PKT_LOG)
 void dp_mon_filter_set_status_cbf(struct dp_pdev *pdev,
 				  struct dp_mon_filter *filter)
 {
@@ -828,6 +809,7 @@ void dp_mon_filter_set_status_cbf(struct dp_pdev *pdev,
 	filter->tlv_filter.enable_mo = 0;
 }
 
+#ifdef QCA_MONITOR_PKT_SUPPORT
 void dp_mon_filter_set_cbf_cmn(struct dp_pdev *pdev,
 			       struct dp_mon_filter *filter)
 {
@@ -849,7 +831,8 @@ void dp_mon_filter_set_cbf_cmn(struct dp_pdev *pdev,
 	filter->tlv_filter.offset_valid = false;
 	filter->tlv_filter.enable_mo = 0;
 }
-
+#endif
+#endif
 void dp_mon_filter_dealloc(struct dp_mon_pdev *mon_pdev)
 {
 	enum dp_mon_filter_mode mode;
@@ -959,6 +942,35 @@ bool dp_mon_get_is_local_pkt_capture_running(struct cdp_soc_t *cdp_soc,
 	return mon_pdev->is_local_pkt_capture_running;
 }
 
+#ifdef BORON_MONITOR
+static inline void
+dp_mon_lpc_rx_hdr_filter_cfg(struct dp_mon_pdev *mon_pdev,
+			     struct dp_mon_filter *dst_filter,
+			     struct cdp_monitor_filter *src_filter)
+{
+	dst_filter->tlv_filter.header_per_msdu = 0;
+	dst_filter->tlv_filter.rx_hdr_length =
+		src_filter->mode & MON_FILTER_OTHER ?
+		RX_HDR_DMA_LENGTH_512B : RX_HDR_DMA_LENGTH_MAX;
+	mon_pdev->rx_hdr_dma_length =
+			dp_convert_rx_hdr_dma_len_to_bytes(
+				dst_filter->tlv_filter.rx_hdr_length);
+}
+#else
+static inline void
+dp_mon_lpc_rx_hdr_filter_cfg(struct dp_mon_pdev *mon_pdev,
+			     struct dp_mon_filter *dst_filter,
+			     struct cdp_monitor_filter *src_filter)
+{
+	dst_filter->tlv_filter.header_per_msdu =
+			src_filter->mode & MON_FILTER_OTHER ? 0 : 1;
+	dst_filter->tlv_filter.rx_hdr_length = RX_HDR_DMA_LENGTH_256B;
+	mon_pdev->rx_hdr_dma_length =
+			dp_convert_rx_hdr_dma_len_to_bytes(
+				dst_filter->tlv_filter.rx_hdr_length);
+}
+#endif
+
 static void
 dp_mon_set_local_pkt_capture_rx_filter(struct dp_pdev *pdev,
 				       struct cdp_monitor_filter *src_filter)
@@ -972,9 +984,7 @@ dp_mon_set_local_pkt_capture_rx_filter(struct dp_pdev *pdev,
 	dp_mon_filter_set_status_cmn(mon_pdev, &dst_filter);
 
 	dst_filter.tlv_filter.packet_header = 1;
-	dst_filter.tlv_filter.header_per_msdu =
-			src_filter->mode & MON_FILTER_OTHER ? 0 : 1;
-	dst_filter.tlv_filter.rx_hdr_length = RX_HDR_DMA_LENGTH_256B;
+	dp_mon_lpc_rx_hdr_filter_cfg(mon_pdev, &dst_filter, src_filter);
 	if (src_filter->mode & MON_FILTER_PASS) {
 		dst_filter.tlv_filter.fp_mgmt_filter = src_filter->fp_mgmt;
 		dst_filter.tlv_filter.fp_ctrl_filter = src_filter->fp_ctrl;

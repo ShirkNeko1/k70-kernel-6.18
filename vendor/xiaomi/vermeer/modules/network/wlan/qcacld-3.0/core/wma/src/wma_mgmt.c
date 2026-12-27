@@ -98,6 +98,8 @@
 #endif
 
 #include <wlan_dnw_api.h>
+#include "wma_uhr.h"
+#include "wlan_smd_roam.h"
 
 /* Max debug string size for WMM in bytes */
 #define WMA_WMM_DEBUG_STRING_SIZE    512
@@ -950,7 +952,9 @@ void wma_set_sta_keep_alive(tp_wma_handle wma, uint8_t vdev_id,
 	if (destmac)
 		qdf_mem_copy(params.destmac, destmac, QDF_MAC_ADDR_SIZE);
 
-	wmi_unified_set_sta_keep_alive_cmd(wma->wmi_handle, &params);
+	if (intr && !mlo_mgr_optimized_link_switch_in_progress(wma->psoc,
+							       intr->vdev))
+		wmi_unified_set_sta_keep_alive_cmd(wma->wmi_handle, &params);
 }
 
 /*
@@ -1009,7 +1013,7 @@ static void wma_mask_tx_ht_rate(tp_wma_handle wma, uint8_t *mcs_set)
 		wma_debug("set mcs_limit %x", mcs_limit);
 
 		mcs_limit &= CFG_DATA_MASK;
-		for (i = 0, j = 0; i < MAX_SUPPORTED_RATES;) {
+		for (i = 0, j = 0; i < VALID_MCS_SIZE_BITS;) {
 			if (j < mcs_limit / 8) {
 				rate_pos[j] = 0xff;
 				j++;
@@ -1121,6 +1125,44 @@ static inline bool wma_is_phymode_eht(enum wlan_phymode phymode)
 }
 #endif
 
+#ifdef WLAN_FEATURE_11BN
+/**
+ * wma_fw_to_host_phymode_11bn() - convert fw to host phymode for 11bn phymodes
+ * @phymode: phymode to convert
+ *
+ * Return: one of the 11bn values defined in enum wlan_phymode;
+ *         or WLAN_PHYMODE_AUTO if the input is not an 11bn phymode
+ */
+static enum wlan_phymode
+wma_fw_to_host_phymode_11bn(WMI_HOST_WLAN_PHY_MODE phymode)
+{
+	switch (phymode) {
+	default:
+		return WLAN_PHYMODE_AUTO;
+	case WMI_HOST_MODE_11BN_UHR20:
+		return WLAN_PHYMODE_11BNA_UHR20;
+	case WMI_HOST_MODE_11BN_UHR40:
+		return WLAN_PHYMODE_11BNA_UHR40;
+	case WMI_HOST_MODE_11BN_UHR80:
+		return WLAN_PHYMODE_11BNA_UHR80;
+	case WMI_HOST_MODE_11BN_UHR160:
+		return WLAN_PHYMODE_11BNA_UHR160;
+	case WMI_HOST_MODE_11BN_UHR320:
+		return WLAN_PHYMODE_11BNA_UHR320;
+	case WMI_HOST_MODE_11BN_UHR20_2G:
+		return WLAN_PHYMODE_11BNG_UHR20;
+	case WMI_HOST_MODE_11BN_UHR40_2G:
+		return WLAN_PHYMODE_11BNG_UHR40;
+	}
+}
+#else
+static enum wlan_phymode
+wma_fw_to_host_phymode_11bn(WMI_HOST_WLAN_PHY_MODE phymode)
+{
+	return WLAN_PHYMODE_AUTO;
+}
+#endif
+
 #ifdef CONFIG_160MHZ_SUPPORT
 /**
  * wma_fw_to_host_phymode_160() - convert fw to host phymode for 160 mhz
@@ -1161,7 +1203,10 @@ enum wlan_phymode wma_fw_to_host_phymode(WMI_HOST_WLAN_PHY_MODE phymode)
 		host_phymode = wma_fw_to_host_phymode_11ax(phymode);
 		if (host_phymode != WLAN_PHYMODE_AUTO)
 			return host_phymode;
-		return wma_fw_to_host_phymode_11be(phymode);
+		host_phymode = wma_fw_to_host_phymode_11be(phymode);
+		if (host_phymode != WLAN_PHYMODE_AUTO)
+			return host_phymode;
+		return wma_fw_to_host_phymode_11bn(phymode);
 	case WMI_HOST_MODE_11A:
 		return WLAN_PHYMODE_11A;
 	case WMI_HOST_MODE_11G:
@@ -1513,57 +1558,6 @@ static void wma_populate_peer_mlo_cap(struct peer_assoc_params *peer,
 }
 #endif
 
-void wma_objmgr_set_peer_mlme_nss(tp_wma_handle wma, uint8_t *mac_addr,
-				  uint8_t nss)
-{
-	uint8_t pdev_id;
-	struct wlan_objmgr_peer *peer;
-	struct peer_mlme_priv_obj *peer_priv;
-	struct wlan_objmgr_psoc *psoc = wma->psoc;
-
-	pdev_id = wlan_objmgr_pdev_get_pdev_id(wma->pdev);
-	peer = wlan_objmgr_get_peer(psoc, pdev_id, mac_addr,
-				    WLAN_LEGACY_WMA_ID);
-	if (!peer)
-		return;
-
-	peer_priv = wlan_objmgr_peer_get_comp_private_obj(peer,
-							  WLAN_UMAC_COMP_MLME);
-	if (!peer_priv) {
-		wlan_objmgr_peer_release_ref(peer, WLAN_LEGACY_WMA_ID);
-		return;
-	}
-
-	peer_priv->nss = nss;
-	wlan_objmgr_peer_release_ref(peer, WLAN_LEGACY_WMA_ID);
-}
-
-uint8_t wma_objmgr_get_peer_mlme_nss(tp_wma_handle wma, uint8_t *mac_addr)
-{
-	uint8_t pdev_id;
-	struct wlan_objmgr_peer *peer;
-	struct peer_mlme_priv_obj *peer_priv;
-	struct wlan_objmgr_psoc *psoc = wma->psoc;
-	uint8_t nss;
-
-	pdev_id = wlan_objmgr_pdev_get_pdev_id(wma->pdev);
-	peer = wlan_objmgr_get_peer(psoc, pdev_id, mac_addr,
-				    WLAN_LEGACY_WMA_ID);
-	if (!peer)
-		return 0;
-
-	peer_priv = wlan_objmgr_peer_get_comp_private_obj(peer,
-							  WLAN_UMAC_COMP_MLME);
-	if (!peer_priv) {
-		wlan_objmgr_peer_release_ref(peer, WLAN_LEGACY_WMA_ID);
-		return 0;
-	}
-
-	nss = peer_priv->nss;
-	wlan_objmgr_peer_release_ref(peer, WLAN_LEGACY_WMA_ID);
-	return nss;
-}
-
 void wma_objmgr_set_peer_mlme_phymode(tp_wma_handle wma, uint8_t *mac_addr,
 				      enum wlan_phymode phymode)
 {
@@ -1674,6 +1668,10 @@ static void wma_set_mlo_assoc_vdev(struct wlan_objmgr_vdev *vdev,
 	if (wlan_vdev_mlme_is_mlo_vdev(vdev) &&
 	    !wlan_vdev_mlme_is_mlo_link_vdev(vdev))
 		req->is_assoc_vdev = true;
+	if (smd_is_roaming_in_progress(vdev)) {
+		req->is_assoc_vdev = true;
+		wma_err("is assoc vdev %d", req->is_assoc_vdev);
+	}
 }
 #else
 static inline void wma_set_mlo_capability(tp_wma_handle wma,
@@ -1689,17 +1687,207 @@ static inline void wma_set_mlo_assoc_vdev(struct wlan_objmgr_vdev *vdev,
 }
 #endif
 
+#ifdef WLAN_FEATURE_11BN_SMD
+/**
+ * wma_set_smd_capability() - set SMD caps to the peer assoc request
+ * @vdev: vdev object
+ * @params: Add sta params
+ * @req: peer assoc request parameters
+ *
+ * Fill peer_assoc_params->smd_params with default values.
+ *
+ * Return: None
+ */
+static void wma_set_smd_capability(struct wlan_objmgr_vdev *vdev,
+				   tpAddStaParams params,
+				   struct peer_assoc_params *req)
+{
+	struct wlan_mlo_dev_context *mlo_dev_ctx;
+	struct smd_context *smd_ctx;
+
+	if (!params || !req)
+		return;
+
+	mlo_dev_ctx = wlan_vdev_get_mlo_dev_ctx(vdev);
+	if (!mlo_dev_ctx || !mlo_dev_ctx->smd_ctx)
+		return;
+
+	smd_ctx = mlo_dev_ctx->smd_ctx;
+	qdf_mutex_acquire(&smd_ctx->smd_ctx_lock);
+
+	WLAN_ADDR_COPY(req->smd_id,
+		       smd_ctx->smd_identifier.bytes);
+	qdf_mem_copy(&req->smd_capabilities, &smd_ctx->smd_capabilities,
+		     sizeof(smd_ctx->smd_capabilities));
+	req->roam_enabled = params->roam_enabled;
+	req->dl_data_forwarding = params->dl_data_forwarding;
+	req->ul_data_forwarding = params->ul_data_forwarding;
+
+	qdf_mutex_release(&smd_ctx->smd_ctx_lock);
+}
+#else
+static inline void wma_set_smd_capability(struct wlan_objmgr_vdev *vdev,
+					  tpAddStaParams params,
+					  struct peer_assoc_params *req)
+{
+}
+#endif
+
+/**
+ * wma_get_peer_phymode() - Determine and set peer phymode
+ * @wma: wma handle
+ * @nw_type: network type
+ * @params: add sta params
+ * @vdev_phymode: vdev phymode
+ * @is_ap_mode: true if vdev is in AP mode
+ * @peer_mac: peer mac address
+ *
+ * This helper function determines the appropriate phymode for a peer
+ * based on network type, peer capabilities, and vdev configuration.
+ * It performs validation and adjustments as needed, and updates the
+ * peer object with the calculated phymode.
+ *
+ * Return: Calculated phymode for the peer
+ */
+static enum wlan_phymode
+wma_get_peer_phymode(tp_wma_handle wma, tSirNwType nw_type,
+		     tpAddStaParams params, enum wlan_phymode vdev_phymode,
+		     bool is_ap_mode, uint8_t *peer_mac)
+{
+	enum wlan_phymode phymode;
+	bool is_he;
+	bool is_eht;
+	bool is_uhr;
+
+	/* Determine HE, EHT and UHR capabilities */
+	is_he = wma_is_peer_he_capable(params);
+	is_eht = wma_is_peer_eht_capable(params);
+	is_uhr = wma_is_peer_uhr_capable(params);
+
+	/*
+	 * Validate and adjust channel width for 11G/11B networks.
+	 * These networks should not use channel widths greater than 40MHz.
+	 */
+	if ((params->ch_width > CH_WIDTH_40MHZ) &&
+	    ((nw_type == eSIR_11G_NW_TYPE) ||
+	     (nw_type == eSIR_11B_NW_TYPE))) {
+		wma_err("ch_width %d sent in 11G, configure to 40MHz",
+			params->ch_width);
+		params->ch_width = CH_WIDTH_40MHZ;
+	}
+
+	/* Calculate phymode based on peer capabilities */
+	phymode = wma_peer_phymode(nw_type, params->staType,
+				   params->htCapable, params->ch_width,
+				   params->vhtCapable, is_he, is_eht, is_uhr);
+
+	/*
+	 * For AP mode, ensure peer phymode does not exceed vdev phymode.
+	 * This prevents peers from using capabilities not supported by
+	 * the AP.
+	 */
+	if (is_ap_mode && (phymode > vdev_phymode)) {
+		wma_nofl_debug("Peer phymode %d not allowed. Set to sap/go "
+			       "phymode %d",
+			       phymode, vdev_phymode);
+		phymode = vdev_phymode;
+	}
+
+	/* Set the peer phymode in the object manager */
+	wma_objmgr_set_peer_mlme_phymode(wma, peer_mac, phymode);
+
+	return phymode;
+}
+
+#ifdef WLAN_FEATURE_11BN
+/**
+ * wma_is_11bn_service_enabled() - check if 11bn service is enabled
+ * @wma: wma handle
+ *
+ * Return: true if 11bn service is enabled, false otherwise
+ */
+static inline bool
+wma_is_11bn_service_enabled(tp_wma_handle wma)
+{
+	return wmi_service_enabled(wma->wmi_handle, wmi_service_11bn);
+}
+#else
+static inline bool
+wma_is_11bn_service_enabled(tp_wma_handle wma)
+{
+	return false;
+}
+#endif
+
 /**
  * wmi_unified_send_peer_assoc() - send peer assoc command to fw
  * @wma: wma handle
- * @nw_type: nw type
  * @params: add sta params
+ * @cmd: pointer to peer_assoc_params
  *
  * This function send peer assoc command to firmware with
  * different parameters.
  *
  * Return: QDF_STATUS
  */
+static QDF_STATUS wma_handle_peer_assoc_send(tp_wma_handle wma,
+					     tpAddStaParams params,
+					     struct peer_assoc_params *cmd)
+{
+	QDF_STATUS status;
+	struct wma_txrx_node *intr;
+
+	intr = &wma->interfaces[params->smesessionId];
+
+	/* Skip sending peer assoc during MLO link switch in progress */
+	if (mlo_mgr_is_link_switch_in_progress(intr->vdev) &&
+	    mlo_mgr_is_sta_mlo_unified_connect_disconnect_enabled(wma->psoc)) {
+		wma_debug("vdev:%d skip peer assoc WMI command during link switch in progress",
+			  params->smesessionId);
+
+		/*
+		 * NOTE: Do NOT release wakelock here if it was acquired for
+		 * 4-way handshake. The wakelock will be maintained across the
+		 * link switch and will be released when the cached peer assoc
+		 * params are sent to firmware after link switch completes, or
+		 * when the key setting flow completes normally.
+		 *
+		 * Releasing the wakelock here would cause a synchronization
+		 * issue where the system could suspend during the 4-way
+		 * handshake after link switch completes.
+		 */
+
+		status = mlo_mgr_cache_peer_assoc_params(intr->vdev, cmd);
+		if (QDF_IS_STATUS_ERROR(status))
+			return status;
+
+		status = wma_handle_peer_assoc_conf(
+				wma, params->smesessionId,
+				QDF_STATUS_SUCCESS,
+				wma_is_vdev_in_ap_mode(wma, params->smesessionId) ?
+				params->staMac : params->bssId);
+
+		if (QDF_IS_STATUS_ERROR(status))
+			mlo_mgr_cleanup_cached_connect_params(intr->vdev);
+
+		return status;
+	}
+
+	if (wma_is_11bn_service_enabled(wma)) {
+		status = wmi_unified_peer_assoc_v2_send(wma->wmi_handle, cmd);
+		if (QDF_IS_STATUS_ERROR(status))
+			wma_err("Failed to send peer assoc v2 cmd status = %d",
+				status);
+	} else {
+		status = wmi_unified_peer_assoc_send(wma->wmi_handle, cmd);
+		if (QDF_IS_STATUS_ERROR(status))
+			wma_err("Failed to send peer assoc command status = %d",
+				status);
+	}
+
+	return status;
+}
+
 QDF_STATUS wma_send_peer_assoc(tp_wma_handle wma,
 				    tSirNwType nw_type,
 				    tpAddStaParams params)
@@ -1713,8 +1901,6 @@ QDF_STATUS wma_send_peer_assoc(tp_wma_handle wma,
 	enum wlan_phymode phymode, vdev_phymode;
 	uint32_t peer_nss = 1;
 	struct wma_txrx_node *intr = NULL;
-	bool is_he;
-	bool is_eht;
 	QDF_STATUS status;
 	struct mac_context *mac = wma->mac_context;
 	struct wlan_channel *des_chan;
@@ -1734,26 +1920,25 @@ QDF_STATUS wma_send_peer_assoc(tp_wma_handle wma,
 	qdf_mem_zero(&peer_ht_rates, sizeof(wmi_rate_set));
 	qdf_mem_zero(cmd, sizeof(struct peer_assoc_params));
 
-	is_he = wma_is_peer_he_capable(params);
-	is_eht = wma_is_peer_eht_capable(params);
-	if ((params->ch_width > CH_WIDTH_40MHZ) &&
-	    ((nw_type == eSIR_11G_NW_TYPE) ||
-	     (nw_type == eSIR_11B_NW_TYPE))) {
-		wma_err("ch_width %d sent in 11G, configure to 40MHz",
-			params->ch_width);
-		params->ch_width = CH_WIDTH_40MHZ;
+	/* in ap mode and for tdls peer, use mac address of the peer in
+	 * the other end as the new peer address; in sta mode, use bss id to
+	 * be the new peer address
+	 */
+	if ((wma_is_vdev_in_ap_mode(wma, params->smesessionId))
+#ifdef FEATURE_WLAN_TDLS
+	    || (STA_ENTRY_TDLS_PEER == params->staType)
+#endif /* FEATURE_WLAN_TDLS */
+	    || (IS_PASSTHRU_PEER(params->staType))
+	    ) {
+		qdf_mem_copy(cmd->peer_mac, params->staMac,
+						sizeof(cmd->peer_mac));
+	} else {
+		qdf_mem_copy(cmd->peer_mac, params->bssId,
+						sizeof(cmd->peer_mac));
 	}
-	phymode = wma_peer_phymode(nw_type, params->staType,
-				   params->htCapable, params->ch_width,
-				   params->vhtCapable, is_he, is_eht);
 
 	des_chan = wlan_vdev_mlme_get_des_chan(intr->vdev);
 	vdev_phymode = des_chan->ch_phymode;
-	if ((intr->type == WMI_VDEV_TYPE_AP) && (phymode > vdev_phymode)) {
-		wma_nofl_debug("Peer phymode %d is not allowed. Set it equal to sap/go phymode %d",
-			       phymode, vdev_phymode);
-		phymode = vdev_phymode;
-	}
 
 	if (!mac->mlme_cfg->rates.disable_abg_rate_txdata &&
 	    !WLAN_REG_IS_6GHZ_CHAN_FREQ(des_chan->ch_freq)) {
@@ -1775,6 +1960,11 @@ QDF_STATUS wma_send_peer_assoc(tp_wma_handle wma,
 		}
 	}
 
+	/* Determine and set peer phymode using the new helper function */
+	phymode = wma_get_peer_phymode(wma, nw_type, params, vdev_phymode,
+				       (intr->type == WMI_VDEV_TYPE_AP),
+				       cmd->peer_mac);
+
 	if ((phymode == WLAN_PHYMODE_11A && num_peer_11a_rates == 0) ||
 	    (phymode == WLAN_PHYMODE_11B && num_peer_11b_rates == 0)) {
 		wma_warn("Invalid phy rates. phymode 0x%x, 11b_rates %d, 11a_rates %d",
@@ -1788,7 +1978,7 @@ QDF_STATUS wma_send_peer_assoc(tp_wma_handle wma,
 	max_rates = sizeof(peer_ht_rates.rates) /
 		    sizeof(peer_ht_rates.rates[0]);
 	rate_pos = (uint8_t *) peer_ht_rates.rates;
-	for (i = 0; i < VALID_MCS_SIZE; i++) {
+	for (i = 0; i < VALID_MCS_SIZE_BITS; i++) {
 		if (params->supportedRates.supportedMCSSet[i / 8] &
 		    (1 << (i % 8))) {
 			rate_pos[peer_ht_rates.num_rates++] = i;
@@ -1816,23 +2006,6 @@ QDF_STATUS wma_send_peer_assoc(tp_wma_handle wma,
 		qdf_mem_copy((uint8_t *) peer_ht_rates.rates, temp_ni_rates,
 			     peer_ht_rates.num_rates);
 	}
-
-	/* in ap mode and for tdls peer, use mac address of the peer in
-	 * the other end as the new peer address; in sta mode, use bss id to
-	 * be the new peer address
-	 */
-	if ((wma_is_vdev_in_ap_mode(wma, params->smesessionId))
-#ifdef FEATURE_WLAN_TDLS
-	    || (STA_ENTRY_TDLS_PEER == params->staType)
-#endif /* FEATURE_WLAN_TDLS */
-	    ) {
-		qdf_mem_copy(cmd->peer_mac, params->staMac,
-						sizeof(cmd->peer_mac));
-	} else {
-		qdf_mem_copy(cmd->peer_mac, params->bssId,
-						sizeof(cmd->peer_mac));
-	}
-	wma_objmgr_set_peer_mlme_phymode(wma, cmd->peer_mac, phymode);
 
 	cmd->vdev_id = params->smesessionId;
 	cmd->peer_new_assoc = 1;
@@ -1923,6 +2096,9 @@ QDF_STATUS wma_send_peer_assoc(tp_wma_handle wma,
 	if (STA_ENTRY_TDLS_PEER == params->staType)
 		cmd->auth_flag = 1;
 #endif /* FEATURE_WLAN_TDLS */
+	if (IS_PASSTHRU_PEER(params->staType)) {
+		cmd->auth_flag = 1;
+	}
 
 	if (params->wpa_rsn
 #ifdef FEATURE_WLAN_WAPI
@@ -1975,20 +2151,25 @@ QDF_STATUS wma_send_peer_assoc(tp_wma_handle wma,
 	qdf_mem_copy(cmd->peer_ht_rates.rates, peer_ht_rates.rates,
 				 peer_ht_rates.num_rates);
 
-	/* VHT Rates */
+	/* Send non-zero max peer tx nss to FW when this field is not filled */
+	cmd->peer_supp_tx_nss =
+	    params->bcn_tx_nss ? params->bcn_tx_nss : params->self_cap_rx_nss;
 
-	cmd->peer_nss = peer_nss;
+	cmd->peer_cap_ul_nss = params->self_cap_rx_nss;
+	cmd->peer_op_dl_nss = params->self_op_tx_nss;
+
 	/*
+	 * VHT _Rates:
 	 * Because of DBS a vdev may come up in any of the two MACs with
 	 * different capabilities. STBC capab should be fetched for given
 	 * hard_mode->MAC_id combo. It is planned that firmware should provide
 	 * these dev capabilities. But for now number of tx streams can be used
 	 * to identify if Tx STBC needs to be disabled.
 	 */
-	if (intr->tx_streams < 2) {
+	if (params->self_op_tx_nss < NSS_2x2_MODE) {
 		cmd->peer_vht_caps &= ~(1 << SIR_MAC_VHT_CAP_TXSTBC);
 		wma_nofl_debug("Num tx_streams: %d, Disabled txSTBC",
-			       intr->tx_streams);
+			       params->self_op_tx_nss);
 	}
 
 	cmd->vht_capable = params->vhtCapable;
@@ -1998,27 +2179,11 @@ QDF_STATUS wma_send_peer_assoc(tp_wma_handle wma,
 		cmd->rx_mcs_set = params->supportedRates.vhtRxMCSMap;
 		cmd->tx_max_rate = params->supportedRates.vhtTxHighestDataRate;
 		cmd->tx_mcs_set = params->supportedRates.vhtTxMCSMap;
-		/*
-		 *  tx_mcs_set is intersection of self tx NSS and peer rx mcs map
-		 */
-		if (params->vhtSupportedRxNss) {
-			cmd->peer_nss = params->vhtSupportedRxNss;
-		} else {
-			uint8_t j;
-
-			cmd->peer_nss = NSS_1x1_MODE;
-			for (j = WLAN_MAX_VDEV_NSS; j >= NSS_2x2_MODE;
-			     j--) {
-				if (VHT_MCS_IS_NSS_ENABLED(cmd->tx_mcs_set, j)) {
-					cmd->peer_nss = j;
-					break;
-				}
-			}
-		}
 
 		if (params->vht_mcs_10_11_supp) {
-			WMI_SET_BITS(cmd->tx_mcs_set, 16, cmd->peer_nss,
-				     ((1 << cmd->peer_nss) - 1));
+			WMI_SET_BITS(cmd->tx_mcs_set, 16,
+				     params->self_cap_tx_nss,
+				     (BIT(params->self_cap_tx_nss) - 1));
 			WMI_VHT_MCS_NOTIFY_EXT_SS_SET(cmd->tx_mcs_set, 1);
 		}
 		if (params->vht_extended_nss_bw_cap &&
@@ -2043,6 +2208,7 @@ QDF_STATUS wma_send_peer_assoc(tp_wma_handle wma,
 	}
 
 	wma_set_mlo_capability(wma, intr->vdev, params, cmd);
+	wma_set_smd_capability(intr->vdev, params, cmd);
 
 	wma_set_mlo_assoc_vdev(intr->vdev, cmd);
 
@@ -2056,28 +2222,23 @@ QDF_STATUS wma_send_peer_assoc(tp_wma_handle wma,
 	 * Otherwise Fw will crash
 	 */
 	wlan_mlme_get_vht_mimo_cap(mac->psoc, &enable_mimo);
-	if (cmd->peer_nss > enable_mimo + 1) {
+	if (cmd->peer_op_dl_nss > enable_mimo + 1) {
 		wma_err("peer Nss %d is more than supported %d",
-			cmd->peer_nss, enable_mimo + 1);
-		cmd->peer_nss = enable_mimo + 1;
+			cmd->peer_op_dl_nss, enable_mimo + 1);
+		cmd->peer_op_dl_nss = enable_mimo + 1;
 	}
 
-	wma_populate_peer_he_cap(cmd, params);
-	wma_populate_peer_eht_cap(cmd, params);
+	wma_populate_peer_he_cap(cmd, params, mac->pdev);
 	wma_populate_peer_puncture(cmd, des_chan);
+	wma_populate_peer_eht_cap(cmd, params, mac->pdev);
 	wma_populate_peer_mlo_cap(cmd, params);
-
-	if (!wma_is_vdev_in_ap_mode(wma, params->smesessionId))
-		intr->nss = cmd->peer_nss;
-	wma_objmgr_set_peer_mlme_nss(wma, cmd->peer_mac, cmd->peer_nss);
+	wma_populate_peer_uhr_cap(cmd, params);
 
 	/* Till conversion is not done in WMI we need to fill fw phy mode */
 	cmd->peer_phymode = wmi_host_to_fw_phymode(phymode);
 
-	/* Send non-zero max peer tx nss to FW when this field is not filled */
-	cmd->peer_max_tx_nss =
-		params->bcn_tx_nss ? params->bcn_tx_nss : cmd->peer_nss;
-
+	cmd->peer_cck_rx_support_5ghz = params->peer_cck_rx_support_5ghz;
+	cmd->peer_cck_tx_support_5ghz = params->peer_cck_tx_support_5ghz;
 	/*
 	 * For STA/P2P CLI mode get the Vdev AKM.
 	 * For SAP mode, since the associating client can choose one
@@ -2101,13 +2262,8 @@ QDF_STATUS wma_send_peer_assoc(tp_wma_handle wma,
 	wma_debug("vdev:%d AKM: 0x%x auth_mode:0x%x uc_cipher:0x%x",
 		  params->smesessionId, cmd->akm, authmode, uccipher);
 
-	status = wmi_unified_peer_assoc_send(wma->wmi_handle,
-					 cmd);
-	if (QDF_IS_STATUS_ERROR(status))
-		wma_alert("Failed to send peer assoc command status = %d",
-			 status);
+	status = wma_handle_peer_assoc_send(wma, params, cmd);
 	qdf_mem_free(cmd);
-
 	return status;
 }
 
@@ -2404,7 +2560,7 @@ static int wmi_unified_probe_rsp_tmpl_send(tp_wma_handle wma,
 	 */
 	adjusted_tsf_le = cpu_to_le64(0ULL -
 				      wma->interfaces[vdev_id].tsfadjust);
-	/* Update the timstamp in the probe response buffer with adjusted TSF */
+	/* Update the timestamp in the probe response buffer with adjusted TSF */
 	wh = (struct ieee80211_frame *)probe_rsp_info->probeRespTemplate;
 	A_MEMCPY(&wh[1], &adjusted_tsf_le, sizeof(adjusted_tsf_le));
 
@@ -2710,7 +2866,7 @@ static QDF_STATUS wma_unified_bcn_tmpl_send(tp_wma_handle wma,
 	 */
 	adjusted_tsf_le = cpu_to_le64(0ULL -
 				      wma->interfaces[vdev_id].tsfadjust);
-	/* Update the timstamp in the beacon buffer with adjusted TSF */
+	/* Update the timestamp in the beacon buffer with adjusted TSF */
 	wh = (struct ieee80211_frame *)frm;
 	A_MEMCPY(&wh[1], &adjusted_tsf_le, sizeof(adjusted_tsf_le));
 
@@ -2905,8 +3061,8 @@ int wma_tbttoffset_update_event_handler(void *handle, uint8_t *event,
 		bcn_info.ecsa_count_offset = bcn->ecsa_count_offset;
 		qdf_spin_unlock_bh(&bcn->lock);
 
-		wma_err_rl("Update beacon template for vdev %d due to TBTT offset update",
-			   if_id);
+		wma_debug_rl("Update beacon template for vdev %d due to TBTT offset update",
+			     if_id);
 		/* Update beacon template in firmware */
 		wma_unified_bcn_tmpl_send(wma, if_id, &bcn_info, 0);
 	}
@@ -3002,6 +3158,7 @@ QDF_STATUS wma_set_ap_vdev_up(tp_wma_handle wma, uint8_t vdev_id)
 	if (wlan_vdev_mlme_is_mlo_ap(vdev))
 		wmi_unified_send_vdev_tsf_tstamp_action_cmd(wma->wmi_handle,
 							    vdev_id);
+	status = wma_post_vdev_up_config(vdev);
 
 	return status;
 }
@@ -3050,6 +3207,7 @@ void wma_send_beacon(tp_wma_handle wma, tpSendbeaconParams bcn_info)
 			}
 		}
 	}
+
 	status = wma_store_bcn_tmpl(wma, vdev_id, bcn_info);
 	if (status != QDF_STATUS_SUCCESS) {
 		wma_err("wma_store_bcn_tmpl Failed");
@@ -3522,7 +3680,8 @@ wma_update_peer_phymode(struct wlan_objmgr_pdev *pdev,
 					 new_ch_width,
 					 IS_WLAN_PHYMODE_VHT(old_phymode),
 					 IS_WLAN_PHYMODE_HE(old_phymode),
-					 IS_WLAN_PHYMODE_EHT(old_phymode));
+					 IS_WLAN_PHYMODE_EHT(old_phymode),
+					 IS_WLAN_PHYMODE_UHR(old_phymode));
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -3624,8 +3783,6 @@ void wma_process_update_rx_nss(tp_wma_handle wma_handle,
 			       tUpdateRxNss *update_rx_nss)
 {
 	struct target_psoc_info *tgt_hdl;
-	struct wma_txrx_node *intr =
-		&wma_handle->interfaces[update_rx_nss->smesessionId];
 	int rx_nss = update_rx_nss->rxNss;
 	int num_rf_chains;
 
@@ -3636,10 +3793,9 @@ void wma_process_update_rx_nss(tp_wma_handle wma_handle,
 	}
 
 	num_rf_chains = target_if_get_num_rf_chains(tgt_hdl);
-	if (rx_nss > num_rf_chains || rx_nss > WMA_MAX_NSS)
-		rx_nss = QDF_MIN(num_rf_chains, WMA_MAX_NSS);
+	if (rx_nss > num_rf_chains || rx_nss > WLAN_MAX_VDEV_NSS)
+		rx_nss = QDF_MIN(num_rf_chains, WLAN_MAX_VDEV_NSS);
 
-	intr->nss = (uint8_t)rx_nss;
 	update_rx_nss->rxNss = (uint32_t)rx_nss;
 
 	wma_debug("Rx Nss = %d", update_rx_nss->rxNss);
@@ -4879,7 +5035,8 @@ wma_update_bss_peer_phy_mode(struct wlan_channel *des_chan,
 				       des_chan->ch_width,
 				       IS_WLAN_PHYMODE_VHT(old_peer_phymode),
 				       IS_WLAN_PHYMODE_HE(old_peer_phymode),
-				       wma_is_phymode_eht(old_peer_phymode));
+				       wma_is_phymode_eht(old_peer_phymode),
+				       IS_WLAN_PHYMODE_UHR(old_peer_phymode));
 
 	if (new_phymode == old_peer_phymode) {
 		wma_debug("Ignore update, old %d and new %d phymode are same, vdev_id : %d",
@@ -4925,4 +5082,121 @@ cm_send_ies_for_roam_invoke(struct wlan_objmgr_vdev *vdev, uint16_t dot11_mode)
 	status = wma->pe_roam_set_ie_cb(wma->mac_context, vdev_id, dot11_mode,
 					op_mode);
 	return status;
+}
+
+void wma_qos_null_tx_timeout_handler(tp_wma_handle wma,
+				     struct wma_target_req *req)
+{
+	uint32_t desc_id = (uint32_t)(uintptr_t)req->user_data;
+	uint8_t vdev_id = WLAN_UMAC_VDEV_ID_MAX;
+	uint8_t expected_vdev_id;
+	QDF_STATUS status;
+
+	qdf_spin_lock_bh(&wma->qos_null_tx_lock);
+	expected_vdev_id = wma->qos_null_tx_vdev_id;
+	qdf_spin_unlock_bh(&wma->qos_null_tx_lock);
+
+	status = lim_process_qos_null_tx_completion(wma->mac_context, desc_id,
+						    &vdev_id);
+
+	wma_err("QoS NULL TX timeout for vdev %d desc_id %d", vdev_id, desc_id);
+
+	if (QDF_IS_STATUS_ERROR(status)) {
+		wma_err("QoS NULL completion failed: desc_id=%u status=%d",
+			desc_id, status);
+		return;
+	}
+
+	if (vdev_id != expected_vdev_id) {
+		wma_err("vdev_id mismatch: expected=%u actual=%u",
+			expected_vdev_id, vdev_id);
+		return;
+	}
+
+	qdf_spin_lock_bh(&wma->qos_null_tx_lock);
+	wma->qos_null_tx_vdev_id = WLAN_UMAC_VDEV_ID_MAX;
+	qdf_spin_unlock_bh(&wma->qos_null_tx_lock);
+
+	if (wma->qos_null_tx_compl_cb) {
+		wma->qos_null_tx_compl_cb(vdev_id,
+					  WMI_MGMT_TX_COMP_TYPE_COMPLETE_NO_ACK,
+					  -128, 0, 0, 0,
+					  wma->qos_null_tx_compl_cb_context);
+
+		wma_debug("Invoked HDD callback with timeout: vdev_id=%u",
+			  vdev_id);
+	}
+}
+
+int wma_qos_null_tx_compl_event_handler(void *handle, uint8_t *event_buff,
+					uint32_t len)
+{
+	tp_wma_handle wma_handle = (tp_wma_handle)handle;
+	struct qos_null_frame_tx_compl_params event = {0};
+	uint8_t vdev_id = WLAN_UMAC_VDEV_ID_MAX;
+	struct wma_target_req *req_msg;
+	QDF_STATUS status;
+
+	if (!wma_handle) {
+		wma_err("Invalid WMA handle");
+		return -EINVAL;
+	}
+
+	qdf_spin_lock_bh(&wma_handle->qos_null_tx_lock);
+	vdev_id = wma_handle->qos_null_tx_vdev_id;
+	qdf_spin_unlock_bh(&wma_handle->qos_null_tx_lock);
+
+	if (vdev_id == WLAN_UMAC_VDEV_ID_MAX) {
+		wma_err("Late QoS NULL TX completion event");
+		return -ETIMEDOUT;
+	}
+
+	req_msg = wma_find_remove_req_msgtype(wma_handle, vdev_id, NULL,
+					     WMA_QOS_NULL_TX_REQ);
+	if (req_msg) {
+		qdf_mc_timer_stop(&req_msg->event_timeout);
+		qdf_mc_timer_destroy(&req_msg->event_timeout);
+		qdf_mem_free(req_msg);
+		wma_debug("Stopped and removed QoS NULL TX timer for vdev %d",
+			  vdev_id);
+	}
+
+	qdf_spin_lock_bh(&wma_handle->qos_null_tx_lock);
+	wma_handle->qos_null_tx_vdev_id = WLAN_UMAC_VDEV_ID_MAX;
+	qdf_spin_unlock_bh(&wma_handle->qos_null_tx_lock);
+
+	if (wmi_extract_qos_null_frame_tx_compl_event(wma_handle->wmi_handle,
+						      event_buff, &event)) {
+		wma_err("Failed to extract QoS null completion event");
+		return -EINVAL;
+	}
+
+	wma_debug("QoS NULL TX event: desc_id=%u status=%u pdev_id=%u ppdu=%u "
+		  "ack_rssi=%d ieee_link_id_valid=%u ieee_link_id=%u",
+		  event.desc_id, event.status, event.pdev_id, event.ppdu_id,
+		  event.ack_rssi, event.ieee_link_id_valid, event.ieee_link_id);
+
+	status = lim_process_qos_null_tx_completion(wma_handle->mac_context,
+						    event.desc_id, &vdev_id);
+
+	if (QDF_IS_STATUS_ERROR(status)) {
+		wma_err("QoS null completion failed: desc_id=%u status=%d",
+			event.desc_id, status);
+		return -EINVAL;
+	}
+
+	if (wma_handle->qos_null_tx_compl_cb) {
+		wma_handle->qos_null_tx_compl_cb(vdev_id, event.status,
+						 event.ack_rssi, event.ppdu_id,
+						 event.ieee_link_id_valid,
+						 event.ieee_link_id,
+						 wma_handle->qos_null_tx_compl_cb_context);
+
+		wma_debug("Invoked HDD callback: vdev_id=%u status=%u", vdev_id,
+			  event.status);
+	} else {
+		wma_debug("No HDD callback registered");
+	}
+
+	return 0;
 }

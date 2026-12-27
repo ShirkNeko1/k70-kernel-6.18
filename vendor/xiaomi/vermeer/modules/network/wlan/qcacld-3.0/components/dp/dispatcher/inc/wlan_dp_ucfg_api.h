@@ -41,9 +41,6 @@
 #define DP_DISCONNECT_AFTER_NUD_FAIL            1
 #define DP_ROAM_AFTER_NUD_FAIL                  2
 #define DP_DISCONNECT_AFTER_ROAM_FAIL           3
-#define DP_NOFITY_EVENT_AFTER_ROAM_FAIL         4
-
-#define WLAN_DBG_DATA_STALL_CONSECUTIVE_NUD_FAILURE	1000
 
 #ifdef WLAN_NUD_TRACKING
 bool
@@ -51,9 +48,6 @@ ucfg_dp_is_roam_after_nud_enabled(struct wlan_objmgr_psoc *psoc);
 
 bool
 ucfg_dp_is_disconect_after_roam_fail(struct wlan_objmgr_psoc *psoc);
-
-bool
-ucfg_dp_is_nud_failure_event_notify(struct wlan_objmgr_psoc *psoc);
 #else
 static inline bool
 ucfg_dp_is_roam_after_nud_enabled(struct wlan_objmgr_psoc *psoc)
@@ -63,14 +57,6 @@ ucfg_dp_is_roam_after_nud_enabled(struct wlan_objmgr_psoc *psoc)
 
 static inline bool
 ucfg_dp_is_disconect_after_roam_fail(struct wlan_objmgr_psoc *psoc)
-{
-	return false;
-}
-bool
-ucfg_dp_is_nud_failure_event_notify(struct wlan_objmgr_psoc *psoc);
-
-static inline bool
-ucfg_dp_is_nud_failure_event_notify(struct wlan_objmgr_psoc *psoc)
 {
 	return false;
 }
@@ -360,6 +346,14 @@ QDF_STATUS ucfg_dp_rx_ol_init(struct wlan_objmgr_psoc *psoc,
 			      bool is_wifi3_0_target);
 
 /**
+ * ucfg_dp_get_def_link() - Get DP default link
+ * @vdev: vdev mapped to STA DP interface
+ *
+ * Return: dp default link vdev id
+ */
+uint8_t ucfg_dp_get_def_link(struct wlan_objmgr_vdev *vdev);
+
+/**
  * ucfg_dp_start_xmit() - Transmit packet on STA interface
  * @nbuf: n/w buffer to transmitted
  * @vdev: vdev mapped to STA DP interface
@@ -396,14 +390,32 @@ void ucfg_dp_tx_timeout(struct wlan_objmgr_vdev *vdev);
 void ucfg_dp_softap_tx_timeout(struct wlan_objmgr_vdev *vdev);
 
 /**
+ * ucfg_dp_softap_init_tx_exc_metadata() - Init tx exception metadata for xmit
+ * @vdev: vdev mapped to SAP DP interface
+ * @nbuf: network socket buffer to xmit
+ * @tem: pointer of struct cdp_tx_exception_metadata
+ *
+ * Return: true if xmit exception with tx exception metadata being set. False
+ *	   for regular xmit.
+ */
+bool ucfg_dp_softap_init_tx_exc_metadata(struct wlan_objmgr_vdev *vdev,
+					 qdf_nbuf_t nbuf,
+					 struct cdp_tx_exception_metadata *tem);
+
+/**
  * ucfg_dp_softap_start_xmit() - Transmit packet on SAP interface
  * @nbuf: n/w buffer to transmitted
  * @vdev: vdev mapped to SAP DP interface
+ * @tx_exc_param: struct cdp_tx_exception_metadata
+ * @exception: boolean flag to indicate whether @nbuf is transmitted as an
+ *	       exception packet
  *
  * Return: 0 on success and non zero on failure.
  */
 QDF_STATUS
-ucfg_dp_softap_start_xmit(qdf_nbuf_t nbuf, struct wlan_objmgr_vdev *vdev);
+ucfg_dp_softap_start_xmit(qdf_nbuf_t nbuf, struct wlan_objmgr_vdev *vdev,
+			  struct cdp_tx_exception_metadata *tx_exc_param,
+			  bool exception);
 
 /**
  * ucfg_dp_get_dev_stats() - Get netdev stats info
@@ -448,6 +460,17 @@ void ucfg_dp_register_rx_mic_error_ind_handler(void *soc);
  */
 QDF_STATUS ucfg_dp_sta_register_txrx_ops(struct wlan_objmgr_vdev *vdev);
 
+/**
+ * ucfg_dp_txrx_set_vdev_param() - Cache number active tdls link
+ * @psoc: pointer to psoc object
+ * @vdev_id: vdev_id of vdev object
+ * @is_link_up: true for tdls link setup and false for teardown
+ *
+ * Return: None
+ */
+void ucfg_dp_txrx_set_vdev_param(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
+				 int is_link_up);
+
 #ifdef FEATURE_WLAN_TDLS
 /**
  * ucfg_dp_tdlsta_register_txrx_ops() - Register ops for TX/RX operations
@@ -483,6 +506,23 @@ QDF_STATUS ucfg_dp_mon_register_txrx_ops(struct wlan_objmgr_vdev *vdev);
 #else
 static inline
 QDF_STATUS ucfg_dp_mon_register_txrx_ops(struct wlan_objmgr_vdev *vdev)
+{
+	return QDF_STATUS_E_NOSUPPORT;
+}
+#endif
+
+#ifdef DRIVER_PASSTHRU_MODE
+/**
+ * ucfg_dp_passthrough_register_txrx_ops() - Register ops for Passthrough
+ *  TX/RX operations
+ * @vdev: vdev mapped to Passthrough mode DP interface
+ *
+ * Return: 0 on success and non zero on failure.
+ */
+QDF_STATUS ucfg_dp_passthrough_register_txrx_ops(struct wlan_objmgr_vdev *vdev);
+#else
+static inline
+QDF_STATUS ucfg_dp_passthrough_register_txrx_ops(struct wlan_objmgr_vdev *vdev)
 {
 	return QDF_STATUS_E_NOSUPPORT;
 }
@@ -801,6 +841,15 @@ uint8_t ucfg_dp_nud_tracking_enabled(struct wlan_objmgr_psoc *psoc);
 void ucfg_dp_nud_indicate_roam(struct wlan_objmgr_vdev *vdev);
 
 /**
+ * ucfg_dp_get_haps_config - get the haps config
+ *
+ * @psoc: PSOC Handle
+ *
+ * Return : HAPS config value.
+ */
+uint32_t ucfg_dp_get_haps_config(struct wlan_objmgr_psoc *psoc);
+
+/**
  * ucfg_dp_clear_arp_stats() - Clear ARP Stats
  * @vdev: vdev context
  *
@@ -1032,15 +1081,6 @@ void ucfg_dp_set_nud_stats_cb(struct wlan_objmgr_psoc *psoc, void *cookie);
  * Return: None
  */
 void ucfg_dp_clear_nud_stats_cb(struct wlan_objmgr_psoc *psoc);
-
-/**
- * ucfg_dp_set_dump_dp_trace() - set DP Trace
- * @cmd_type : command
- * @count : Number of lines to dump
- *
- * Return: None
- */
-void ucfg_dp_set_dump_dp_trace(uint16_t cmd_type, uint16_t count);
 
 /**
  * ucfg_dp_req_get_arp_stats() - Send Get ARP set request to FW
@@ -1345,57 +1385,23 @@ void ucfg_dp_stc_print_active_traffic_map(struct wlan_objmgr_psoc *psoc);
 
 #ifdef DP_TRAFFIC_END_INDICATION
 /**
- * ucfg_dp_traffic_end_indication_get() - Get data end indication info
- * @vdev: vdev handle
- * @info: variable to hold stored data end indication info
- *
- * Return: QDF_STATUS
- */
-QDF_STATUS
-ucfg_dp_traffic_end_indication_get(struct wlan_objmgr_vdev *vdev,
-				   struct dp_traffic_end_indication *info);
-/**
  * ucfg_dp_traffic_end_indication_set() - Store data end indication info
  * @vdev: vdev handle
- * @info: variable holding new data end indication info
+ * @enabled: TWT end indication enabled flag
  *
  * Return: QDF_STATUS
  */
 QDF_STATUS
 ucfg_dp_traffic_end_indication_set(struct wlan_objmgr_vdev *vdev,
-				   struct dp_traffic_end_indication info);
-/**
- * ucfg_dp_traffic_end_indication_update_dscp() - update dscp value to default
- * @psoc: psoc handle
- * @vdev_id: vdev id
- * @dscp: dscp value to be updated
- *
- * Return: void
- */
-void
-ucfg_dp_traffic_end_indication_update_dscp(struct wlan_objmgr_psoc *psoc,
-					   uint8_t vdev_id,
-					   unsigned char *dscp);
+				   bool enabled);
 #else
 static inline QDF_STATUS
-ucfg_dp_traffic_end_indication_get(struct wlan_objmgr_vdev *vdev,
-				   struct dp_traffic_end_indication *info)
-{
-	return QDF_STATUS_SUCCESS;
-}
-
-static inline QDF_STATUS
 ucfg_dp_traffic_end_indication_set(struct wlan_objmgr_vdev *vdev,
-				   struct dp_traffic_end_indication info)
+				   bool enabled)
 {
 	return QDF_STATUS_SUCCESS;
 }
 
-static inline void
-ucfg_dp_traffic_end_indication_update_dscp(struct wlan_objmgr_psoc *psoc,
-					   uint8_t vdev_id,
-					   unsigned char *dscp)
-{}
 #endif
 
 /*
@@ -1628,6 +1634,15 @@ ucfg_dp_direct_link_handle_lpass_ssr_notif(struct wlan_objmgr_psoc *psoc)
 QDF_STATUS ucfg_dp_bus_suspend(ol_txrx_soc_handle soc, uint8_t pdev_id);
 
 /**
+ * ucfg_dp_fisa_suspend() - FISA suspend DP handler
+ * @soc: CDP SoC handle
+ * @pdev_id: DP PDEV ID
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS ucfg_dp_fisa_suspend(ol_txrx_soc_handle soc, uint8_t pdev_id);
+
+/**
  * ucfg_dp_bus_resume() - BUS resume DP handler
  * @soc: CDP SoC handle
  * @pdev_id: DP PDEV ID
@@ -1635,6 +1650,55 @@ QDF_STATUS ucfg_dp_bus_suspend(ol_txrx_soc_handle soc, uint8_t pdev_id);
  * Return: QDF_STATUS
  */
 QDF_STATUS ucfg_dp_bus_resume(ol_txrx_soc_handle soc, uint8_t pdev_id);
+
+#ifdef FEATURE_DAL_DP_SUPPORT
+/**
+ * ucfg_dp_dal_notify_suspend() - DAL suspend notification wrapper
+ * @soc: CDP SoC handle
+ *
+ * This is a ucfg wrapper for cdp_dal_notify_suspend() to maintain
+ * the layering between HDD and DP components.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS ucfg_dp_dal_notify_suspend(ol_txrx_soc_handle soc);
+
+/**
+ * ucfg_dp_dal_notify_resume() - DAL resume notification wrapper
+ * @soc: CDP SoC handle
+ *
+ * This is a ucfg wrapper for cdp_dal_notify_resume() to maintain
+ * the layering between HDD and DP components.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS ucfg_dp_dal_notify_resume(ol_txrx_soc_handle soc);
+
+/**
+ * ucfg_dp_dal_ssr_notify() - DAL SSR notification wrapper
+ * @soc: CDP SoC handle
+ *
+ * This is a ucfg wrapper for cdp_dal_ssr_notify() to maintain
+ * the layering between HDD and DP components.
+ *
+ * Return: None
+ */
+void ucfg_dp_dal_ssr_notify(void *soc);
+#else
+static inline QDF_STATUS ucfg_dp_dal_notify_suspend(ol_txrx_soc_handle soc)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+static inline QDF_STATUS ucfg_dp_dal_notify_resume(ol_txrx_soc_handle soc)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+static inline void ucfg_dp_dal_ssr_notify(ol_txrx_soc_handle soc)
+{
+}
+#endif /* FEATURE_DAL_DP_SUPPORT */
 
 /**
  * ucfg_dp_txrx_soc_attach() - Datapath soc attach
@@ -1719,6 +1783,33 @@ QDF_STATUS ucfg_dp_txrx_deinit(ol_txrx_soc_handle soc);
  */
 QDF_STATUS ucfg_dp_txrx_ext_dump_stats(ol_txrx_soc_handle soc,
 				       uint8_t stats_id);
+
+/**
+ * ucfg_dp_haps_dump_stats() - print haps stats
+ * @psoc: pointer to psoc object
+ *
+ * Return: QDF_STATUS_SUCCESS on success, error qdf status on failure
+ */
+QDF_STATUS ucfg_dp_haps_dump_stats(struct wlan_objmgr_psoc *psoc);
+
+/**
+ * ucfg_dp_haps_clear_stats() - clear haps stats
+ * @psoc: pointer to psoc object
+ *
+ * Return: none
+ */
+void ucfg_dp_haps_clear_stats(struct wlan_objmgr_psoc *psoc);
+
+/**
+ * ucfg_dp_haps_set_fail_safe_timeout - set haps fail safe timer timeout
+ * @dev: netdev
+ * @is_default: is it default or user defined
+ * @timeout: latency tolerance provided by user
+ *
+ * Return: none
+ */
+void ucfg_dp_haps_set_fail_safe_timeout(qdf_netdev_t dev, bool is_default,
+					uint16_t timeout);
 /**
  * ucfg_dp_txrx_set_cpu_mask() - set CPU mask for RX threads
  * @soc: ol_txrx_soc_handle object
@@ -2066,6 +2157,40 @@ void
 ucfg_dp_rx_aggr_dis_req(struct wlan_objmgr_vdev *vdev,
 			enum ctrl_rx_aggr_client_id id, bool disable);
 
+#ifdef WLAN_FEATURE_TSF_UPLINK_DELAY
+/**
+ * ucfg_dp_dump_periodic_custom_stats_enable_req() - Request dump periodic
+ *						     custom stats enable/disable
+ * @vdev: vdev mapped to DP interface
+ * @enable: Enable or disable dump periodic custom stats
+ *
+ * Return: None
+ */
+void
+ucfg_dp_dump_periodic_custom_stats_enable_req(struct wlan_objmgr_vdev *vdev,
+					      bool enable);
+
+/**
+ * ucfg_dp_get_dump_periodic_custom_stats_enable() - Get dump periodic custom
+ *						     stats enable status
+ * @vdev: vdev mapped to DP interface
+ *
+ * Return: true if dump periodic custom stats is enabled, false otherwise
+ */
+bool
+ucfg_dp_get_dump_periodic_custom_stats_enable(struct wlan_objmgr_vdev *vdev);
+#endif
+
+/**
+ * ucfg_dp_cfg_is_stc_enabled - Check if STC is enabled
+ *
+ * This function queries the DP (Data Path) configuration to determine whether
+ * Smart Traffic Classification (STC) is enabled for the current context.
+ *
+ * Return: true if STC is enabled, false otherwise.
+ */
+bool ucfg_dp_cfg_is_stc_enabled(void);
+
 #ifdef WLAN_DP_FEATURE_STC
 /**
  * ucfg_dp_flow_classify_result() - Indicate Flow classify result
@@ -2095,11 +2220,39 @@ uint32_t ucfg_dp_stc_get_logmask(struct wlan_objmgr_psoc *psoc);
  */
 void ucfg_dp_stc_update_logmask(struct wlan_objmgr_psoc *psoc, uint32_t mask);
 
+/**
+ * ucfg_dp_spm_get_logmask() - Get SPM log mask
+ * @psoc: Objmgr psoc handle
+ *
+ * Return: logmask configured in SPM
+ */
+uint32_t ucfg_dp_spm_get_logmask(struct wlan_objmgr_psoc *psoc);
+
+/**
+ * ucfg_dp_spm_set_logmask() - Set SPM log mask
+ * @psoc: Objmgr psoc handle
+ * @mask: new log mask to be set
+ *
+ * Return: None
+ */
+void ucfg_dp_spm_set_logmask(struct wlan_objmgr_psoc *psoc, uint32_t mask);
+
 QDF_STATUS
 ucfg_telemetry_start_opm_stats(struct wlan_objmgr_vdev *vdev,
 			       uint32_t periodicity);
 QDF_STATUS
 ucfg_telemetry_stop_opm_stats(struct wlan_objmgr_vdev *vdev);
+
+#ifdef FEATURE_WLAN_PREDICTIVE_ROAMING
+bool ucfg_dp_stc_predictive_roaming_enabled(struct wlan_objmgr_psoc *psoc);
+#else
+static inline bool
+ucfg_dp_stc_predictive_roaming_enabled(struct wlan_objmgr_psoc *psoc)
+{
+	return false;
+}
+#endif
+
 #else
 static inline QDF_STATUS
 ucfg_telemetry_start_opm_stats(struct wlan_objmgr_vdev *vdev,
@@ -2112,6 +2265,12 @@ static inline QDF_STATUS
 ucfg_telemetry_stop_opm_stats(struct wlan_objmgr_vdev *vdev)
 {
 	return QDF_STATUS_SUCCESS;
+}
+
+static inline bool
+ucfg_dp_stc_predictive_roaming_enabled(struct wlan_objmgr_psoc *psoc)
+{
+	return false;
 }
 #endif /* WLAN_DP_FEATURE_STC */
 
@@ -2207,4 +2366,43 @@ QDF_STATUS ucfg_dp_qos_latency_stats_request(struct wlan_objmgr_vdev *vdev,
 QDF_STATUS
 ucfg_dp_qos_latency_get_stats(struct wlan_objmgr_vdev *vdev,
 			      struct cdp_qos_latency_stats_req *stats);
+
+#ifdef CONFIG_BORON
+/**
+ * ucfg_dp_update_bss_peer_info_for_tdls_ctrl() - For tdls control frames use
+ *	bss peer's Tx flow queues
+ * @psoc: pointer to psoc object
+ * @vdev_id: vdev_id of vdev object
+ * @nbuf: n/w buffer to transmitted
+ *
+ * Return: QDF_STATUS
+ */
+
+QDF_STATUS
+ucfg_dp_update_bss_peer_info_for_tdls_ctrl(struct wlan_objmgr_psoc *psoc,
+					   uint8_t vdev_id, qdf_nbuf_t nbuf);
+#else
+
+static inline QDF_STATUS
+ucfg_dp_update_bss_peer_info_for_tdls_ctrl(struct wlan_objmgr_psoc *psoc,
+					   uint8_t vdev_id, qdf_nbuf_t nbuf)
+{
+	return QDF_STATUS_SUCCESS;
+}
+#endif /* CONFIG_BORON */
+
+#ifdef QCA_SUPPORT_WDS_EXTENDED
+/**
+ * ucfg_dp_softap_wds_ext_rx_handler() - Rx handler for wds_ext interface
+ * @vdev: pointer of vdev objmgr
+ * @dev: pointer of net_device struct
+ * @nbuf: RX socket buffer
+ *
+ * Return: QDF_STATUS_SUCCESS for success and otherwise failure
+ */
+QDF_STATUS ucfg_dp_softap_wds_ext_rx_handler(struct wlan_objmgr_vdev *vdev,
+					     struct net_device *dev,
+					     qdf_nbuf_t nbuf);
+#endif /* QCA_SUPPORT_WDS_EXTENDED */
+
 #endif /* _WLAN_DP_UCFG_API_H_ */
