@@ -46,7 +46,11 @@ IPA 安装到 `/ipa_modules`，相机与多媒体模块安装到 `/camera_module
 
 ### Kiwi v2
 
-[小米官方 popsicle-w-oss](https://github.com/MiCode/vendor_qcom_opensource_wlan/tree/36df473046706a5259942e1bf7222108dbbb860f) 提供 platform、qcacld-3.0、qca-wifi-host-cmn、fw-api/fw 和 fw-api/hw/kiwi/v2。保留官方 api、cmn 相对链接，使用 Kbuild，不导入 Bazel 文件。用同一组构建参数执行 `make -f build.mk wlan` 会先构建平台模块。打包后由 `vendor_modprobe.sh vermeer-wlan` 依次加载 `/wlan_modules` 下的七个模块。Android 默认在 `vendor.all.modules.ready=1` 后启动，Skyward 等待固件目录就绪。
+[OnePlusOSS SM8975](https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8975/tree/b1a6ffbfd3a9feebc904fcbfbfd1226d2cd2b437/vendor/qcom/opensource/wlan)（分支 `oneplus/sm8975_c_17.0_oneplus_16`，固定提交 `b1a6ffbfd3a9feebc904fcbfbfd1226d2cd2b437`） 提供 platform、qcacld-3.0、qca-wifi-host-cmn、fw-api/fw 和 fw-api/hw/kiwi/v2。保留官方 api、cmn 相对链接，使用 Kbuild，不导入 Bazel 文件。用同一组构建参数执行 `make -f build.mk wlan` 会先构建平台模块。打包后由 `vendor_modprobe.sh vermeer-wlan` 依次加载 `/wlan_modules` 下的七个模块。Android 默认在 `vendor.all.modules.ready=1` 后启动，Skyward 等待固件目录就绪。
+
+构建沿用 `MODNAME=kiwi_v2 DEVNAME=kiwi_v2 WLAN_CTRL_NAME=wlan WLAN_PROFILE=kiwi_v2`。本板沿用 DMA API，不接入厂商 IPA 数据通路或 WLAN 专用 SMMU S1 映射。除 IPA offload 外，`build/modules.mk` 也显式关闭 `IPA_OPT_WIFI_DP` 及其 CTRL、LOGGING 分支和 `ENABLE_SMMU_S1_TRANSLATION`、`SMMU_S1_UNMAP`。不启用 OnePlus 私有功能宏。
+
+Vermeer Kiwi 的 DT `power-ctrl-mode = <2>` 由 PCI pwrseq 管理共享电源，CNSS 继续按 HOST 处理链路并注册恢复通知。系统 WoW 挂起时 RC0 跳过 MHI M3，noirq 保存 PCI 状态，恢复后清除临时标记。runtime PM 仍可使用 M3。主机测试不验证固件、WAKE#、漫游或耗电，需拔 USB 熄屏实测。
 
 模块名映射为 `qca_cld3_kiwi_v2=kiwi_v2`。配置和 MAC 文件为 `wlan/qca_cld/kiwi_v2/WCNSS_qcom_cfg.ini`、`wlan/qca_cld/kiwi_v2/wlan_mac.bin`。CNSS 使用同一 ROM 的 modem 分区，默认请求 `kiwi/bd_n11.elf` 和 `kiwi/regdb_xiaomi.bin`。其他 SKU 需核对校准文件和地区法规。首次插入 cnss2 时传入 `bdf_name=<ELF 文件名> regdb_name=<数据库文件名>`，只填文件名，驱动添加 `kiwi/`。自动加载时在 [wlan.py](scripts/wlan.py) 的加载循环仅对 cnss2 添加参数，重新构建并校验镜像。参数加载后只读。
 

@@ -4,7 +4,24 @@
 
 这里按 Git 历史从新到旧索引修改过根目录中文指南的提交。日期取自提交作者。排查时先搜索错误原文或组件名，再用提交号查看当时的文档和实现。旧命令、默认值和实机结果只适用于相应版本。
 
-## Kiwi 系统 WoW 恢复时序实验（未提交）
+## `38e7e07c7120` · 将原线 WoW 诊断移植到 SM8975
+
+- 重新应用 `004e79dd025d` 的默认关闭诊断。保留新版链路恢复失败清理，跳过 M3 的决定单独保存，恢复时不清除其他调用者的禁止省电投票。noirq 在任一条件生效时保存 PCI 状态。
+- 下方旧基线的时序、门铃与 TCP 测试结果仅供对照。合并后的诊断路径尚未实机验证。
+
+## `c4780e57f200` · Kiwi 冷启动等待 CNSS Daemon 超时
+
+- SM8975 首包在 OS4.0.2.0.XNKCNXM 上七模块已加载，控制节点存在。守护进程连接后立即断开，排队的 CalDB 备份进入 RDDM 复用路径并等待约 42 秒，随后 FW ready 超时，WLFW 内存响应报 `-107`。本次故障发生在启动阶段。
+- Vermeer DT 没有 `caldb-rddm-reuse-supported`。CNSS2 让 RDDM 校准数据保存、恢复与 QMI 能力声明共用设备树和禁用位判断，保留正常校准和崩溃转储。新增测试覆盖支持位、禁用位、上传和下载组合。修复包 `a41b30f6bad1` 在同一 ROM 的 A 槽实测冷启动成功，七模块加载，BDF、RegDB 和 HDD 状态正常，STA 获得 IPv4，Android 网络验证通过。该包未包含后续移植的 WoW 诊断开关，尚未验证长时间待机。
+
+## `9705b95360bb`、`627b8b03db7c` · Vermeer 外部 WLAN 切换至 OnePlus SM8975
+
+- 以小米导入 `6ddb7823` 为三方基线，把 `5b80715884be` 上的板级差异回放到 OnePlusOSS `android_kernel_modules_and_devicetree_oneplus_sm8975` 的 `oneplus/sm8975_c_17.0_oneplus_16` 分支，固定 `b1a6ffbfd3a9feebc904fcbfbfd1226d2cd2b437` 的 `vendor/qcom/opensource/wlan/` Kbuild 子集。没有切换内核侧 PCIe、ACK 配置、ABI 或固件。
+- 新版把模式 2 解释为 ALWAYS_ON，且 PM 通知仅覆盖 SCMI。Vermeer Kiwi 单独识别 pwrseq，恢复 HOST 链路语义、挂起时恢复互斥及唤醒后重放。延续系统 WoW 留 M0、WAKE#、L1 引用、DMA 隔离、受控 BAR 访问和运行时 M3。保留 HAL 写排空、HIF 中断门控、TX 过渡、早到 peer map 和 RX ADDBA 重放。
+- 去除默认生效的 OnePlus 私有编译选项、事件、天线电源、延迟扩展、无 RSN 特例和两处无条件 BUG。沿用 ACK cfg80211 原型，保留 10 个密钥和站点回调的 netdev 检查、ROC 源地址拒绝及小米 NUD 模式 4 通知。无 AST 的普通 peer 在逻辑删除后才进入 INACTIVE。
+- OS4.0.2.0.XNKCNXM、debug、KASAN、SukiSU 主机验证通过。226 项单元测试，7 个 WLAN 模块及 1077 项 CRC，22 个 EROFS 模块及 3012 项 CRC，173 个标签，关闭板级配置抽编 52 个对象。预编译 SukiSU 模块默认跳过符号及 CRC 审计。首包实机故障见上节，下文小米基线的待机结果不适用于本次构建。
+
+## `004e79dd025d` · Kiwi 系统 WoW 恢复时序实验
 
 - 基于 `5b80715884be`。旧故障样本中主机唤醒指示发送后约 293 ms 先报告 RDDM，随后 PMO 等待返回超时。该顺序无法确认断言起点。PCIe 的 `pld_exit_power_save()` 直接返回成功，启用 `HOST_WAKEUP_OVER_QMI` 会跳过 WMI，未提供实际 QMI 通知。
 - 将跳过 M3 的决定与 `disable_pc` 投票分开保存。增加调试开关，在退出 M3 并释放总线锁后、恢复 HDD 前可选等待 450 ms，以观察此时是否已上报 RDDM。等待同时推迟 HIF 和 PMO，无法单独证明 WMI 是触发源。主机测试覆盖 noirq 保存 PCI 状态及投票不被改写。
