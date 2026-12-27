@@ -5404,6 +5404,132 @@ out:
 	return ret;
 }
 
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+static bool vermeer_wow_probe;
+module_param(vermeer_wow_probe, bool, 0600);
+MODULE_PARM_DESC(vermeer_wow_probe, "Sample RC0 device EE and MHI state around system M3 exit");
+
+static bool vermeer_wow_hold;
+module_param(vermeer_wow_hold, bool, 0600);
+MODULE_PARM_DESC(vermeer_wow_hold, "With probe enabled, hold M3 for 450 ms after L1 exit");
+
+static bool vermeer_wow_db;
+module_param(vermeer_wow_db, bool, 0600);
+MODULE_PARM_DESC(vermeer_wow_db, "Trace RC0 MHI doorbell order during system M0 resume");
+
+/* MHI CHDBOFF and ERDBOFF are read during normal controller init.
+ * Record only the committing low word's category, never DMA addresses.
+ * Caller holds vermeer_mhi_io_lock. Kiwi has fewer than 128 channels.
+ */
+enum { DB_EVENT = 128, DB_CMD = 240, DB_WAKE_ON, DB_WAKE_OFF };
+
+static void cnss_rc0_db_io(struct cnss_pci_data *priv, struct mhi_controller *ctrl,
+			   void __iomem *addr, u32 value, bool write)
+{
+	unsigned long off = (unsigned long)addr - (unsigned long)ctrl->regs;
+	u32 id;
+
+	if (!write) {
+		if (off == 0x18)
+			priv->vermeer_chdb = value;
+		else if (off == 0x20)
+			priv->vermeer_erdb = value;
+		return;
+	}
+	if (!priv->vermeer_db_active || (off & 7))
+		return;
+	if (addr == ctrl->wake_db)
+		id = value ? DB_WAKE_ON : DB_WAKE_OFF;
+	else if (off == 0x70)
+		id = DB_CMD;
+	else if (priv->vermeer_erdb && off - priv->vermeer_erdb < ctrl->total_ev_rings * 8)
+		id = DB_EVENT + (off - priv->vermeer_erdb) / 8;
+	else if (priv->vermeer_chdb && off - priv->vermeer_chdb < ctrl->max_chan * 8)
+		id = (off - priv->vermeer_chdb) / 8;
+	else
+		return;
+
+	if (priv->vermeer_db_count < ARRAY_SIZE(priv->vermeer_db_seq))
+		priv->vermeer_db_seq[priv->vermeer_db_count++] = id;
+	else
+		priv->vermeer_db_count = ARRAY_SIZE(priv->vermeer_db_seq) + 1;
+}
+
+static void cnss_rc0_db_trace(struct cnss_pci_data *priv, bool start)
+{
+	unsigned long flags;
+	char buf[176];
+	int i, n = 0;
+	u8 id;
+
+	raw_spin_lock_irqsave(&priv->vermeer_mhi_io_lock, flags);
+	priv->vermeer_db_active = start;
+	if (start)
+		priv->vermeer_db_count = 0;
+	raw_spin_unlock_irqrestore(&priv->vermeer_mhi_io_lock, flags);
+	if (start)
+		return;
+
+	/* bus_lock excludes a new trace until this report is complete. */
+	for (i = 0; i < priv->vermeer_db_count && i < ARRAY_SIZE(priv->vermeer_db_seq); i++) {
+		id = priv->vermeer_db_seq[i];
+		if (id >= DB_CMD)
+			n += scnprintf(buf + n, sizeof(buf) - n, " %s",
+				       id == DB_CMD ? "CMD" : id == DB_WAKE_ON ? "W+" : "W-");
+		else
+			n += scnprintf(buf + n, sizeof(buf) - n, " %c%u",
+				       id >= DB_EVENT ? 'E' : 'C', id % DB_EVENT);
+	}
+	cnss_pr_info("WoW DB mapped=%d/%d:%s%s\n",
+		     !!priv->vermeer_chdb, !!priv->vermeer_erdb, n ? buf : " none",
+		     priv->vermeer_db_count > i ? " ..." : "");
+}
+
+static bool vermeer_wow_l1_hold;
+module_param(vermeer_wow_l1_hold, bool, 0600);
+MODULE_PARM_DESC(vermeer_wow_l1_hold, "Keep L1 inhibited for 900 ms after system M0");
+
+static bool vermeer_wow_vote;
+module_param(vermeer_wow_vote, bool, 0600);
+MODULE_PARM_DESC(vermeer_wow_vote, "During L1 hold, retain MHI wake for the first 450 ms");
+
+/* M3 accepts a reference without ringing the wake doorbell. The M0
+ * transition asserts it and its normal put leaves our reference intact.
+ */
+static void cnss_rc0_wow_vote(struct mhi_controller *ctrl, bool get)
+{
+	read_lock_bh(&ctrl->pm_lock);
+	if (get)
+		ctrl->wake_get(ctrl, false);
+	else
+		ctrl->wake_put(ctrl, false);
+	read_unlock_bh(&ctrl->pm_lock);
+}
+
+static void cnss_rc0_wow_wait(struct mhi_controller *ctrl, bool vote)
+{
+	cnss_pr_info("WoW L1 hold start: refs=%d wake=%d\n",
+		     atomic_read(&ctrl->dev_wake), READ_ONCE(ctrl->wake_set));
+	msleep(450);
+	if (vote)
+		cnss_rc0_wow_vote(ctrl, false);
+	cnss_pr_info("WoW L1 midpoint: vote=%d refs=%d wake=%d\n",
+		     vote, atomic_read(&ctrl->dev_wake), READ_ONCE(ctrl->wake_set));
+	msleep(450);
+	cnss_pr_info("WoW calling L1 restore\n");
+}
+
+/* Only inside the existing RC0 wake transaction with the BAR gate open. */
+static void cnss_rc0_sample_m3(struct mhi_controller *ctrl, const char *phase)
+{
+	enum mhi_ee_type ee = mhi_get_exec_env(ctrl);
+	enum mhi_state state = mhi_get_mhi_state(ctrl);
+
+	cnss_pr_info("WoW %s: device ee=%u state=%#x host ee=%u state=%#x\n",
+		     phase, ee, state, READ_ONCE(ctrl->ee), READ_ONCE(ctrl->dev_state));
+}
+#endif
+
 int cnss_pci_resume_bus(struct cnss_pci_data *pci_priv)
 {
 	struct pci_dev *pci_dev = pci_priv->pci_dev;
@@ -5416,6 +5542,9 @@ int cnss_pci_resume_bus(struct cnss_pci_data *pci_priv)
 	if (pci_priv->vermeer_rc0) {
 		struct vermeer_pcie_wake wake;
 		struct mhi_controller *ctrl = pci_priv->mhi_ctrl;
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+		bool probe, hold_l1, vote, trace_db;
+#endif
 
 		lockdep_assert_held(&pci_priv->bus_lock);
 		if (test_bit(CNSS_MHI_POWERING_OFF, &pci_priv->mhi_state))
@@ -5442,8 +5571,48 @@ int cnss_pci_resume_bus(struct cnss_pci_data *pci_priv)
 			goto unlock_mhi;
 
 		cnss_rc0_mhi_window(pci_priv, true);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+		probe = READ_ONCE(vermeer_wow_probe) &&
+			test_bit(CNSS_IN_SUSPEND_RESUME, &pci_priv->plat_priv->driver_state);
+		if (probe) {
+			cnss_rc0_sample_m3(ctrl, "after L1");
+			if (READ_ONCE(vermeer_wow_hold)) {
+				/* Keep L1 inhibited and serialize PM, but deny BAR
+				 * access to other callers throughout the hold.
+				 */
+				cnss_rc0_mhi_window(pci_priv, false);
+				msleep(450);
+				if (cnss_rc0_inaccessible(pci_priv)) {
+					ret = -ENOLINK;
+					goto end_wake;
+				}
+				cnss_rc0_mhi_window(pci_priv, true);
+				cnss_rc0_sample_m3(ctrl, "before M0");
+			}
+		}
+		trace_db = probe && READ_ONCE(vermeer_wow_db);
+		if (trace_db)
+			cnss_rc0_db_trace(pci_priv, true);
+		hold_l1 = probe && READ_ONCE(vermeer_wow_l1_hold);
+		vote = hold_l1 && READ_ONCE(vermeer_wow_vote);
+		if (vote)
+			cnss_rc0_wow_vote(ctrl, true);
+#endif
 		ret = cnss_pci_set_mhi_state(pci_priv, CNSS_MHI_RESUME);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+		if (probe && !ret)
+			cnss_rc0_sample_m3(ctrl, "after M0");
+#endif
 		cnss_rc0_mhi_window(pci_priv, false);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+		if (hold_l1 && !ret)
+			cnss_rc0_wow_wait(ctrl, vote);
+		else if (vote)
+			cnss_rc0_wow_vote(ctrl, false);
+		if (trace_db)
+			cnss_rc0_db_trace(pci_priv, false);
+end_wake:
+#endif
 		vermeer_pcie_mhi_end(&wake);
 unlock_mhi:
 		mutex_unlock(&ctrl->pm_mutex);
@@ -5516,6 +5685,16 @@ static bool cnss_rc0_isolated_idle(struct cnss_pci_data *priv)
 	       !timer_pending(&priv->boot_debug_timer) &&
 	       vermeer_pcie_reset_isolated(priv->pci_dev);
 }
+
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+static bool vermeer_wow_m3;
+module_param(vermeer_wow_m3, bool, 0600);
+MODULE_PARM_DESC(vermeer_wow_m3, "Test RC0 system WoW with MHI M3");
+
+static bool vermeer_wow_delay;
+module_param(vermeer_wow_delay, bool, 0600);
+MODULE_PARM_DESC(vermeer_wow_delay, "Wait 450 ms after RC0 M3 before host resume");
+#endif
 
 static int cnss_pci_suspend(struct device *dev)
 {
@@ -5619,10 +5798,13 @@ static int cnss_pci_suspend(struct device *dev)
 	if (ret)
 		goto clear_flag;
 
-	/* Vermeer: keep MHI in M0 during system WoW (skip CNSS_MHI_SUSPEND) */
-	if (pci_priv->vermeer_rc0)
-		pci_priv->disable_pc = true;
-	if (!pci_priv->disable_pc) {
+	/* Latch the system WoW choice without changing the driver's PC vote. */
+	pci_priv->vermeer_skip_m3 = pci_priv->vermeer_rc0;
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	if (READ_ONCE(vermeer_wow_m3))
+		pci_priv->vermeer_skip_m3 = false;
+#endif
+	if (!pci_priv->disable_pc && !pci_priv->vermeer_skip_m3) {
 		mutex_lock(&pci_priv->bus_lock);
 		if (pci_priv->vermeer_rc0)
 			vermeer_pm_mark(VERMEER_PM_M3_ENTER);
@@ -5668,12 +5850,16 @@ static int cnss_pci_resume(struct device *dev)
 	struct pci_dev *pci_dev = to_pci_dev(dev);
 	struct cnss_pci_data *pci_priv = cnss_get_pci_priv(pci_dev);
 	struct cnss_plat_data *plat_priv;
+	bool skip_m3;
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	bool delay;
+#endif
 
 	if (!pci_priv)
 		goto out;
 
-	if (pci_priv->vermeer_rc0)
-		pci_priv->disable_pc = false;
+	skip_m3 = pci_priv->vermeer_skip_m3;
+	pci_priv->vermeer_skip_m3 = false;
 
 	if (pci_priv->vermeer_isolated_sleep) {
 		mutex_lock(&pci_priv->bus_lock);
@@ -5705,12 +5891,25 @@ static int cnss_pci_resume(struct device *dev)
 	if (!cnss_is_device_powered_on(pci_priv->plat_priv))
 		goto out;
 
-	if (!pci_priv->disable_pc) {
+	if (!pci_priv->disable_pc && !skip_m3) {
 		mutex_lock(&pci_priv->bus_lock);
 		if (pci_priv->vermeer_rc0)
 			vermeer_pm_mark(VERMEER_PM_M3_EXIT);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+		delay = pci_priv->vermeer_rc0 &&
+			test_bit(CNSS_MHI_SUSPEND, &pci_priv->mhi_state) &&
+			READ_ONCE(vermeer_wow_delay);
+#endif
 		ret = cnss_pci_resume_bus(pci_priv);
 		mutex_unlock(&pci_priv->bus_lock);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+		if (!ret && delay) {
+			cnss_pr_info("WoW M3 resumed, delaying host resume 450 ms\n");
+			msleep(450);
+			cnss_pr_info("WoW host resume, driver state 0x%lx\n",
+				     plat_priv->driver_state);
+		}
+#endif
 		if (ret)
 			goto finish;
 	}
@@ -5822,7 +6021,8 @@ static int cnss_pci_suspend_noirq(struct device *dev)
 	    driver_ops && driver_ops->suspend_noirq)
 		ret = driver_ops->suspend_noirq(pci_dev);
 
-	if (pci_priv->disable_pc && !pci_dev->state_saved &&
+	if ((pci_priv->disable_pc || pci_priv->vermeer_skip_m3) &&
+	    !pci_dev->state_saved &&
 	    !pci_priv->plat_priv->use_pm_domain)
 		pci_save_state(pci_dev);
 
@@ -9462,6 +9662,10 @@ static int cnss_mhi_reg_io(struct cnss_pci_data *priv,
 		writel_relaxed(*value, addr);
 	else
 		*value = readl_relaxed(addr);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	if (rc0)
+		cnss_rc0_db_io(priv, ctrl, addr, *value, write);
+#endif
 out:
 	if (rc0)
 		raw_spin_unlock_irqrestore(&priv->vermeer_mhi_io_lock, flags);

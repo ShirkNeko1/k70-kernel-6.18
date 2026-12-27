@@ -213,6 +213,12 @@ struct cnss_pci_data {
 	bool vermeer_m3_reported;
 	raw_spinlock_t vermeer_mhi_io_lock;
 	bool vermeer_mhi_waking;
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	u32 vermeer_chdb, vermeer_erdb;
+	bool vermeer_db_active;
+	u8 vermeer_db_count;
+	u8 vermeer_db_seq[32];
+#endif
 	bool vermeer_mhi_stopping;
 	bool vermeer_dma_pending;
 	bool vermeer_isolated_sleep;
@@ -227,6 +233,7 @@ struct cnss_pci_data {
 	struct vermeer_pcie_wake vermeer_l1_wake;
 #endif
 	bool vermeer_sync_pending;
+	bool vermeer_skip_m3;
 	struct mutex bus_lock; /* mutex for suspend and resume bus */
 	struct cnss_pci_debug_reg *debug_reg;
 	struct cnss_misc_reg *wcss_reg;
