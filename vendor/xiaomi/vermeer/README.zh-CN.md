@@ -2,7 +2,14 @@
 
 [项目构建指南](../../../README.zh-CN.md) · [维护规则](../../../AGENTS.md) · [模块构建清单](build/modules.mk) · [镜像构建规则](build/images.mk)
 
-本目录管理 Redmi K70 的外部模块和 Android 用户空间适配。默认 `GKI_DDK_COMPAT=1` 会为当前内核编译模块，更新厂商 EROFS 覆盖层，并把它放入配套启动镜像。板级内核代码集中在 [drivers/platform/xiaomi/vermeer](../../../drivers/platform/xiaomi/vermeer/)。
+本目录把 ROM 提供的固件、外部驱动、HAL 和启动配置组合为 Vermeer 的厂商覆盖层。内核中的设备策略见[平台驱动](../../../drivers/platform/xiaomi/vermeer/)。构建从仓库根目录发起，默认 `GKI_DDK_COMPAT=1`。
+
+| 检查对象 | 先查什么 |
+| --- | --- |
+| 外部模块 | [模块规则](build/modules.mk)中的依赖顺序、当轮 Module.symvers 和下方 22 个模块的来源 |
+| 覆盖层 | [镜像规则](build/images.mk)、EROFS 标签、模块路径和 init 加载顺序 |
+| Recovery 安装包 | [AnyKernel3](anykernel/README.md) 的槽位检查、载荷摘要和回退条件 |
+| HAL 或待机回归 | 下方服务验证清单、[采集脚本](scripts/README.zh-CN.md)和[Kiwi 诊断](kiwi-fast-pm.zh-CN.md) |
 
 ## 构建与核验
 
@@ -10,8 +17,8 @@
 
 ```bash
 ROM=/path/to/vermeer-full-ota.zip
-OUT=out/os402
-args=(ROM_ZIP="$ROM" OUT_DIR="$OUT" KBUILD_BUILD_VERSION=v1)
+OUT=out/os402-debug
+args=(ROM_ZIP="$ROM" OUT_DIR="$OUT")
 make -f build.mk -j"$(nproc)" "${args[@]}"
 make -f build.mk "${args[@]}" verify-boot verify-modules
 ```
@@ -45,6 +52,21 @@ IPA 安装到 `/ipa_modules`，相机与多媒体模块安装到 `/camera_module
 历史 IPA 输入来自 [LineageOS SM8550 modules](https://github.com/LineageOS/android_kernel_xiaomi_sm8550-modules/tree/92a9fde479d3262da080cfd28bab0775b0da500a) 与 [MiCode Vermeer](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/tree/53ef33eacdc4f7ac737451e4cfc91963d59e3956)。相机组源自早期 #267 构建源码，#270 r4 使用该组模块。[历史清单](reference/release-modules.tsv) 保留 6.18.32 的文件、依赖和哈希，当前发布以本轮符号表和 EROFS 回读结果为准。
 
 ### Kiwi v2
+
+7 个 WLAN 模块包含在 22 个发布模块中。构建参数默认 `VERMEER_KIWI_MODE1=0`。诊断包另建目录，沿用同一 ROM、构建号和调试开关执行镜像校验。验证时区分内核中的 RC0 参数、CNSS 挂起策略和 Kiwi 固件上报，三者分别记录。系统进入 s2idle 后，以 WAKE# 中断、RTC 和电源键记录判断唤醒来源，随后再关联 WMI 事件。
+
+
+调试版用 KiwiRefs 对照 HIF 停止、CNSS 投票和 MHI 队列。恢复遇到 PRE_DETECT_QUIET 时检查 KiwiLink 的稳定失联判定及 PERST 后验证，详见[时钟对照与恢复诊断](kiwi-fast-pm.zh-CN.md#v10-时钟对照与恢复诊断)。
+
+调试版可按时间对齐 KiwiCoex 的蓝牙日志关闭、HCI 复位、版本查询与 RDDM 回调，并核对 WAKE# 的运行时电源状态。运行时 M3 发生故障时，恢复工作线程在链路可访问且系统未挂起时只读 BHI 执行环境和 BHIe 接收状态，轮询窗口为 500 ms，不主动请求 M0。
+
+Vermeer RC0 的 LINK_DOWN 可与 RDDM 共用一次自动恢复机会。失联时先用根端本地状态确认链路丢失，保持旧映射并用 PERST 尝试恢复配置访问，详见 [隔离条件](kiwi-fast-pm.zh-CN.md#v9-链路失联与独立恢复)。
+
+Vermeer RC0 的一次性自动恢复在主机停机、MHI 关闭和 DMA 停止复核后请求端点复位。缺少转储或 ELF 生成失败不阻断复位，停止 DMA 失败则中止恢复。RC0 保持 PERST 有效并确认链路断开，PCI 电源控制器借用原有 wlan 描述符释放并重新申请 WLAN 投票。pwrseq 通过引用计数保留蓝牙持有的共享单元。复位期间禁止总线主控，重新训练后校验 PCI 配置与 BAR，待 MHI 上下文与转储缓冲区就绪且执行环境为 PBL，才允许总线主控并启动 MHI。复位或训练失败会停止恢复，可能留下隔离的端点。不得单独替换不同轮次的 cnss2.ko。
+
+使用本地 ELF 转储路径时，由 pwrseq 管理的 Kiwi 在自动恢复期间将独立的固件转储副本交给 devcoredump，随后继续恢复。请及时保存 devcd 数据，旧转储未释放时新副本可能被丢弃。主机转储仍按原路径等待。
+
+模式 1 调试镜像使用 `VERMEER_DEBUG=1 VERMEER_KIWI_MODE1=1`，同时编入 Kiwi 发送和唤醒诊断以及内核保留区校验。使用同一轮的 boot 和 vendor_boot，具体字段见[中文构建指南](../../../README.zh-CN.md#wi-fi-启动与待机)。原 256 KiB 区域末尾的 16 字节用于启动标记、反码及阶段确认，新 panic 载荷上限相应减少 16 字节。恢复旧版满长记录时先还原启动时暂存的末尾字节，再检查原 CRC。
 
 [OnePlusOSS SM8975](https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8975/tree/b1a6ffbfd3a9feebc904fcbfbfd1226d2cd2b437/vendor/qcom/opensource/wlan)（分支 `oneplus/sm8975_c_17.0_oneplus_16`，固定提交 `b1a6ffbfd3a9feebc904fcbfbfd1226d2cd2b437`） 提供 platform、qcacld-3.0、qca-wifi-host-cmn、fw-api/fw 和 fw-api/hw/kiwi/v2。保留官方 api、cmn 相对链接，使用 Kbuild，不导入 Bazel 文件。用同一组构建参数执行 `make -f build.mk wlan` 会先构建平台模块。打包后由 `vendor_modprobe.sh vermeer-wlan` 依次加载 `/wlan_modules` 下的七个模块。Android 默认在 `vendor.all.modules.ready=1` 后启动，Skyward 等待固件目录就绪。
 

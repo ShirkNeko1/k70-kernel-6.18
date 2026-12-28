@@ -2,9 +2,15 @@
 
 [English](README.md) · [维护规则](AGENTS.md) · [变更历史](HISTORY.zh-CN.md) · [外部模块与 HAL](vendor/xiaomi/vermeer/README.zh-CN.md) · [板级配置](arch/arm64/configs/vermeer/) · [平台驱动](drivers/platform/xiaomi/vermeer/)
 
-本项目将 Redmi K70 的 SM8550（Kalama）平台适配移植到 [Android Common Kernel 6.18.70](https://android.googlesource.com/kernel/common/+/8591b9b10dc02509971fa67932853ada7342e29a)。主要验证输入为国行官方全量 OTA `OS4.0.2.0.XNKCNXM`。内核采用 4 KiB 页面，Android 17 KMI 代数为 6。
+本仓库为 Redmi K70（SM8550，Kalama）提供 Android 17 的 4 KiB 内核和配套厂商覆盖层。基线为 [ACK 6.18.70](https://android.googlesource.com/kernel/common/+/8591b9b10dc02509971fa67932853ada7342e29a)，KMI 代数 6。参考输入为国行官方全量 OTA `OS4.0.2.0.XNKCNXM`。
 
-**使用前请核对 ROM、目标槽和三份启动镜像的来源。** 编译及镜像校验无法确认实机启动、解密或 OTA 合并结果。请按第 6 节逐项验证。
+**先核对 ROM、目标槽和备份。** 每轮构建的三份启动镜像、模块与系统必须匹配。主机校验覆盖布局与内容，启动、解密、OTA 合并和功耗需分别实测。
+
+| 目的 | 入口 |
+| --- | --- |
+| 生成可安装包 | 第 1 节选择构建模式，第 2 节核对输入，第 3 节检查 A/B 和恢复条件 |
+| 查启动和模块问题 | 第 4 节检查日志权限，第 5 节核验源码和生效配置 |
+| 查息屏、联网或显示异常 | 第 6 节按设备功能排查，另见 [Kiwi 休眠诊断](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md)和[脚本用法](vendor/xiaomi/vermeer/scripts/README.zh-CN.md) |
 
 ## 1. 从官方全量 OTA 构建
 
@@ -12,24 +18,24 @@
 
 - 安装 GNU Make、Git、主机 C 编译器、`bc`、`bison`、`flex`、OpenSSL 与 ELF 开发库、`pahole`、`dtc`、`libfdt.so.1`、`lz4` 和 `kmod`。内核通用依赖见 [Linux 构建要求](Documentation/process/changes.rst)。
 - 官方全量 OTA 需要 Python 3.11 或更新版本。线刷 ZIP 需要带 `compression.zstd` 的 Python 3.14 或更新版本。打包与验证依赖 [EROFS 工具](tools/erofs/README.md)。
-- [工具链配置](vendor/xiaomi/vermeer/build/toolchain.mk) 通过 `build.config.constants` 读取 [ACK 版本定义](bazel/constants.scl)。优先使用 `$HOME/toolchains/clang-r596125/bin`，本次验证使用 Android Clang 22.0.2。可指定 `TOOLCHAIN_ROOT`。若找不到受支持的 Clang，构建会尝试从 AOSP 下载。缺少 EROFS 工具时可能调用 `apt-get`。
+- [工具链配置](vendor/xiaomi/vermeer/build/toolchain.mk) 通过 `build.config.constants` 读取 [ACK 版本定义](bazel/constants.scl)。优先使用 `$HOME/toolchains/clang-r596125/bin`。可指定 `TOOLCHAIN_ROOT`。若找不到受支持的 Clang，构建会尝试从 AOSP 下载。缺少 EROFS 工具时可能调用 `apt-get`。
 
-在仓库根目录执行。示例显式指定构建号 `v1`，不同 ROM、构建号和调试模式使用独立输出目录。
+在仓库根目录执行。设备入口是 [build.mk](build.mk)。示例使用默认构建号 `v2`。自定义构建号时把 `KBUILD_BUILD_VERSION` 放进同一组参数，并为每个 ROM、版本和模式分配独立目录。
 
 ```bash
 ROM=/mnt/d/Download/vermeer-ota_full-OS4.0.2.0.XNKCNXM-user-17.0-089177a947.zip
-OUT=out/os402-v1
-args=(ROM_ZIP="$ROM" OUT_DIR="$OUT" KBUILD_BUILD_VERSION=v1)
+OUT=out/os402-debug
+args=(ROM_ZIP="$ROM" OUT_DIR="$OUT")
 make -f build.mk check-vermeer
 make -f build.mk -j"$(nproc)" "${args[@]}"
 make -f build.mk "${args[@]}" verify-boot verify-modules
-make -f build.mk -j"$(nproc)" OUT_DIR="$OUT" check-board-off
+make -f build.mk -j"$(nproc)" "${args[@]}" check-board-off
 (cd "$OUT" && sha256sum boot.img vendor_boot.img init_boot.img)
 ```
 
 [build.mk](build.mk) 是设备入口。根 `Makefile` 保持 ACK 的 Kbuild 行为。`./build.sh "${args[@]}"` 可替代完整构建命令，默认把日志写入 `build.log`，可设置 `BUILD_LOG` 和 `JOBS`。
 
-普通版和调试版默认使用 Clang ThinLTO（`LTO=thin`），实机启动待验证。需要关闭时使用 `./build.sh --release LTO=none OUT_DIR=out/release-none ROM_ZIP="$ROM"`，校验时沿用这些参数。两种模式使用独立输出目录，分别重建内核、模块和三份启动镜像。ThinLTO 会让模块符号版本工具从 `gendwarfksyms` 切换为 `genksyms`，不要混用两轮的模块或覆盖层。
+普通版和调试版默认使用 Clang ThinLTO（`LTO=thin`）。需要关闭时使用 `./build.sh --release LTO=none OUT_DIR=out/release-none ROM_ZIP="$ROM"`，校验时沿用这些参数。两种模式使用独立输出目录，分别重建内核、模块和三份启动镜像。ThinLTO 会让模块符号版本工具从 `gendwarfksyms` 切换为 `genksyms`，不要混用两轮的模块或覆盖层。
 
 在终端执行 `./build.sh` 或 `./build.sh ROM_ZIP="$ROM"`，回车或输入 `1` 默认选择调试版（`out/debug`），输入 `2` 选择普通版（`out/release`），这两项各生成无模块和带 SukiSU 的两个 AK3 包。输入 `3` 或 `4` 分别只构建带 SukiSU 的调试版和普通版，输入 `q` 取消。调试版开启 `VERMEER_DEBUG`、`VERMEER_KASAN=1`，拆分模式还开启 `VERMEER_BOOT_LOG`；普通版将三项设为 0。显式指定的 `OUT_DIR` 和调试开关优先。直接调用 `make -f build.mk` 时默认也为调试版：`VERMEER_DEBUG=1`、拆分模式 `VERMEER_BOOT_LOG=1`、`VERMEER_KASAN=1`；独立布局（`ROM_DIR= VENDOR_BOOT_BASE=`）默认 `VERMEER_BOOT_LOG=0`。
 
@@ -158,7 +164,7 @@ make -f build.mk adb-unroot ADB=adb.exe
 `VERMEER_DEBUG`、`VERMEER_BOOT_LOG`（拆分版）和 `VERMEER_KASAN` 默认均为 `1`，直接构建即诊断版；需要普通版时显式设为 `0`（`./build.sh --release` 会全部设为 0）。诊断版与普通版分目录保存，避免错配。通过上面的 `ROM` 变量构建诊断版。
 
 ```bash
-args=(ROM_ZIP="$ROM" OUT_DIR=out/os402-debug KBUILD_BUILD_VERSION=v1 VERMEER_DEBUG=1 VERMEER_BOOT_LOG=1)
+args=(ROM_ZIP="$ROM" OUT_DIR=out/os402-debug VERMEER_DEBUG=1 VERMEER_BOOT_LOG=1)
 make -f build.mk -j"$(nproc)" "${args[@]}"
 make -f build.mk "${args[@]}" verify-boot verify-modules
 ```
@@ -190,7 +196,7 @@ ACK=5286e61c8c8e87c6ba1116c7b70bfe55185b71e4
 git diff --stat "$ACK" -- arch/arm64/configs drivers/platform/xiaomi vendor/xiaomi/vermeer
 ```
 
-[config.mk](vendor/xiaomi/vermeer/build/config.mk) 从原版 [gki_defconfig](arch/arm64/configs/gki_defconfig) 开始，只合并下表列出的 [九个片段](arch/arm64/configs/vermeer/)。[config.py](vendor/xiaomi/vermeer/scripts/config.py) 拒绝片段间的重复设置，并检查 `olddefconfig` 是否兑现请求。排查时比较 `OUT_DIR/vermeer.requested` 与 `OUT_DIR/.config`。调试、启动布局和 DDK 参数由构建模式决定。
+[config.mk](vendor/xiaomi/vermeer/build/config.mk) 从原版 [gki_defconfig](arch/arm64/configs/gki_defconfig) 开始，只合并下表列出的 [十个片段](arch/arm64/configs/vermeer/)。[config.py](vendor/xiaomi/vermeer/scripts/config.py) 拒绝片段间的重复设置，并检查 `olddefconfig` 是否兑现请求。排查时比较 `OUT_DIR/vermeer.requested` 与 `OUT_DIR/.config`。调试、启动布局和 DDK 参数由构建模式决定。
 
 | 片段 | 负责的配置 |
 | --- | --- |
@@ -203,6 +209,7 @@ git diff --stat "$ACK" -- arch/arm64/configs drivers/platform/xiaomi vendor/xiao
 | `input.config` | Goodix 触控和指纹、按键、红外发射和触觉反馈 |
 | `audio.config` | LPASS、SoundWire、WCD938x、AW88261 和声卡 |
 | `media.config` | DRM、N11 面板、GPU、DMA-BUF、CAMSS 和相机传感器 |
+| `droidspace.config` | 容器命名空间、IPC、虚拟网络及 netfilter 扩展 |
 
 设备专用选项集中在 [平台 Kconfig](drivers/platform/xiaomi/vermeer/Kconfig)。电池和 NFC 各有独立开关。C 版 ashmem 与 WALT 受板级配置约束。默认 `GKI_DDK_COMPAT=1` 使用 `6.18.70-android17-6-4k-vermeer-<构建号>`，编译开启硬件标签 KASAN 和 KCFI 整数归一化；运行时 KASAN 由构建模式决定，默认调试版内置命令行附加 `kasan=on kasan.mode=sync`，普通版附加 `kasan=off`，ABL 传入的 `kasan=*` 参数会被 `boot.c` 过滤。默认 `LOG_BUF_SHIFT=21`，增大日志环可能超出 boot 大小限制。`GKI_DDK_COMPAT=0` 沿用旧覆盖层和历史版本后缀，跳过发布模块重建，不能用于验证本轮 22 个模块的兼容性。
 
@@ -299,6 +306,21 @@ adb shell cat /sys/class/mi_display/disp-DSI-0/doze_brightness
 
 ### 休眠、USB 唤醒与串口
 
+采样前先核对正在运行的内核和已加载模块。ZIP 文件名、安装回执和当前启动版本可能不同。调试系统授权后只读检查以下项目。
+
+```sh
+uname -r
+getprop ro.build.version.incremental
+getprop ro.boot.slot_suffix
+cat /sys/power/suspend_stats/success /sys/power/suspend_stats/fail
+grep ' debugfs ' /proc/mounts
+cat /sys/kernel/debug/qcom_stats/vermeer_sleep
+```
+
+若文件不存在，先查版本、调试配置和当前进程的 debugfs 挂载视图。缺失值不能记作零。拔线前后分别保存统计，比较同次启动的计数增量。用 `K70XO` 对照进入 s2idle 时 USB 时钟的 direct、boot_hold 和 incomplete。boot_hold 反映时钟框架的启动引用，不能单凭该标记判定 USB 仍在传输或强制关钟。
+
+DWC3 的 `dr_mode=otg` 支持角色切换，`role-switch-default-mode=peripheral` 只指定初始角色。当前 GCC 交接条件检查的是 `dr_mode`。分析 cfg_noc、core、iface、mock_utmi 时同时核对设备树和驱动条件，保留 OTG、拔线唤醒和重插 ADB 的验证覆盖。
+
 默认 `mem_sleep_default=s2idle`。PSCI `deep` 有卡死重启风险，长时待机功耗需单独测量。用 `/sys/power/mem_sleep` 查看当前模式。DWC3 在已配置的 USB 数据会话中保留连接和唤醒中断。FunctionFS 的 adb 端点完成非空传输后提供 2 秒唤醒保护，每 500 ms 检查一次可续期的子进程和 USB 在线状态。空读和闲置 PTY 不续期。无线 ADB 离线不能单独证明系统卡死。
 
 Vermeer 默认内建 `CONFIG_INTERCONNECT_QCOM_BCM_VOTER_VERMEER=y`。`bcm-voter-vermeer` 在 `core_initcall` 阶段先于 `qnoc-sm8550` 注册回调，仅匹配 `xiaomi,vermeer`。内建时使用 `bcm_voter_vermeer.` 前缀，启动后可查看 `/sys/module/bcm_voter_vermeer/parameters/`。四个布尔参数默认均为 0，内建模块权限为 `0655`，root 可在运行时读写。
@@ -318,13 +340,56 @@ Vermeer 默认内建 `CONFIG_INTERCONNECT_QCOM_BCM_VOTER_VERMEER=y`。`bcm-voter
 
 ### Wi-Fi 启动与待机
 
+| 对照项 | 常规值 | 核对位置 |
+| --- | --- | --- |
+| Kiwi 专用诊断包 | `VERMEER_KIWI_MODE1=0` | 构建参数 |
+| 快速挂起、普通 M3、L1SS 实验 | `vermeer_wow_fast=N`、`vermeer_wow_m3=N`、`vermeer_l1ss=N` | `/sys/module/cnss2/parameters/` |
+| RC0 时钟与握手实验 | `keep_mask=0`、`keep_clocks=N`、`enable_first=N` | `/sys/module/pcie_qcom_vermeer/parameters/` |
+| WMI 诊断 | `vermeer_wow_wmi=N` | `/sys/module/kiwi_v2/parameters/` |
+
+表中为源码初值。普通版可以没有调试节点。实验结束后核对原始值和本轮启用的跟踪项，不能把构建默认值当作实机读数。
+
 使用默认 DDK 构建。外部 CNSS 和 Kiwi v2 依赖本轮内核，保留内建 cfg80211、mac80211 和 WCN 共享供电，关闭 ath12k。旧覆盖层不含这套模块。默认使用国行固件，其他地区的板文件覆盖方式见[板级说明](vendor/xiaomi/vermeer/README.zh-CN.md)。
+
+仅排查 Kiwi 省电故障时，用独立目录构建模式 1 专用调试包。按第 1 节设置 `ROM`，运行 `./build.sh --debug --sukisu VERMEER_KIWI_MODE1=1 OUT_DIR=out/mode1-v2 ROM_ZIP="$ROM"`。校验沿用该开关。默认值为 0，普通版禁止启用。专用包在 PMO 初始化时覆盖 INI，选择 WoW 指示并走原有事件注册路径。M3 仍默认关闭。不要用热重载 Kiwi 的方式切换模式。
+
+在内核日志查看 `KiwiPwrFail PMO mode=1`，它只确认主机配置。收到 WMI 事件 `0x4015` 时，限速打印原因及按低位到高位排列的四个 32 位投票字。专用包的 `/sys/module/kiwi_v2/parameters/vermeer_pwr_fail_log` 初值为 Y，写 N 只停止事件打印。用 `python3 vendor/xiaomi/vermeer/scripts/decode_kiwi_votes.py < kernel.log` 解码。原因 0 表示协议层阻止休眠，1 表示硬件省电失败，2 至 4 分别表示 CSS、MAC0、MAC1 锁定。模块名以随附固件接口头文件为准，需核对实际固件版本。未见事件不能证明已休眠。
+
+Kiwi 自动恢复时，先看 `Kiwi runtime M3 RDDM collection ret=`，返回 0 表示硬件报告传输完成，另查 devcoredump 发布结果。出现 `Kiwi dump unavailable` 后仍会尝试停止 DMA。依次检查 `Kiwi RDDM WLAN reset returned`、`Kiwi restart PBL verified, DMA enabled`、MHI POWER_ON、FW_READY 和主机重新初始化。复位返回 0 仅表示 PCI 配置和 BAR 已恢复，仍需确认网络与蓝牙连接。此版 CNSS 依赖新增内核符号，必须使用同轮内核与模块。
+
+模式 1 调试版在系统 WoW 启用命令前重发 SoC 参数。检查 `KiwiMode1 pre-wow` 的参数 0x99、值 1 和返回码。成功只说明主机提交成功，固件实际值仍需另行核对。重发失败时返回错误并取消本次 WoW 命令。运行时省电和 WoW 单元测试跳过重发。
+
+模式 1 的 `KiwiMode1 ingress` 在 WMI 分发前限速记录 `0x4015`，`handler=0` 表示查找时没有处理函数，`handler=1` 仅表示查找成功。启用 TWT 支持时，`KiwiMode1 twt` 单独限速记录会话增删、暂停、恢复完成事件及通知的编号，不包含会话内容。二者独立于 WMA 层的 `vermeer_pwr_fail_log`。解码器的 `bitmap-zero` 表示四个投票字均为零，无法据此排除阻止休眠的模块。
 
 先检查 `/sys/module/cnss2`、`/sys/module/kiwi_v2`、`/dev/wlan` 和 wlan0。启动失败时按加载顺序检查模块、固件挂载和第一条 CNSS、QMI、MHI 或 PCIe 报错。HAL 通过控制节点请求 ON，非阻塞请求遇到空闲关机或恢复时可重试。不要重复插入已加载的模块。
 
+同一专用包还打印 `KiwiMode1`。启动时检查 `tx` 中的命令号（单条 `0x4003`、批量 `0x1d01f`）、`param=0x99 value=1` 和返回值。`ret=0` 只表示主机发送接口返回成功。对照 `gate` 的 BMPS/IMPS、`suspend` 的回调与动态掩码、`wake` 的实际请求。`bit33=1` 时 `add=1` 为启用，`add=0` 为清除；`bit33=0` 表示该命令未涉及此位。动态配置只在系统 WoW 路径执行。`rx event=0x13001` 显示唤醒原因，本版固件接口中的原因 46 表示 CHIP_POWER_FAILURE_DETECT。普通原因、低功耗查询与唤醒掩码日志有限速。上述诊断独立于 `vermeer_pwr_fail_log`。
+
+专用包在 `/sys/module/alt_pstore/parameters/` 下提供只读字段。先看 `previous_pm_state`，再对照 `previous_pm_raw`（上次阶段原始字）、`previous_pm_phase`（旧格式标签解析值）、`previous_pm_confirmed`（上次最后读回成功的阶段，0 表示未知）和 `pm_readback_failed`（本次启动以来是否有读回失败）。阶段编号见启动排障段落。仅 `valid` 表示标记、阶段、反码和确认值一致。`unconfirmed` 表示确认值不一致，`markers-zero` 仅表示检查的标记全零，`legacy-or-bad-cookie` 可能来自旧镜像或损坏，`phase-mismatch` 表示反码不一致，`bad-phase` 表示标签或阶段编号无效，`unmapped` 表示未建立映射。第一次从旧版启动不能据此判断复位是否保留内存。即使写后读回成功，也不能保证复位后 DDR 仍保留。
+
 分别测试冷启动、系统设置中重复开关 Wi-Fi、WPA2/WPA3 联网、热点、LFR3 跨 AP 漫游和蓝牙并用。确认漫游后的双向流量、地址和重连情况。拔掉 USB，分别测试未关联、联网无流量和接收消息时的多轮熄屏待机。对照前后启动 ID、`/sys/power/mem_sleep`、`/sys/power/suspend_stats/`、`/proc/interrupts` 的 `vermeer-wlan-wake`、唤醒源及电量。s2idle 成功次数不能单独证明平台已进入最深低功耗状态。
 
+在独立 tracefs 实例内选择 `mono`、启用 `options/record-tgid`，采集 `alarmtimer` 组、`power:suspend_resume` 和 IRQ 21 的 `irq:irq_handler_entry`。用 `python3 vendor/xiaomi/vermeer/scripts/decode_kiwi_rtc.py trace` 对照挂起选中和实际到期的闹钟，输出设置线程及 TGID。设置者可能是代应用调度的系统服务。时间不匹配、开始记录缺失或多个闹钟同刻触发时不作唯一归属。无需打开 WoW M3。
+
+开启既有 WMI 跟踪后，`wlan:vermeer_wmi` 的 `htc_nack` 在 result 中记录 HTC 元数据原因码（0 未知，7 漫游），`wow_request` 和 `wow_reject` 用 id 标明挂起类型，base 为 flags。`wake_reason` 和 `roam_event` 的 result 是原因码，前者 base、后者 id 为 vdev。`fw_wow` 的 id 对应固件字典，base 是固件原始时间字段之和。仅解析已验证格式的线性前缀，须核对同版 data20.msc，缺少事件不能排除持锁。用同一跟踪时钟比较 MHI、CE、WMI 及 IRQ，勿跨 printk 和 ftrace 直接相减。
+
+调试版可按 [链路失联与独立恢复](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#v9-链路失联与独立恢复) 检查 RC0 时钟交接、DMA 隔离、共享供电和 timerfd 释放。
+
+调试版通过 [休眠诊断说明](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#v8-休眠诊断) 关联 timerfd 唤醒、WLAN 挂起拒绝、LPASS 命令和固件清醒计数。跟踪事件默认关闭。
+
+RC0 的 LPASS 交接若无法确认远端已退出，即使本地时钟恢复也会保持访问阻断。请保留首个 DRV 报错和回滚结果，不要反复触发休眠。调试版通过 CNSS 参数 `vermeer_wow_fast` 单独选择 [系统 WoW 快速挂起](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md)，默认关闭。它与 `vermeer_wow_m3` 同时开启时拒绝本轮 RC0 系统挂起。按 `KiwiFast` 后的轮次关联各阶段，出现负返回值时核对最早的失败与回滚。 调试参数 `/sys/module/pcie_qcom_vermeer/parameters/enable_first` 默认关闭。与快速挂起同时开启时仅验证 ENABLE/DISABLE，每轮主动中止休眠，详见上述快速挂起说明。
+
+调试版 RC0 的 `keep_mask` 默认 0，兼容开关 `keep_clocks` 默认 N。只供 Fast WoW 对照实验。调试版可读 `/sys/kernel/debug/qcom_stats/vermeer_sleep` 核对 AOP 统计表。参见[逐路时钟与深睡诊断](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#v11-逐路时钟与深睡诊断)。
+
+调试版可通过 `/sys/module/cnss2/parameters/vermeer_l1ss` 独立请求 WLAN ASPM L1.1 和 L1.2，默认关闭。先保持普通 M3、Fast Suspend 和 enable_first 关闭，按 [L1SS 实验说明](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#v7-的独立-aspm-l1ss-实验) 检查 KiwiL1 和两端读回。
+
 RC0 系统 WoW 默认跳过 MHI M3。仅调试版提供 `/sys/module/cnss2/parameters/` 下默认关闭的 root 实验开关。`vermeer_wow_m3=Y` 允许系统挂起尝试 M3，仍尊重驱动的禁止省电投票。`vermeer_wow_delay=Y` 在成功退出 M3 后、恢复 WLAN 主机驱动前等待 450 ms，会增加唤醒延迟。实验存在固件崩溃和 Wi-Fi 失联风险。拔线熄屏前记录启动 ID、挂起统计和 dmesg，恢复后立即采集并将两项写回 N。按日志顺序对照 `WoW M3 resumed`、`WoW host resume`、主机唤醒指示与 RDDM。没有第一条标记时不能认定延迟实验已执行。
+
+调试版 Kiwi 的 `/sys/module/kiwi_v2/parameters/vermeer_wow_ce` 默认关闭，仅 root 可写。设为 Y 后，系统 WoW 恢复时会在发送唤醒命令前和等待期间采样 DMA 共享内存，结束后输出 `KiwiCE`，采集完写回 N。`tx`、`buf`、`status` 分别是 CE3 发送、CE2 缓冲区、CE2 完成环的 HP/TP。长度来自下一个完成描述符，4294967295 表示读取时消费指针发生变化。指针可能滞后，需配合中断跟踪判断。采样使用单调时钟，不能直接与 dmesg 绝对时间相减。
+
+同目录下的 `vermeer_wow_wmi` 和 tracefs 事件 `wlan:vermeer_wmi` 均默认关闭。仅在调试版同时开启两者后采集。使用独立 tracefs 实例和 `mono` 时钟，结合 `wlan:hif_hist_event`、`irq:irq_handler_entry` 和 `mhi_host:mhi_intvec_states` 对齐。结束时先关闭模块参数，停止跟踪并保存记录，最后删除自己的实例。关闭参数前已经入队的命令仍可能留下后续事件。
+
+按 `seq` 关联 WMI 发送记录。`runtime` 和 `submit` 区分提交时是否正在运行时电源切换，`credit_wait` 表示额度不足，`ce3` 和 `return` 在 Kiwi 主控制端点调用 HIF 前后记录。`result` 仅在 `return` 表示 HIF 返回值，成功仍需核对 CE 完成和固件回复。`rx` 为接收事件，`diag` 的 `base` 是已识别诊断包头的候选计数，`unknown` 表示包头不匹配。该计数尚未校准，不能直接当作断言时间。
 
 排查 M3 时，先记录 `/sys/module/pcie_qcom_vermeer/parameters/{auto_handoff,once}`。仅在 once 为 0 时临时将 auto_handoff 设为 N 可排除自动 DRV 交接，采集后恢复原值。CNSS 的 `vermeer_wow_probe=Y` 在系统恢复的 RC0 受保护访问窗口中记录设备与主机的执行环境和 MHI 状态。配合 `vermeer_wow_hold=Y` 可在 L1 退出后、请求 M0 前保持 450 ms 并复读，期间保持总线和 MHI PM 互斥锁，关闭 BAR 访问窗口。两个延迟同时启用会额外等待约 900 ms，仅用于短时诊断。设备 EE 2 为 AMSS、3 为 RDDM，状态 0x5 为 M3、0x2 为 M0、0xff 为 SYS_ERR。首次采样已在 L1 退出之后，不能据此还原睡眠期间的固件线程状态。
 

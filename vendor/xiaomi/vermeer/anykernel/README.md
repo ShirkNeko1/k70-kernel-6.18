@@ -1,5 +1,16 @@
-# Vermeer AnyKernel3 template
+# Vermeer AnyKernel3 recovery package
 
-The [AnyKernel3 scripts and license](https://github.com/osm0sis/AnyKernel3/tree/41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1) come from osm0sis. The recovery entry point prefers recovery system tools and skips system remounts to keep Skyward getprop available. The core script has trailing whitespace stripped. The [arm64 BusyBox executable](https://github.com/osm0sis/AnyKernel3/blob/cc7d2cee9b1b4298f6ab8666eb4486dea342748c/busybox) comes from the upstream `arm64-tools` branch. See [LICENSE](LICENSE) for credits, source links and redistribution terms.
+Build from the [repository root](../../../../README.md). The [packager](../scripts/anykernel.py) selects files explicitly. Use `--sukisu` to include the local module and init, or `--no-ksu` to omit them. Keep the package, build options and checksums together.
 
-The board-specific `anykernel.sh` uses AK3 device and slot detection. The arm64 `magiskboot` executable is from the same `arm64-tools` revision as BusyBox. `tools/patch.sh` edits the current ramdisk and uses `tools/patch-boot --module-release` to read the installed module’s vermagic from ELF `.modinfo`. `../scripts/patch_boot.c` builds the three v4 images from the backups with the kernel tree’s libfdt. `../scripts/anykernel.py` selects the packaged files explicitly.
+## Before installation
+
+Use a compatible arm64 recovery. Confirm the ROM, firmware and active slot, and keep independent backups of boot, vendor_boot and init_boot from this slot. Allow about 592 MiB for temporary copies and outputs on the reference layout, plus unpacking space. Existing signatures become invalid.
+
+1. [anykernel.sh](anykernel.sh) checks Vermeer, active-slot properties, target partitions and payload checksums. It rejects OTA postinstall and unqualified partition names.
+2. The installer copies all three partitions and verifies the backups. [patch.sh](tools/patch.sh) prepares the ramdisk and uses the [native patcher](../scripts/native/patch_boot.c) to read module vermagic and rebuild Android v4 images with libfdt.
+3. A matching KMI allows existing KernelSU files to be retained across kernel patch levels. For an incompatible or unknown KMI, the installer checks the original init before removing the old integration. The SukiSU variant then installs its bundled files. Verify runtime loading separately.
+4. With `VERMEER_DRY_RUN=1` in the installer environment, preparation ends after hashing the images. Otherwise each write is compared with its output. If restoration fails, verify all three partitions before rebooting. Temporary rollback cannot protect against power loss.
+
+## Sources and licensing
+
+The [AnyKernel3 scripts and license](https://github.com/osm0sis/AnyKernel3/tree/41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1) come from osm0sis. The recovery entry point prefers recovery system tools and skips system remounts to keep Skyward getprop available. The core script has trailing whitespace stripped. The [arm64 BusyBox executable](https://github.com/osm0sis/AnyKernel3/blob/cc7d2cee9b1b4298f6ab8666eb4486dea342748c/busybox) comes from the upstream `arm64-tools` branch. See [LICENSE](LICENSE) for credits, source links and redistribution terms. The arm64 magiskboot executable uses the same arm64-tools revision as BusyBox.
