@@ -1123,6 +1123,9 @@ static int n11_apply_doze_locked(struct vermeer_n11 *ctx)
 	if (!ret) {
 		if (target == N11_DOZE_COVERED) {
 			ret = n11_cover_off(ctx);
+		} else if (lp->applied_dbv && dbv && !lp->retry &&
+			   lp->ambient >= N11_AOD_MIN) {
+			ret = n11_write_aod_dbv(ctx, dbv, true, false);
 		} else {
 			/* Restore emission before changing AOD/normal registers when uncovering. */
 			if (lp->applied == N11_DOZE_COVERED)

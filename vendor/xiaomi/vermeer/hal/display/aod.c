@@ -13,6 +13,7 @@ enum { COVERED = 3, MIN_DBV = 0x155, MAX_DBV = 0xfff, WINDOW_MS = 250 };
 enum { COVER_MS = 500, RETRY_MS = 250, MAX_RETRIES = 3 };
 enum { REFERENCE_MS = 1500, UNCOVER_MS = 350 };
 enum { FALL_MIN_MS = 60, FALL_MAX_MS = 650, SHADE_MS = 800 };
+enum { PALM_MIN_MS = 100, PALM_MAX_MS = 1100, PALM_GAP_MS = 250 };
 /* On-change ALS must be able to resolve the intermediate samples. */
 enum { LIGHT_PERIOD_US = 20000 };
 
@@ -27,7 +28,11 @@ struct ambient {
 	int64_t reference_at, uncover_at, fall_at, light_at;
 	int64_t prox_timestamp;
 	unsigned int steps, middle, tail;
-	bool optical;
+	int64_t palm_at;
+	float palm_low;
+	unsigned int palm_steps, bands;
+	bool steep;
+	enum { NO_OPTICAL, DARK, PALM } optical;
 };
 
 /* Board tuning, not a stock lux table. Keep the two DTBO endpoints. */
@@ -126,22 +131,68 @@ static void check_fall(struct ambient *a, float lux, int64_t now)
 	if (falling_edge(a) && now - a->fall_at >= FALL_MIN_MS &&
 	    lux <= 1.5f && lux * 12 <= a->reference &&
 	    (lux > 0 || a->last_lux * 8 <= a->reference)) {
-		a->optical = true;
+		a->optical = DARK;
 		a->cover_at = now + SHADE_MS;
 		a->steps = 0;
 	}
 }
 
+/* Light can leak around a palm. Require a dense sweep through three
+ * brightness ranges before accepting a higher floor. Count only new
+ * lows, so noise around a stationary shadow cannot complete the sweep.
+ */
+static bool palm_sweep(struct ambient *a, float lux, int64_t now)
+{
+	enum { HIGH = 1, MID = 2, LOW = 4 };
+	float ref = a->reference;
+
+	if (ref < 20 || lux > ref * 0.85f ||
+	    (a->palm_steps && (now <= a->light_at ||
+			       now - a->light_at > PALM_GAP_MS ||
+			       now - a->palm_at > PALM_MAX_MS ||
+			       lux > a->palm_low + ref * 0.08f))) {
+		a->palm_steps = 0;
+		return false;
+	}
+	if (!a->palm_steps) {
+		if (a->last_lux < ref * 0.85f)
+			return false;
+		a->palm_at = now;
+		a->bands = 0;
+		a->steep = false;
+	} else if (lux >= a->palm_low) {
+		return false;
+	} else if (now - a->light_at <= 50 && a->palm_low - lux >= ref * 0.05f) {
+		a->steep = true;
+	}
+	a->palm_low = lux;
+	a->palm_steps++;
+	/* Allow a half-lux fluctuation at the endpoint, still capped at 12 lux. */
+	if (lux > ref * 0.60f)
+		a->bands |= HIGH;
+	else if (lux > ref * 0.40f)
+		a->bands |= MID;
+	else if (lux > ref * 0.20f + 0.5f)
+		a->bands |= LOW;
+	else
+		return a->bands == (HIGH | MID | LOW) && a->steep && a->palm_steps >= 7 &&
+		       now - a->palm_at >= PALM_MIN_MS &&
+		       lux > 0 && lux <= 12;
+	return false;
+}
+
 static void check_light(struct ambient *a, float lux, int64_t now)
 {
-	if (a->optical && a->cover_at && lux * 8 > a->reference) {
-		a->optical = false;
+	float limit = a->reference * (a->optical == PALM ? 0.30f : 0.125f);
+
+	if (a->optical && a->cover_at && lux > limit) {
+		a->optical = NO_OPTICAL;
 		a->cover_at = 0;
 	}
 	if (!a->near && !a->cover_at) {
 		if (a->steps && now - a->fall_at > FALL_MAX_MS)
 			a->steps = 0;
-		if (!a->steps && now - a->reference_at >= REFERENCE_MS) {
+		if (!a->steps && !a->palm_steps && now - a->reference_at >= REFERENCE_MS) {
 			a->reference = a->last_lux;
 			a->reference_at = now;
 		}
@@ -150,6 +201,13 @@ static void check_light(struct ambient *a, float lux, int64_t now)
 			a->reference_at = now;
 		}
 		check_fall(a, lux, now);
+		if (!a->cover_at && palm_sweep(a, lux, now)) {
+			a->optical = PALM;
+			a->cover_at = now + SHADE_MS;
+			a->steps = 0;
+		}
+		if (a->cover_at)
+			a->palm_steps = 0;
 		a->minimum = lux;
 		return;
 	}
@@ -174,16 +232,17 @@ static unsigned int update(struct ambient *a, int type, float value, int64_t now
 		return 0;
 	if (type == PROXIMITY) {
 		a->steps = 0;
+		a->palm_steps = 0;
 		a->uncover_at = 0;
 		/* Proximity is on-change. A repeated near must not restart the timer. */
 		if (value < 1) {
 			if (!a->near && (!a->cover_at || a->cover_at > now + COVER_MS))
 				a->cover_at = now + COVER_MS;
-			a->optical = false;
+			a->optical = NO_OPTICAL;
 			return 0;
 		}
 		a->cover_at = 0;
-		a->optical = false;
+		a->optical = NO_OPTICAL;
 		a->near = false;
 		return target(a);
 	}
@@ -235,7 +294,7 @@ static unsigned int expire(struct ambient *a, int64_t now)
 		a->reference_at = now;
 		a->uncover_at = 0;
 		a->cover_at = 0;
-		a->optical = false;
+		a->optical = NO_OPTICAL;
 		a->near = false;
 		level = target(a);
 	}

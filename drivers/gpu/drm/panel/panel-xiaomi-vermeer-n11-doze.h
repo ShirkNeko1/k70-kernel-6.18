@@ -93,7 +93,21 @@ struct n11_packet {
 #define N11_PKT(dt, ...) { (dt), sizeof((u8[]){ __VA_ARGS__ }), { __VA_ARGS__ } }
 #define N11_PAGE(n) N11_PKT(0x39, 0xf0, 0x55, 0xaa, 0x52, 0x08, (n))
 
+static inline int n11_cover_off(struct vermeer_n11 *ctx);
+
 /* The seven-byte 0x51 uses the AOD register, not the normal DBV. */
+static inline int n11_write_aod_dbv(struct vermeer_n11 *ctx, u16 dbv,
+				    bool lp, bool enter)
+{
+	const struct n11_packet brightness[] = {
+		N11_PKT(0x39, 0x51, 0, 0, 0, 0, dbv >> 8, dbv & 0xff),
+		N11_PKT(0x39, 0x39, 0x00), N11_PKT(0x39, 0x65, 0x01),
+	};
+
+	/* Avoid re-entering idle during an in-place AOD brightness update. */
+	return n11_tx(ctx, brightness, enter ? ARRAY_SIZE(brightness) : 1, lp);
+}
+
 static inline int n11_enter_doze(struct vermeer_n11 *ctx, u16 dbv,
 				 bool from_lhbm)
 {
@@ -107,10 +121,6 @@ static inline int n11_enter_doze(struct vermeer_n11 *ctx, u16 dbv,
 		N11_PKT(0x39, 0x87, 0x20), N11_PAGE(0), N11_PKT(0x15, 0x6f, 0x11),
 		N11_PKT(0x39, 0xb2, 0x0f, 0x2f, 0x4f, 0x0b, 0x03, 0x00, 0x00),
 	};
-	const struct n11_packet brightness[] = {
-		N11_PKT(0x39, 0x51, 0, 0, 0, 0, dbv >> 8, dbv & 0xff),
-		N11_PKT(0x39, 0x39, 0x00), N11_PKT(0x39, 0x65, 0x01),
-	};
 	int ret;
 
 	if (from_lhbm)
@@ -119,7 +129,10 @@ static inline int n11_enter_doze(struct vermeer_n11 *ctx, u16 dbv,
 		ret = n11_tx(ctx, enter, ARRAY_SIZE(enter), true);
 	if (ret)
 		return ret;
-	return n11_tx(ctx, brightness, ARRAY_SIZE(brightness), !from_lhbm);
+	/* A covered finger-up must restore Display Off, not just DBV zero. */
+	if (from_lhbm && !dbv)
+		return n11_cover_off(ctx);
+	return n11_write_aod_dbv(ctx, dbv, !from_lhbm, true);
 }
 
 static inline int n11_exit_doze(struct vermeer_n11 *ctx, enum n11_doze level,

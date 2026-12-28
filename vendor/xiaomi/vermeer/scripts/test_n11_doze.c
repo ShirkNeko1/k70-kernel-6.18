@@ -127,21 +127,25 @@ int main(void)
 		int before = sent;
 
 		assert(!n11_ambient_locked(&ctx, 1, dbv));
-		assert(sent == before + 8 && ctx.lp.applied_dbv == dbv);
-		assert(stream[length - 20] == 7 && stream[length - 19] == 0x51);
-		assert((stream[length - 14] << 8 | stream[length - 13]) == dbv);
-		assert(stream[length - 8] == 0x39 && stream[length - 2] == 0x65);
+		assert(sent == before + 1 && ctx.lp.applied_dbv == dbv);
+		assert(length == 11 && stream[0] == 1 && stream[1] == 0x39);
+		assert(!stream[2] && stream[3] == 7 && stream[4] == 0x51);
+		assert(!stream[5] && !stream[6] && !stream[7] && !stream[8]);
+		assert((stream[9] << 8 | stream[10]) == dbv);
 		length = 0;
 		assert(!n11_ambient_locked(&ctx, 1, dbv) && !length);
 	}
-	fail = sent + 8;
+	fail = sent + 1;
 	assert(n11_ambient_locked(&ctx, 1, 2218) == -EIO);
 	assert(ctx.lp.retry && ctx.lp.applied_dbv == 4095);
 	fail = 0;
 	assert(!n11_ambient_locked(&ctx, 1, 2218));
 	assert(!ctx.lp.retry && ctx.lp.applied_dbv == 2218);
+	assert(stream[length - 8] == 0x39 && stream[length - 2] == 0x65);
 	length = 0;
 	assert(!n11_request(&ctx, N11_BRIGHTNESS, N11_DOZE_LBM, false));
+	assert(!n11_request(&ctx, N11_POWER, N11_LP1, false));
+	assert(!n11_request(&ctx, N11_POWER, N11_LP2, false));
 	assert(!length && ctx.lp.applied_dbv == 2218);
 	assert(!n11_ambient_locked(&ctx, 1, 1));
 	assert(ctx.lp.applied == N11_DOZE_HBM);
@@ -163,6 +167,9 @@ int main(void)
 	       stream[last + 2] == 20 && stream[last + 3] == 2 &&
 	       stream[last + 4] == 0x28 && stream[last + 5] == 0);
 	length = 0;
+	assert(!n11_request(&ctx, N11_POWER, N11_LP1, false));
+	assert(!n11_request(&ctx, N11_POWER, N11_LP2, false));
+	assert(!length && ctx.lp.applied == N11_DOZE_COVERED);
 	assert(!n11_ambient_locked(&ctx, 1, 2));
 	/* Uncover restores emission in LP + 20ms before any new AOD packets. */
 	assert(length > 5 && stream[0] == 1 && stream[1] == 0x05 &&
@@ -241,13 +248,22 @@ int main(void)
 	assert(stream[0] == 1 && stream[1] == 0x05 && stream[2] == 20 &&
 	       stream[3] == 1 && stream[4] == 0x29);
 	assert(!vermeer_n11_send_lhbm_locked(&ctx, MI_LHBM_OFF_FINGER_UP, true));
-	assert(!n11_ambient_locked(&ctx, ctx.aod_session, 3));
+	assert(ctx.lp.applied == N11_DOZE_COVERED && !ctx.lp.applied_dbv);
+	assert(stream[last] == 1 && stream[last + 1] == 0x39 &&
+	       stream[last + 2] == 20 && stream[last + 4] == 0x28);
 	length = 0;
 	assert(!vermeer_n11_send_lhbm_locked(&ctx, MI_LHBM_ON_GREEN_500NIT, false));
 	assert(stream[0] == 1 && stream[1] == 0x05 && stream[2] == 20 &&
 	       stream[3] == 1 && stream[4] == 0x29);
+	/* Fail Display Off after the eight finger-up and eleven exit packets. */
+	fail = sent + 20;
+	assert(vermeer_n11_send_lhbm_locked(&ctx, MI_LHBM_OFF_FINGER_UP, true) == -EIO);
+	assert(ctx.lp.retry && ctx.lp.applied != N11_DOZE_COVERED);
+	fail = 0;
 	assert(!vermeer_n11_send_lhbm_locked(&ctx, MI_LHBM_OFF_FINGER_UP, true));
-	assert(!n11_ambient_locked(&ctx, ctx.aod_session, 3));
+	assert(!ctx.lp.retry && ctx.lp.applied == N11_DOZE_COVERED && !ctx.lp.applied_dbv);
+	assert(stream[last] == 1 && stream[last + 1] == 0x39 &&
+	       stream[last + 2] == 20 && stream[last + 4] == 0x28);
 	assert(!n11_ambient_locked(&ctx, ctx.aod_session, 1092));
 	assert(ctx.lp.applied_dbv == 1092);
 	assert(!n11_fod_locked(&ctx, MI_LHBM_ON_WHITE_110NIT));
@@ -260,7 +276,7 @@ int main(void)
 	assert(!ctx.lp.applied && !ctx.lp.ambient);
 	assert(!n11_request(&ctx, N11_POWER, N11_LP1, false));
 	assert(ctx.aod_peak_dbv == 341);
-	fail = sent + 8;
+	fail = sent + 1;
 	assert(n11_ambient_locked(&ctx, ctx.aod_session, 4095) == -EIO);
 	assert(ctx.aod_peak_dbv == 341);
 	return 0;

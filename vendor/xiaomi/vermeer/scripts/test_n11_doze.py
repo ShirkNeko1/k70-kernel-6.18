@@ -373,6 +373,62 @@ int main(void)
     for (int i = 0; i < 12; ++i)
         update(&a, LIGHT, noisy[i], 15000 + i * 40);
     assert(a.optical && expire(&a, 16240) == COVERED);
+    /* OS4 can report far with light leaking around the hand. Model
+     * three sweeps, including a pause and a rebound while still covered. */
+    const float palms[][12] = {
+        {57.5, 49, 46, 42, 38, 34, 28, 24, 21, 18, 15, 11.5},
+        {57, 49, 46, 41, 43, 39, 34, 28, 22, 17, 14, 11},
+        {57, 52, 46, 38, 30, 24, 17.5, 12.75, 9.88, 8, 7.5, 16.75},
+    };
+    for (unsigned i = 0; i < 3; i++) {
+        a = (struct ambient){ .session = 19 };
+        a.sent = update(&a, LIGHT, palms[i][0], 0);
+        update(&a, PROXIMITY, 5, 1);
+        for (int j = 1; j < 12; j++) {
+            int delta = i == 1 && j > 5 ? (j - 5) * 100 : 0;
+            update(&a, LIGHT, palms[i][j], 20000 + 25 * j + delta);
+        }
+        assert(a.optical == PALM && a.cover_at);
+        int due = a.cover_at;
+        struct ambient brief_palm = a;
+        update(&brief_palm, LIGHT, 24, due - 1);
+        assert(!brief_palm.cover_at && expire(&brief_palm, due) != COVERED);
+        assert(expire(&a, due - 1) != COVERED && expire(&a, due) == COVERED);
+        write_result(&a, COVERED, true, due);
+        update(&a, LIGHT, 9, due + 100);
+        assert(!expire(&a, due + 3600000) && a.near);
+        update(&a, LIGHT, 57, due + 3600001);
+        assert(!expire(&a, due + 3600350));
+        assert(expire(&a, due + 3600351) == light_dbv(57) && !a.near);
+    }
+    /* A missed on-change reading must not split an otherwise dense
+     * sweep. End just above one fifth of the starting light level. */
+    const float sweep[] = {57, 47, 43, 39, 35, 31, 27, 24, 21, 18, 14, 11.62, 11.5};
+    for (int skip = 1; skip <= 12; skip++) {
+        a = (struct ambient){ .session = 21 };
+        for (int j = 0; j <= 12; j++) {
+            if (j != skip)
+                update(&a, LIGHT, sweep[j], 10000 + j * 30 + (j > 10 ? 150 : 0));
+        }
+        assert(a.optical == PALM && expire(&a, 12000) == COVERED);
+    }
+    /* Sparse or gradual dimming, a shallow shadow, a missing band,
+     * repeated levels and a large rebound do not qualify. */
+    const float shadows[][10] = {
+        {60, 50, 45, 40, 35, 30, 25, 20, 15, 10},
+        {60, 50, 45, 40, 35, 30, 25, 20, 15, 10},
+        {60, 50, 45, 40, 35, 30, 25, 20, 15, 13},
+        {60, 50, 45, 40, 35, 30, 27, 25, 11, 10},
+        {60, 50, 40, 30, 30, 30, 15, 15, 10, 10},
+        {60, 50, 45, 40, 35, 44, 25, 20, 15, 10},
+    };
+    for (unsigned i = 0; i < sizeof(shadows) / sizeof(shadows[0]); i++) {
+        a = (struct ambient){ .session = 21 };
+        for (int j = 0; j < 10; j++)
+            update(&a, LIGHT, shadows[i][j], 9000 + j * (i == 1 ? 100 : 25) +
+                   (i == 0 && j > 5 ? 300 : 0));
+        assert(!a.cover_at && expire(&a, 3600000) != COVERED);
+    }
     /* Partial shadows, slow fades, instant lights out, a dark room,
      * sparse samples and a burst with no elapsed time cannot blank. */
     const float fades[][6] = {
