@@ -17,6 +17,89 @@ def functions(name, start, end):
 
 
 class ServiceTests(unittest.TestCase):
+    def test_dwc3_boot_clocks(self):
+        src = (ROOT / 'drivers/clk/qcom/gcc-sm8550.c').read_text()
+        code = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <string.h>
+#include <dt-bindings/clock/qcom,sm8550-gcc.h>
+#define ARRAY_SIZE(a) (sizeof(a)/sizeof(*(a)))
+#define IS_BUILTIN(c) (c)
+#define IS_ENABLED(c) (c)
+#define CLK_DONT_HOLD_STATE 8
+static bool CONFIG_XIAOMI_VERMEER, CONFIG_USB_DWC3_QCOM;
+static bool CONFIG_USB_DWC3_DUAL_ROLE, CONFIG_USB_ROLE_SWITCH;
+struct device_node { int refs; };
+struct of_phandle_args { struct device_node *np; int args_count; unsigned args[1]; };
+struct clk_init_data { unsigned flags; };
+static struct clk_init_data init[4];
+#define gcc_cfg_noc_usb3_prim_axi_clk_init init[0]
+#define gcc_usb30_prim_master_clk_init init[1]
+#define gcc_aggre_usb3_prim_axi_clk_init init[2]
+#define gcc_usb30_prim_mock_utmi_clk_init init[3]
+static struct device_node usb, gcc;
+static int fail;
+static const char *role;
+#define of_machine_is_compatible(x) (fail != 1)
+#define of_device_is_available(x) (fail != 2)
+#define of_device_is_compatible(x,y) (fail != 3)
+#define of_property_read_bool(x,y) (fail != 4 && !strcmp(y, "usb-role-switch"))
+#define of_node_put(n) (--(n)->refs)
+static struct device_node *of_find_node_by_path(const char *path) {
+    assert(!strcmp(path, "/soc/usb@a600000"));
+    usb.refs++;
+    return &usb;
+}
+static int of_property_match_string(struct device_node *n, const char *prop, const char *val) {
+    const char *names[] = {"cfg_noc", "core", "iface", "sleep", "mock_utmi", "xo"};
+    if (!strcmp(prop, "dr_mode")) return strcmp(val, role) ? -1 : 0;
+    if (!strcmp(prop, "maximum-speed")) return fail == 5 ? -1 : strcmp(val, "high-speed");
+    if (!strcmp(prop, "role-switch-default-mode"))
+        return fail == 6 ? -1 : strcmp(val, "peripheral");
+    assert(!strcmp(prop, "clock-names"));
+    for (int i=0; i<6; i++) if (!strcmp(names[i], val)) return i;
+    return -1;
+}
+static int of_parse_phandle_with_args(struct device_node *n, const char *a,
+                                     const char *b, int i, struct of_phandle_args *out) {
+    unsigned ids[] = {11,156,3,161,158,0};
+    if (fail == 7 && i == 4) return -1;
+    out->np = fail == 8 ? &usb : &gcc;
+    out->np->refs++;
+    out->args_count = fail == 9 ? 0 : 1;
+    out->args[0] = ids[i] + (fail == 10 && i == 4);
+    return 0;
+}
+'''
+        code += src[src.index('static bool gcc_vermeer_dwc3_role('):
+                    src.index('static void gcc_vermeer_uart_handoff(')]
+        code += r'''
+int main(void) {
+    const char *modes[] = {"otg", "host", "peripheral"};
+    for (int bits=0; bits<16; bits++)
+    for (int m=0; m<3; m++)
+    for (fail=0; fail<=10; fail++) {
+        CONFIG_XIAOMI_VERMEER = bits & 1;
+        CONFIG_USB_DWC3_QCOM = bits & 2;
+        CONFIG_USB_DWC3_DUAL_ROLE = bits & 4;
+        CONFIG_USB_ROLE_SWITCH = bits & 8;
+        role = modes[m];
+        bool allow = (m == 0 && bits == 15 && !fail) ||
+                     (m == 2 && (bits & 3) == 3 && (!fail || fail == 4 || fail == 6));
+        for (int i=0; i<4; i++) init[i].flags = 1;
+        gcc_vermeer_dwc3_handoff(&gcc);
+        for (int i=0; i<4; i++) assert(init[i].flags == (allow ? 9 : 1));
+        assert(!usb.refs && !gcc.refs);
+    }
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / 'usb-clocks'
+            subprocess.run(['cc', '-Wall', '-Werror', '-I', ROOT / 'include',
+                            '-x', 'c', '-', '-o', binary], input=code, text=True, check=True)
+            subprocess.run([binary], check=True)
+
     def test_vermeer_halted_boot_votes(self):
         code = r'''
 #include <assert.h>

@@ -3426,6 +3426,20 @@ static void gcc_vermeer_usb_phy_handoff(void)
 	gcc_usb3_prim_phy_com_aux_clk_init.flags = flags;
 }
 
+static bool gcc_vermeer_dwc3_role(struct device_node *usb)
+{
+	if (of_property_match_string(usb, "dr_mode", "peripheral") == 0)
+		return true;
+
+	/* The same bulk clock owner handles both roles on the UCSI port. */
+	return IS_BUILTIN(CONFIG_USB_DWC3_DUAL_ROLE) &&
+	       IS_BUILTIN(CONFIG_USB_ROLE_SWITCH) &&
+	       of_property_match_string(usb, "dr_mode", "otg") == 0 &&
+	       of_property_read_bool(usb, "usb-role-switch") &&
+	       of_property_match_string(usb, "role-switch-default-mode",
+					"peripheral") == 0;
+}
+
 static void gcc_vermeer_dwc3_handoff(struct device_node *gcc)
 {
 	static const struct {
@@ -3443,7 +3457,8 @@ static void gcc_vermeer_dwc3_handoff(struct device_node *gcc)
 	unsigned int i;
 	int index;
 
-	if (!IS_BUILTIN(CONFIG_USB_DWC3_QCOM) ||
+	if (!IS_ENABLED(CONFIG_XIAOMI_VERMEER) ||
+	    !IS_BUILTIN(CONFIG_USB_DWC3_QCOM) ||
 	    !of_machine_is_compatible("xiaomi,vermeer"))
 		return;
 
@@ -3453,7 +3468,7 @@ static void gcc_vermeer_dwc3_handoff(struct device_node *gcc)
 
 	if (!of_device_is_available(usb) ||
 	    !of_device_is_compatible(usb, "qcom,sm8550-dwc3") ||
-	    of_property_match_string(usb, "dr_mode", "peripheral") != 0 ||
+	    !gcc_vermeer_dwc3_role(usb) ||
 	    of_property_match_string(usb, "maximum-speed", "high-speed") != 0)
 		goto out;
 
