@@ -13,6 +13,7 @@
 #include <linux/qcom-iommu-util.h>
 #endif
 #include <linux/mhi.h>
+#include <linux/soc/qcom/vermeer_mhi.h>
 #if IS_ENABLED(CONFIG_MHI_BUS_MISC)
 #include <linux/mhi_misc.h>
 #endif
@@ -221,6 +222,7 @@ struct cnss_pci_data {
 #endif
 	bool vermeer_mhi_stopping;
 	bool vermeer_dma_pending;
+	bool vermeer_reset_verified;
 	bool vermeer_isolated_sleep;
 	bool vermeer_host_stopped;
 	unsigned int vermeer_l1_users;
@@ -234,6 +236,12 @@ struct cnss_pci_data {
 #endif
 	bool vermeer_sync_pending;
 	bool vermeer_skip_m3;
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	bool l1_active, l1_fault, l1_runtime_seen;
+	u32 fast_id;
+	bool fast_enter;
+	struct vermeer_mhi_snapshot fast_saved;
+#endif
 	struct mutex bus_lock; /* mutex for suspend and resume bus */
 	struct cnss_pci_debug_reg *debug_reg;
 	struct cnss_misc_reg *wcss_reg;

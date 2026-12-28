@@ -5,6 +5,7 @@
  *  Copyright (c) 2015 The Linux Foundation. All rights reserved.
  */
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/firmware.h>
 #include <linux/init.h>
 #include <linux/vmalloc.h>
@@ -813,6 +814,9 @@ int qca_uart_setup(struct hci_dev *hdev, uint8_t baudrate,
 		   const char *firmware_name, const char *rampatch_name)
 {
 	struct qca_fw_config config = {};
+	bool trace_coex = IS_ENABLED(CONFIG_XIAOMI_VERMEER_DEBUG) &&
+			  soc_type == QCA_WCN7850 &&
+			  of_machine_is_compatible("xiaomi,vermeer");
 	const char *variant = "";
 	int err;
 	u8 rom_ver = 0;
@@ -980,7 +984,11 @@ int qca_uart_setup(struct hci_dev *hdev, uint8_t baudrate,
 	case QCA_WCN6750:
 	case QCA_WCN6855:
 	case QCA_WCN7850:
+		if (trace_coex)
+			bt_dev_info(hdev, "KiwiCoex logging-off begin");
 		err = qca_disable_soc_logging(hdev);
+		if (trace_coex)
+			bt_dev_info(hdev, "KiwiCoex logging-off ret=%d", err);
 		if (err < 0)
 			return err;
 		break;
@@ -1005,7 +1013,11 @@ int qca_uart_setup(struct hci_dev *hdev, uint8_t baudrate,
 	}
 
 	/* Perform HCI reset */
+	if (trace_coex)
+		bt_dev_info(hdev, "KiwiCoex HCI-reset begin");
 	err = qca_send_reset(hdev);
+	if (trace_coex)
+		bt_dev_info(hdev, "KiwiCoex HCI-reset ret=%d", err);
 	if (err < 0) {
 		bt_dev_err(hdev, "QCA Failed to run HCI_RESET (%d)", err);
 		return err;
@@ -1017,7 +1029,11 @@ int qca_uart_setup(struct hci_dev *hdev, uint8_t baudrate,
 	case QCA_WCN6855:
 	case QCA_WCN7850:
 		/* get fw build info */
+		if (trace_coex)
+			bt_dev_info(hdev, "KiwiCoex build-info begin");
 		err = qca_read_fw_build_info(hdev);
+		if (trace_coex)
+			bt_dev_info(hdev, "KiwiCoex build-info ret=%d", err);
 		if (err < 0)
 			return err;
 		break;

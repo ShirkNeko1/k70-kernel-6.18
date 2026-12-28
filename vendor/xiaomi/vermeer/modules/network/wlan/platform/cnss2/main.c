@@ -3980,7 +3980,8 @@ static bool cnss_kiwi_can_restart(struct cnss_plat_data *plat_priv,
 
 	return plat_priv->pwrseq_managed && READ_ONCE(plat_priv->recovery_enabled) &&
 	       !plat_priv->kiwi_recovery_used && !READ_ONCE(plat_priv->pm_suspend_in_progress) &&
-	       (reason == CNSS_REASON_RDDM || reason == CNSS_REASON_FATAL_ERROR) &&
+	       (reason == CNSS_REASON_RDDM || reason == CNSS_REASON_FATAL_ERROR ||
+		reason == CNSS_REASON_LINK_DOWN) &&
 	       (state & ready) == ready && !(state & busy);
 }
 
@@ -5499,7 +5500,8 @@ do {									\
  * cnss_do_elf_dump() by the ones defined here.
  */
 #define qcom_dump_segment cnss_qcom_dump_segment
-#define qcom_elf_dump cnss_qcom_elf_dump
+#define qcom_elf_dump(segs, dev, class) \
+	cnss_qcom_elf_dump(segs, dev, class, false)
 
 struct cnss_qcom_dump_segment {
 	struct list_head node;
@@ -5572,7 +5574,7 @@ static void init_elf_identification(struct elf32_hdr *ehdr, unsigned char class)
 }
 
 static int cnss_qcom_elf_dump(struct list_head *segs, struct device *dev,
-			      unsigned char class)
+			      unsigned char class, bool async_dump)
 {
 	struct cnss_qcom_dump_segment *segment;
 	void *phdr, *ehdr;
@@ -5638,6 +5640,15 @@ static int cnss_qcom_elf_dump(struct list_head *segs, struct device *dev,
 		phdr += sizeof_elf_phdr(class);
 	}
 
+	/* All segments (including DMA buffers and stack metadata) have been
+	 * copied into this vmalloc image. Let devcoredump own it independently
+	 * of the Kiwi restart. Its release can be minutes after power-up.
+	 */
+	if (async_dump) {
+		dev_coredumpv(dev, data, data_size, GFP_KERNEL);
+		return 0;
+	}
+
 	return cnss_qcom_devcd_dump(dev, data, data_size, GFP_KERNEL);
 }
 #endif /* CONFIG_QCOM_RAMDUMP */
@@ -5699,7 +5710,13 @@ int cnss_do_elf_ramdump(struct cnss_plat_data *plat_priv)
 	seg->size = sizeof(meta_info);
 	list_add(&seg->node, &head);
 
+#if IS_ENABLED(CONFIG_QCOM_RAMDUMP)
 	ret = qcom_elf_dump(&head, info_v2->ramdump_dev, ELF_CLASS);
+#else
+	ret = cnss_qcom_elf_dump(&head, info_v2->ramdump_dev, ELF_CLASS,
+				 plat_priv->pwrseq_managed &&
+				 READ_ONCE(plat_priv->kiwi_restarting));
+#endif
 
 skip_elf_dump:
 	while (!list_empty(&head)) {

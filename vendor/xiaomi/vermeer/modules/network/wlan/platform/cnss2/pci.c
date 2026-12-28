@@ -1945,6 +1945,12 @@ int cnss_suspend_pci_link(struct cnss_pci_data *pci_priv)
 	return cnss_pci_enter_d3(pci_priv);
 }
 
+static bool cnss_rc0_restarting(struct cnss_pci_data *priv)
+{
+	return priv->vermeer_rc0 && priv->plat_priv->pwrseq_managed &&
+	       READ_ONCE(priv->plat_priv->kiwi_restarting);
+}
+
 int cnss_resume_pci_link(struct cnss_pci_data *pci_priv)
 {
 	int ret = 0;
@@ -2008,7 +2014,11 @@ int cnss_resume_pci_link(struct cnss_pci_data *pci_priv)
 		goto out;
 	}
 
-	pci_set_master(pci_priv->pci_dev);
+	/* Recovery restores the probe image with MASTER clear. Keep the
+	 * stale endpoint isolated until fresh MHI contexts are installed.
+	 */
+	if (!cnss_rc0_restarting(pci_priv))
+		pci_set_master(pci_priv->pci_dev);
 
 	if (pci_priv->pci_link_down_ind)
 		pci_priv->pci_link_down_ind = false;
@@ -2811,11 +2821,21 @@ static int cnss_pci_set_mhi_state(struct cnss_pci_data *pci_priv,
 		break;
 	case CNSS_MHI_FORCE_POWER_OFF:
 		mhi_power_down(pci_priv->mhi_ctrl, false);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+		/* Never replay an M3_FAST snapshot against a new PBL session. */
+		pci_priv->fast_saved = (struct vermeer_mhi_snapshot){};
+#endif
 		ret = 0;
 		break;
 	case CNSS_MHI_SUSPEND:
 retry_mhi_suspend:
 		mutex_lock(&pci_priv->mhi_ctrl->pm_mutex);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+		if (pci_priv->fast_enter)
+			ret = vermeer_mhi_fast_suspend(pci_priv->mhi_ctrl,
+						       &pci_priv->fast_saved);
+		else
+#endif
 		if (!pci_priv->vermeer_rc0 && pci_priv->drv_connected_last)
 			ret = cnss_mhi_pm_fast_suspend(pci_priv, true);
 		else
@@ -2834,6 +2854,14 @@ retry_mhi_suspend:
 		 */
 		if (pci_priv->vermeer_rc0) {
 			lockdep_assert_held(&pci_priv->mhi_ctrl->pm_mutex);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+			if (pci_priv->fast_saved.controller) {
+				ret = vermeer_mhi_fast_resume(pci_priv->mhi_ctrl,
+							      &pci_priv->fast_saved);
+				cnss_pr_info("KiwiFast %u resume=%d\n", pci_priv->fast_id, ret);
+				break;
+			}
+#endif
 			ret = mhi_pm_resume(pci_priv->mhi_ctrl);
 			break;
 		}
@@ -3225,6 +3253,42 @@ static bool cnss_pci_is_force_one_msi(struct cnss_pci_data *pci_priv)
 }
 #endif
 
+static int cnss_rc0_boot_gate(struct cnss_pci_data *priv, bool prepared)
+{
+	struct pci_dev *pdev = priv->pci_dev;
+	struct mhi_controller *ctrl = priv->mhi_ctrl;
+	enum mhi_ee_type ee;
+	u16 cmd;
+
+	if (!priv->vermeer_reset_verified || cnss_rc0_inaccessible(priv) ||
+	    !pci_is_enabled(pdev) || pci_channel_offline(pdev) ||
+	    pci_read_config_word(pdev, PCI_COMMAND, &cmd) ||
+	    (cmd & (PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER)) != PCI_COMMAND_MEMORY)
+		return -EIO;
+	if (!prepared)
+		return 0;
+
+	if (!ctrl->bhi || !ctrl->bhie || !ctrl->rddm_image)
+		return -ENODEV;
+	ee = mhi_get_exec_env(ctrl);
+	/* A cold Kiwi restart must reach the primary boot loader. Never
+	 * allow an old AMSS or RDDM instance to access a new DMA map.
+	 */
+	if (ee != MHI_EE_PBL) {
+		cnss_pr_err("Kiwi restart blocked before DMA, EE=%u\n", ee);
+		return -EIO;
+	}
+	pci_set_master(pdev);
+	if (pci_read_config_word(pdev, PCI_COMMAND, &cmd) ||
+	    cmd == 0xffff || !(cmd & PCI_COMMAND_MASTER)) {
+		pci_clear_master(pdev);
+		return -EIO;
+	}
+	priv->vermeer_reset_verified = false;
+	cnss_pr_info("Kiwi restart PBL verified, DMA enabled\n");
+	return 0;
+}
+
 int cnss_pci_start_mhi(struct cnss_pci_data *pci_priv)
 {
 	int ret = 0;
@@ -3252,6 +3316,11 @@ int cnss_pci_start_mhi(struct cnss_pci_data *pci_priv)
 		atomic_set(&pci_priv->vermeer_fw_fault, RC0_FW_OK);
 		atomic_set(&pci_priv->rddm_timeout_cnt, 0);
 	}
+	if (cnss_rc0_restarting(pci_priv)) {
+		ret = cnss_rc0_boot_gate(pci_priv, false);
+		if (ret)
+			return ret;
+	}
 	ret = cnss_pci_set_mhi_state(pci_priv, CNSS_MHI_INIT);
 	if (ret)
 		return ret;
@@ -3275,6 +3344,14 @@ retry:
 			goto retry;
 		else
 			return ret;
+	}
+
+	if (cnss_rc0_restarting(pci_priv)) {
+		ret = cnss_rc0_boot_gate(pci_priv, true);
+		if (ret) {
+			pci_priv->mhi_ctrl->timeout_ms = timeout;
+			return ret;
+		}
 	}
 
 	/* Start the timer to dump MHI/PBL/SBL debug data periodically */
@@ -3352,6 +3429,108 @@ static int cnss_rc0_stop_dma(struct cnss_pci_data *priv)
 	return ret;
 }
 
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+/* Counts cover CNSS wrappers only. Direct PCI/PM users contribute to usage. */
+static void cnss_kiwi_refs(struct cnss_pci_data *priv, const char *stage)
+{
+	int i;
+
+	cnss_pr_info("KiwiRefs %s usage=%d get=%d put=%d qmi=%u l1=%u ecam=%d\n",
+		     stage, atomic_read(&priv->pci_dev->dev.power.usage_count),
+		     atomic_read(&priv->pm_stats.runtime_get),
+		     atomic_read(&priv->pm_stats.runtime_put),
+		     READ_ONCE(priv->qmi_send_usage_count), READ_ONCE(priv->vermeer_l1_users),
+		     atomic_read(&priv->vermeer_ecam_wakes));
+	if (priv->mhi_ctrl)
+		cnss_pr_info("KiwiRefs %s pending=%d wake=%d force=%u\n", stage,
+			     atomic_read(&priv->mhi_ctrl->pending_pkts),
+			     atomic_read(&priv->mhi_ctrl->dev_wake),
+			     READ_ONCE(priv->vermeer_force_wakes));
+	for (i = 0; i < RTPM_ID_MAX; i++) {
+		int get = atomic_read(&priv->pm_stats.runtime_get_id[i]);
+		int put = atomic_read(&priv->pm_stats.runtime_put_id[i]);
+
+		if (get != put)
+			cnss_pr_info("KiwiRefs %s id=%d get=%d put=%d\n", stage, i, get, put);
+	}
+}
+#endif
+
+/* A dead endpoint cannot acknowledge BME clear. Keep every old mapping
+ * pinned until root-local PERST has restored config access and the normal
+ * DMA check has succeeded. Called without bus_lock, after vote drain.
+ */
+static int cnss_rc0_isolate_link_loss(struct cnss_pci_data *priv)
+{
+	struct cnss_plat_data *plat = priv->plat_priv;
+	struct pci_dev *pdev = priv->pci_dev;
+	unsigned long flags;
+	int ret = -EBUSY;
+
+	if (!cnss_rc0_restarting(priv) || current_work() != &plat->event_work ||
+	    !READ_ONCE(priv->vermeer_host_stopped) || !priv->default_state ||
+	    !READ_ONCE(priv->pci_link_down_ind) ||
+	    !test_bit(CNSS_SHUTDOWN_DEVICE, &plat->driver_state)) {
+		cnss_pr_info("KiwiLink gate=shutdown\n");
+		return -ENOLINK;
+	}
+
+	if (pm_runtime_get_if_active(&pdev->dev) <= 0) {
+		cnss_pr_info("KiwiLink gate=runtime\n");
+		return -EBUSY;
+	}
+	if (!pci_dev_trylock(pdev)) {
+		cnss_pr_info("KiwiLink gate=pci-lock\n");
+		goto put;
+	}
+	mutex_lock(&priv->bus_lock);
+	if (!READ_ONCE(priv->vermeer_mhi_stopping) || !priv->vermeer_dma_pending ||
+	    !test_bit(CNSS_MHI_POWERING_OFF, &priv->mhi_state) ||
+	    !test_bit(CNSS_MHI_POWER_ON, &priv->mhi_state)) {
+		cnss_pr_info("KiwiLink gate=mhi\n");
+		goto unlock;
+	}
+	if (!test_bit(CNSS_PCI_PROBE_DONE, &plat->driver_state) ||
+	    test_bit(CNSS_IN_REBOOT, &plat->driver_state) ||
+	    test_bit(CNSS_IN_SUSPEND_RESUME, &plat->driver_state) ||
+	    READ_ONCE(plat->pm_suspend_in_progress) || priv->vermeer_isolated_sleep) {
+		cnss_pr_info("KiwiLink gate=system-pm\n");
+		goto unlock;
+	}
+	if (!cnss_is_device_powered_on(plat) || !pci_is_enabled(pdev) ||
+	    priv->pci_link_state != PCI_LINK_UP) {
+		cnss_pr_info("KiwiLink gate=power\n");
+		goto unlock;
+	}
+	if (priv->qmi_send_usage_count ||
+	    priv->vermeer_l1_users || atomic_read(&priv->vermeer_ecam_wakes) ||
+	    !completion_done(&priv->vermeer_force_idle)) {
+		cnss_pr_info("KiwiLink gate=votes\n");
+		goto unlock;
+	}
+
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	cnss_kiwi_refs(priv, "isolate");
+#endif
+	ret = vermeer_pcie_recover_link(pdev, priv->default_state);
+	cnss_pr_info("KiwiLink retrain ret=%d\n", ret);
+	if (ret)
+		goto unlock;
+	spin_lock_irqsave(&pci_link_down_lock, flags);
+	priv->pci_link_down_ind = false;
+	spin_unlock_irqrestore(&pci_link_down_lock, flags);
+	ret = cnss_rc0_stop_dma(priv);
+	if (!ret)
+		WRITE_ONCE(priv->vermeer_dma_pending, false);
+unlock:
+	mutex_unlock(&priv->bus_lock);
+	pci_dev_unlock(pdev);
+put:
+	pm_runtime_put_noidle(&pdev->dev);
+	cnss_pr_info("KiwiLink isolation and DMA verification ret=%d\n", ret);
+	return ret;
+}
+
 static int
 cnss_pci_power_off_mhi(struct cnss_pci_data *pci_priv, bool mhi_force_power_off)
 {
@@ -3405,6 +3584,9 @@ cnss_pci_power_off_mhi(struct cnss_pci_data *pci_priv, bool mhi_force_power_off)
 			cnss_pr_err("RC0 force wake or L1 users did not drain before shutdown\n");
 			return -EBUSY;
 		}
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+		cnss_kiwi_refs(pci_priv, "drained");
+#endif
 		if (mhi_force_power_off || cnss_rc0_inaccessible(pci_priv)) {
 			mhi_force_power_off = true;
 			mutex_lock(&pci_priv->bus_lock);
@@ -3416,6 +3598,8 @@ cnss_pci_power_off_mhi(struct cnss_pci_data *pci_priv, bool mhi_force_power_off)
 			}
 			WRITE_ONCE(pci_priv->vermeer_dma_pending, ret != 0);
 			mutex_unlock(&pci_priv->bus_lock);
+			if (ret == -ENOLINK)
+				ret = cnss_rc0_isolate_link_loss(pci_priv);
 			if (ret) {
 				/* Keep POWERING_OFF and the BAR gate closed. The MHI
 				 * disable worker itself can unmap channel buffers.
@@ -3446,6 +3630,9 @@ cnss_pci_power_off_mhi(struct cnss_pci_data *pci_priv, bool mhi_force_power_off)
 		int gets = atomic_read(&pci_priv->pm_stats.runtime_get_id[RTPM_ID_MHI]);
 		int puts = atomic_read(&pci_priv->pm_stats.runtime_put_id[RTPM_ID_MHI]);
 
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+		cnss_kiwi_refs(pci_priv, "mhi-off");
+#endif
 		/* A channel reset owns the pending skb and its runtime PM put.
 		 * Never compensate by clearing counters or guessing a put count.
 		 */
@@ -3871,6 +4058,12 @@ int cnss_pci_update_time_sync_period(struct cnss_pci_data *pci_priv,
 	return 0;
 }
 
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+static bool vermeer_l1ss;
+static int cnss_l1_change(struct cnss_pci_data *priv, bool on);
+static void cnss_l1_log(struct cnss_pci_data *priv, const char *stage);
+#endif
+
 int cnss_pci_call_driver_probe(struct cnss_pci_data *pci_priv)
 {
 	int ret = 0;
@@ -3891,6 +4084,10 @@ int cnss_pci_call_driver_probe(struct cnss_pci_data *pci_priv)
 		goto out;
 	}
 
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	if (pci_priv->vermeer_rc0 && test_bit(CNSS_FW_READY, &plat_priv->driver_state))
+		cnss_l1_log(pci_priv, "fw-ready");
+#endif
 	if (!pci_priv->driver_ops) {
 		cnss_pr_err("driver_ops is NULL\n");
 		ret = -EINVAL;
@@ -4371,6 +4568,9 @@ static int cnss_rc0_retry_dma_shutdown(struct cnss_pci_data *priv)
 	} else {
 		ret = cnss_rc0_stop_dma(priv);
 		if (ret == -ENOLINK || ret == -ETIMEDOUT || ret == -EIO) {
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+			cnss_kiwi_refs(priv, "retry");
+#endif
 			ret = vermeer_pcie_recover_link(pdev, priv->default_state);
 			if (!ret) {
 				spin_lock_irqsave(&pci_link_down_lock, flags);
@@ -4630,9 +4830,13 @@ static int cnss_qca6290_shutdown(struct cnss_pci_data *pci_priv)
 	if (!cnss_rc0_inaccessible(pci_priv))
 		cnss_pci_set_wlaon_pwr_ctrl(pci_priv, false, true, do_force_wake);
 
-	/* FBC image will be freed after powering off MHI, so skip
-	 * if RAM dump data is still valid.
+	/* Both restart cases must reach the same post-dump DMA stop and
+	 * reset, even when runtime M3 prevented collection.
 	 */
+	if (cnss_rc0_restarting(pci_priv)) {
+		pci_priv->vermeer_reset_verified = false;
+		goto skip_power_off;
+	}
 	if (plat_priv->ramdump_info_v2.dump_data_valid)
 		goto skip_power_off;
 
@@ -4697,31 +4901,119 @@ static void cnss_qca6290_crash_shutdown(struct cnss_pci_data *pci_priv)
 	clear_bit(CNSS_IN_PANIC, &plat_priv->driver_state);
 }
 
+/* Called after host shutdown, dump copy and synchronous MHI teardown,
+ * before the normal D3 transition. Do not reset a live or busy endpoint.
+ */
+static int cnss_rc0_restart_wlan(struct cnss_pci_data *priv)
+{
+	struct cnss_plat_data *plat = priv->plat_priv;
+	struct pci_dev *pdev = priv->pci_dev;
+	struct mhi_controller *ctrl = priv->mhi_ctrl;
+	int ret = -EBUSY;
+
+	if (current_work() != &plat->event_work || !ctrl || !priv->default_state ||
+	    !READ_ONCE(priv->vermeer_host_stopped) ||
+	    !test_bit(CNSS_SHUTDOWN_DEVICE, &plat->driver_state))
+		return -EBUSY;
+	/* A failed runtime resume can leave RPM suspended with an error
+	 * despite RC0 being in D0. Pin it without issuing another M0 request.
+	 */
+	if (pm_runtime_get_if_active(&pdev->dev) <= 0) {
+		if (!READ_ONCE(pdev->dev.power.runtime_error))
+			return -EBUSY;
+		pm_runtime_get_noresume(&pdev->dev);
+		pm_runtime_barrier(&pdev->dev);
+	}
+	if (!pci_dev_trylock(pdev))
+		goto put;
+	mutex_lock(&priv->bus_lock);
+	if (priv->vermeer_isolated_sleep || priv->vermeer_dma_pending ||
+	    priv->qmi_send_usage_count || priv->vermeer_l1_users ||
+	    atomic_read(&priv->vermeer_ecam_wakes) ||
+	    !completion_done(&priv->vermeer_force_idle) ||
+	    atomic_read(&ctrl->pending_pkts) || atomic_read(&ctrl->dev_wake) ||
+	    work_busy(&ctrl->st_worker) || !pci_is_enabled(pdev) ||
+	    test_bit(CNSS_MHI_POWER_ON, &priv->mhi_state) ||
+	    !test_bit(CNSS_PCI_PROBE_DONE, &plat->driver_state) ||
+	    test_bit(CNSS_IN_REBOOT, &plat->driver_state) ||
+	    READ_ONCE(plat->pm_suspend_in_progress) || cnss_rc0_inaccessible(priv))
+		goto unlock;
+
+	ret = cnss_rc0_stop_dma(priv);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	/* The reset image predates the experiment. Reconcile the parent
+	 * and endpoint before the saved endpoint image can be replayed.
+	 */
+	if (!ret && (priv->l1_active || priv->l1_fault)) {
+		/* MHI MMIO is deliberately blocked here. Use only the PCI
+		 * core's paired configuration rollback after DMA verification.
+		 */
+		ret = cnss_rc0_link_unavailable(priv) ? -ENOLINK :
+			vermeer_pcie_l1ss(pdev, false);
+		priv->l1_fault = !!ret;
+		if (!ret) {
+			priv->l1_active = false;
+			priv->l1_runtime_seen = false;
+			WRITE_ONCE(vermeer_l1ss, false);
+		}
+		cnss_pr_info("KiwiLink paired L1SS restore ret=%d\n", ret);
+	}
+#endif
+	if (!ret)
+		ret = vermeer_pcie_restart_wlan(pdev, priv->default_state);
+	if (!ret && READ_ONCE(pdev->dev.power.runtime_error))
+		ret = pm_runtime_set_active(&pdev->dev);
+	if (!ret) {
+		priv->remap_window = 0;
+		cnss_rc0_block_mhi_io(priv, false);
+	}
+unlock:
+	mutex_unlock(&priv->bus_lock);
+	pci_dev_unlock(pdev);
+put:
+	pm_runtime_put_noidle(&pdev->dev);
+	cnss_pr_info("Kiwi RDDM WLAN reset returned %d\n", ret);
+	return ret;
+}
+
 static int cnss_qca6290_ramdump(struct cnss_pci_data *pci_priv)
 {
 	struct cnss_plat_data *plat_priv = pci_priv->plat_priv;
 	struct cnss_ramdump_info_v2 *info_v2 = &plat_priv->ramdump_info_v2;
 	struct cnss_dump_data *dump_data = &info_v2->dump_data;
 	struct cnss_dump_seg *dump_seg = info_v2->dump_data_vaddr;
+	bool restart = cnss_rc0_restarting(pci_priv);
 	int ret = 0;
 	int stop_ret;
 
 	if (READ_ONCE(pci_priv->vermeer_mhi_stopping))
 		return -ESHUTDOWN;
 
-	if (!info_v2->dump_data_valid || !dump_seg ||
-	    dump_data->nentries == 0)
+	if (info_v2->dump_data_valid && dump_seg && dump_data->nentries) {
+		ret = cnss_do_elf_ramdump(plat_priv);
+		cnss_pci_clear_dump_info(pci_priv);
+	} else if (!restart) {
 		return 0;
-
-	ret = cnss_do_elf_ramdump(plat_priv);
-
-	cnss_pci_clear_dump_info(pci_priv);
+	} else {
+		ret = -ENODATA;
+	}
+	if (restart && ret)
+		cnss_pr_warn("Kiwi dump unavailable (%d), proceeding to DMA stop\n", ret);
 	if (pci_priv->vermeer_rc0 && READ_ONCE(pci_priv->vermeer_host_stopped))
 		set_bit(CNSS_SHUTDOWN_DEVICE, &plat_priv->driver_state);
-	stop_ret = cnss_pci_power_off_mhi(pci_priv, false);
+	stop_ret = cnss_pci_power_off_mhi(pci_priv, restart);
 	if (stop_ret)
 		return stop_ret;
-	cnss_suspend_pci_link(pci_priv);
+	if (restart) {
+		stop_ret = cnss_rc0_restart_wlan(pci_priv);
+		if (stop_ret)
+			return stop_ret;
+		pci_priv->vermeer_reset_verified = true;
+		ret = 0;
+	}
+	stop_ret = cnss_suspend_pci_link(pci_priv);
+	if (stop_ret && pci_priv->vermeer_rc0)
+		return stop_ret;
 	cnss_pci_deinit_mhi(pci_priv);
 	cnss_power_off_device(plat_priv);
 	/* Restore caldb/rddm reuse seg if necessary */
@@ -4865,6 +5157,7 @@ int cnss_pci_dev_ramdump(struct cnss_pci_data *pci_priv)
 	case FIG_DEVICE_ID:
 		ret = cnss_qca6290_ramdump(pci_priv);
 		if (ret && ret != -ESHUTDOWN && pci_priv->vermeer_rc0 &&
+		    !cnss_rc0_restarting(pci_priv) &&
 		    READ_ONCE(pci_priv->vermeer_dma_pending) &&
 		    READ_ONCE(pci_priv->vermeer_host_stopped) &&
 		    current_work() == &pci_priv->plat_priv->event_work)
@@ -5289,17 +5582,188 @@ static bool cnss_rc0_m3_idle(struct cnss_pci_data *priv)
 
 	/* Match main's idle/WoW checks before RC0 noirq and the MC0 window. */
 	read_lock_irqsave(&ctrl->pm_lock, flags);
-	idle = ctrl->dev_state == MHI_STATE_M3 &&
+	idle = ctrl->dev_state ==
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	       (priv->fast_id ? MHI_STATE_M3_FAST : MHI_STATE_M3) &&
+#else
+	       MHI_STATE_M3 &&
+#endif
 	       !atomic_read(&ctrl->dev_wake) && !atomic_read(&ctrl->pending_pkts);
 	read_unlock_irqrestore(&ctrl->pm_lock, flags);
 	return idle && !pm_wakeup_pending();
 }
+
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+/* Sample before pci_save_state(), never in the RC0 noirq ownership window. */
+static void cnss_fast_link_snapshot(struct pci_dev *dev, u32 id)
+{
+	u32 cap, ss = 0, ctl1 = 0, ctl2 = 0, latency = 0;
+	u16 ctl, sta, devctl2, ltr, pos;
+	int err;
+
+	if (!dev)
+		return;
+	pos = dev->l1ss;
+	ltr = pci_find_ext_capability(dev, PCI_EXT_CAP_ID_LTR);
+	err = pcie_capability_read_dword(dev, PCI_EXP_LNKCAP, &cap);
+	err |= pcie_capability_read_word(dev, PCI_EXP_LNKCTL, &ctl);
+	err |= pcie_capability_read_word(dev, PCI_EXP_LNKSTA, &sta);
+	err |= pcie_capability_read_word(dev, PCI_EXP_DEVCTL2, &devctl2);
+	if (pos) {
+		err |= pci_read_config_dword(dev, pos + PCI_L1SS_CAP, &ss);
+		err |= pci_read_config_dword(dev, pos + PCI_L1SS_CTL1, &ctl1);
+		err |= pci_read_config_dword(dev, pos + PCI_L1SS_CTL2, &ctl2);
+	}
+	if (ltr)
+		err |= pci_read_config_dword(dev, ltr + PCI_LTR_MAX_SNOOP_LAT, &latency);
+	cnss_pr_info("KiwiFast %u PCI %s err=%d cap=%#x ctl=%#x sta=%#x devctl2=%#x ltr_path=%u ltr=%#x/%#x\n",
+		     id, pci_name(dev), err, cap, ctl, sta, devctl2,
+		     dev->ltr_path, ltr, latency);
+	cnss_pr_info("KiwiFast %u L1SS %s pos=%#x cap=%#x ctl1=%#x ctl2=%#x\n",
+		     id, pci_name(dev), pos, ss, ctl1, ctl2);
+}
+#endif
+
+
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+
+static void cnss_l1_log(struct cnss_pci_data *priv, const char *stage)
+{
+	struct pci_dev *ep = priv->pci_dev;
+
+	if (vermeer_pcie_rc0_blocked() || cnss_rc0_inaccessible(priv) ||
+	    ep->current_state != PCI_D0 || pci_dev_is_disconnected(ep))
+		return;
+	cnss_pr_info("KiwiL1 stage=%s active=%d fault=%d\n", stage,
+		     priv->l1_active, priv->l1_fault);
+	cnss_fast_link_snapshot(pci_upstream_bridge(ep), priv->fast_id);
+	cnss_fast_link_snapshot(ep, priv->fast_id);
+}
+
+static bool cnss_l1_intact(struct cnss_pci_data *priv, bool on)
+{
+	struct pci_dev *ep = priv->pci_dev;
+	struct pci_dev *ports[] = { pci_upstream_bridge(ep), ep };
+	u32 expected = on ? PCI_L1SS_CTL1_ASPM_L1_1 | PCI_L1SS_CTL1_ASPM_L1_2 : 0;
+	unsigned int i;
+
+	if (cnss_rc0_inaccessible(priv) || vermeer_pcie_rc0_blocked())
+		return false;
+	for (i = 0; i < ARRAY_SIZE(ports); i++) {
+		struct pci_dev *port = ports[i];
+		u16 ctl;
+		u32 ss;
+
+		if (!port || !port->l1ss || port->current_state != PCI_D0 ||
+		    pcie_capability_read_word(port, PCI_EXP_DEVCTL2, &ctl) ||
+		    ctl == U16_MAX || !(ctl & PCI_EXP_DEVCTL2_LTR_EN) ||
+		    pci_read_config_dword(port, port->l1ss + PCI_L1SS_CTL1, &ss) ||
+		    ss == U32_MAX || (ss & PCI_L1SS_CTL1_L1SS_MASK) != expected)
+			return false;
+	}
+	return true;
+}
+
+/* Keep the PERST recovery image at the original DMA-off defaults. The
+ * PCI core updates its live saved capabilities on every policy change.
+ */
+static int cnss_l1_change(struct cnss_pci_data *priv, bool on)
+{
+	int ret;
+
+	if (cnss_rc0_inaccessible(priv) || vermeer_pcie_rc0_blocked())
+		return -ENOLINK;
+	if (on && priv->l1_fault)
+		return -EUCLEAN;
+	if (on == priv->l1_active && !priv->l1_fault)
+		return 0;
+	cnss_l1_log(priv, "before");
+	if (on && !cnss_l1_intact(priv, false))
+		return -EIO;
+	ret = vermeer_pcie_l1ss(priv->pci_dev, on);
+	if (!ret && on && !cnss_l1_intact(priv, true))
+		ret = vermeer_pcie_l1ss(priv->pci_dev, false) ? -EUCLEAN : -EIO;
+	if (!ret) {
+		priv->l1_active = on;
+		priv->l1_fault = false;
+		priv->l1_runtime_seen = false;
+	} else if (ret == -EUCLEAN || !on) {
+		priv->l1_fault = true;
+	}
+	cnss_pr_info("KiwiL1 request=%d ret=%d\n", on, ret);
+	cnss_l1_log(priv, "after");
+	return ret;
+}
+
+static int cnss_l1_set(const char *val, const struct kernel_param *kp)
+{
+	struct cnss_pci_data *priv;
+	struct pci_dev *ep;
+	bool on;
+	int ret;
+
+	ret = kstrtobool(val, &on);
+	if (ret)
+		return ret;
+	/* Module arguments are parsed before PCI registration. */
+	if (kp->mod && kp->mod->state == MODULE_STATE_COMING)
+		return param_set_bool(val, kp);
+
+	ep = pci_get_domain_bus_and_slot(0, 1, PCI_DEVFN(0, 0));
+	if (!ep)
+		return -ENODEV;
+	ret = -EBUSY;
+	if (!device_trylock(&ep->dev))
+		goto put;
+	if (!vermeer_pcie_is_kiwi_cnss(&ep->dev) || vermeer_pcie_rc0_blocked())
+		goto unlock;
+	priv = cnss_get_pci_priv(ep);
+	if (!priv || !priv->vermeer_rc0 || !priv->plat_priv ||
+	    READ_ONCE(priv->plat_priv->pm_suspend_in_progress))
+		goto unlock;
+	ret = pm_runtime_resume_and_get(&ep->dev);
+	if (ret < 0)
+		goto unlock;
+	mutex_lock(&priv->bus_lock);
+	ret = -EBUSY;
+	if (cnss_rc0_ready(priv) && !cnss_rc0_inaccessible(priv) &&
+	    !test_bit(CNSS_MHI_SUSPEND, &priv->mhi_state) &&
+	    !test_bit(CNSS_IN_SUSPEND_RESUME, &priv->plat_priv->driver_state) &&
+	    !priv->vermeer_l1_users && !priv->fast_id &&
+	    !cnss_pci_get_auto_suspended(priv)) {
+		ret = cnss_l1_change(priv, on);
+		if (!ret)
+			WRITE_ONCE(vermeer_l1ss, on);
+	}
+	mutex_unlock(&priv->bus_lock);
+	pm_runtime_mark_last_busy(&ep->dev);
+	pm_runtime_put_autosuspend(&ep->dev);
+unlock:
+	device_unlock(&ep->dev);
+put:
+	pci_dev_put(ep);
+	return ret;
+}
+
+static const struct kernel_param_ops cnss_l1_ops = {
+	.set = cnss_l1_set,
+	.get = param_get_bool,
+};
+module_param_cb(vermeer_l1ss, &cnss_l1_ops, &vermeer_l1ss, 0600);
+MODULE_PARM_DESC(vermeer_l1ss, "Request ASPM L1.1/L1.2 on the enumerated Vermeer WLAN link");
+#endif
 
 static int cnss_rc0_suspend_late(struct cnss_pci_data *priv)
 {
 	struct pci_dev *pdev = priv->pci_dev;
 	int ret;
 
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	if (priv->fast_id && (!test_bit(CNSS_MHI_SUSPEND, &priv->mhi_state) ||
+	    pm_suspend_target_state != PM_SUSPEND_TO_IDLE ||
+	    !device_may_wakeup(&pdev->dev) || !pdev->dev.power.wakeirq))
+		return -EBUSY;
+#endif
 	if (!test_bit(CNSS_MHI_SUSPEND, &priv->mhi_state))
 		return 0;
 	if (!cnss_rc0_m3_idle(priv))
@@ -5310,11 +5774,25 @@ static int cnss_rc0_suspend_late(struct cnss_pci_data *priv)
 
 	if (!pci_device_is_present(pdev))
 		return -ENOLINK;
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	if (priv->fast_id) {
+		cnss_fast_link_snapshot(pci_upstream_bridge(pdev), priv->fast_id);
+		cnss_fast_link_snapshot(pdev, priv->fast_id);
+	}
+#endif
 	/* As in main, state_saved keeps the PCI core from entering D3hot. */
 	ret = pci_save_state(pdev);
 	if (ret)
 		return ret;
-	vermeer_mc_idle_m3(true);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	if (priv->fast_id) {
+		ret = vermeer_drv_validate(priv->fast_id, true);
+		cnss_pr_info("KiwiFast %u arm=%d\n", priv->fast_id, ret);
+		if (ret)
+			return ret;
+	} else
+#endif
+		vermeer_mc_idle_m3(true);
 	priv->vermeer_m3_reported = true;
 	return 0;
 }
@@ -5322,7 +5800,10 @@ static int cnss_rc0_suspend_late(struct cnss_pci_data *priv)
 static void cnss_rc0_clear_m3(struct cnss_pci_data *priv)
 {
 	if (priv->vermeer_m3_reported) {
-		vermeer_mc_idle_m3(false);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+		if (!priv->fast_id)
+#endif
+			vermeer_mc_idle_m3(false);
 		priv->vermeer_m3_reported = false;
 	}
 }
@@ -5572,7 +6053,7 @@ int cnss_pci_resume_bus(struct cnss_pci_data *pci_priv)
 
 		cnss_rc0_mhi_window(pci_priv, true);
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
-		probe = READ_ONCE(vermeer_wow_probe) &&
+		probe = READ_ONCE(vermeer_wow_probe) && !pci_priv->fast_id &&
 			test_bit(CNSS_IN_SUSPEND_RESUME, &pci_priv->plat_priv->driver_state);
 		if (probe) {
 			cnss_rc0_sample_m3(ctrl, "after L1");
@@ -5687,6 +6168,10 @@ static bool cnss_rc0_isolated_idle(struct cnss_pci_data *priv)
 }
 
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+static bool vermeer_wow_fast;
+module_param(vermeer_wow_fast, bool, 0600);
+MODULE_PARM_DESC(vermeer_wow_fast, "Test RC0 system WoW with LPASS and M3_FAST");
+
 static bool vermeer_wow_m3;
 module_param(vermeer_wow_m3, bool, 0600);
 MODULE_PARM_DESC(vermeer_wow_m3, "Test RC0 system WoW with MHI M3");
@@ -5696,8 +6181,23 @@ module_param(vermeer_wow_delay, bool, 0600);
 MODULE_PARM_DESC(vermeer_wow_delay, "Wait 450 ms after RC0 M3 before host resume");
 #endif
 
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+static void cnss_fast_finish(struct cnss_pci_data *priv, int ret)
+{
+	if (!priv->fast_id)
+		return;
+	cnss_kiwi_refs(priv, "finish");
+	cnss_pr_info("KiwiFast %u finish=%d\n", priv->fast_id, ret);
+	vermeer_drv_finish(priv->fast_id);
+	priv->fast_id = 0;
+}
+#endif
+
 static int cnss_pci_suspend(struct device *dev)
 {
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	bool ordinary = READ_ONCE(vermeer_wow_m3);
+#endif
 	int ret = 0;
 	struct pci_dev *pci_dev = to_pci_dev(dev);
 	struct cnss_pci_data *pci_priv = cnss_get_pci_priv(pci_dev);
@@ -5789,10 +6289,44 @@ static int cnss_pci_suspend(struct device *dev)
 
 	set_bit(CNSS_IN_SUSPEND_RESUME, &plat_priv->driver_state);
 
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	if (pci_priv->vermeer_rc0 && READ_ONCE(vermeer_wow_fast)) {
+		if (ordinary || pci_priv->disable_pc || pci_priv->fast_saved.controller ||
+		    pm_suspend_target_state != PM_SUSPEND_TO_IDLE ||
+		    !device_may_wakeup(dev) || !dev->power.wakeirq)
+			ret = -EBUSY;
+		else
+			ret = vermeer_drv_prepare(&pci_priv->fast_id);
+		cnss_kiwi_refs(pci_priv, "prepare");
+		cnss_pr_info("KiwiFast %u prepare=%d\n", pci_priv->fast_id, ret);
+		if (ret)
+			goto clear_flag;
+	}
+#endif
 	/* The time sync worker takes bus_lock and may resume the endpoint. */
 	if (pci_priv->vermeer_rc0)
 		pci_priv->vermeer_sync_pending =
 			cancel_delayed_work_sync(&pci_priv->time_sync_work);
+
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	if (pci_priv->l1_active && !cnss_l1_intact(pci_priv, true)) {
+		cnss_pr_err("KiwiL1 state changed before WoW, disabling experiment\n");
+		mutex_lock(&pci_priv->bus_lock);
+		ret = cnss_l1_change(pci_priv, false);
+		mutex_unlock(&pci_priv->bus_lock);
+		if (!ret) {
+			WRITE_ONCE(vermeer_l1ss, false);
+			ret = -EAGAIN;
+		}
+		goto clear_flag;
+	}
+	if (pci_priv->l1_fault) {
+		ret = -EUCLEAN;
+		goto clear_flag;
+	}
+	if (pci_priv->l1_active || pci_priv->fast_id)
+		cnss_l1_log(pci_priv, "pre-wow");
+#endif
 
 	ret = cnss_pci_suspend_driver(pci_priv);
 	if (ret)
@@ -5801,14 +6335,27 @@ static int cnss_pci_suspend(struct device *dev)
 	/* Latch the system WoW choice without changing the driver's PC vote. */
 	pci_priv->vermeer_skip_m3 = pci_priv->vermeer_rc0;
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
-	if (READ_ONCE(vermeer_wow_m3))
+	if (pci_priv->fast_id && (pci_priv->disable_pc ||
+	    vermeer_drv_validate(pci_priv->fast_id, false))) {
+		ret = -EAGAIN;
+		goto resume_driver;
+	}
+	if (ordinary || pci_priv->fast_id)
 		pci_priv->vermeer_skip_m3 = false;
 #endif
 	if (!pci_priv->disable_pc && !pci_priv->vermeer_skip_m3) {
 		mutex_lock(&pci_priv->bus_lock);
 		if (pci_priv->vermeer_rc0)
 			vermeer_pm_mark(VERMEER_PM_M3_ENTER);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+		pci_priv->fast_enter = !!pci_priv->fast_id;
+#endif
 		ret = cnss_pci_suspend_bus(pci_priv);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+		pci_priv->fast_enter = false;
+		if (pci_priv->fast_id)
+			cnss_pr_info("KiwiFast %u suspend=%d\n", pci_priv->fast_id, ret);
+#endif
 		mutex_unlock(&pci_priv->bus_lock);
 		if (ret)
 			goto resume_driver;
@@ -5837,6 +6384,9 @@ static int cnss_pci_suspend(struct device *dev)
 resume_driver:
 	cnss_pci_resume_driver(pci_priv);
 clear_flag:
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	cnss_fast_finish(pci_priv, ret);
+#endif
 	pci_priv->drv_connected_last = 0;
 	clear_bit(CNSS_IN_SUSPEND_RESUME, &plat_priv->driver_state);
 	cnss_rc0_restart_sync(pci_priv);
@@ -5871,6 +6421,16 @@ static int cnss_pci_resume(struct device *dev)
 	/* Also covers an abort before resume_early. */
 	cnss_rc0_clear_m3(pci_priv);
 	plat_priv = pci_priv->plat_priv;
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	if (pci_priv->fast_id && (!plat_priv || !cnss_is_device_powered_on(plat_priv) ||
+	    !test_bit(CNSS_MHI_SUSPEND, &pci_priv->mhi_state) ||
+	    !pci_priv->fast_saved.controller)) {
+		cnss_fast_finish(pci_priv, -EIO);
+		if (plat_priv)
+			clear_bit(CNSS_IN_SUSPEND_RESUME, &plat_priv->driver_state);
+		return -EIO;
+	}
+#endif
 	if (!plat_priv)
 		goto out;
 
@@ -5891,12 +6451,16 @@ static int cnss_pci_resume(struct device *dev)
 	if (!cnss_is_device_powered_on(pci_priv->plat_priv))
 		goto out;
 
-	if (!pci_priv->disable_pc && !skip_m3) {
+	if (
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	    pci_priv->fast_id ||
+#endif
+	    (!pci_priv->disable_pc && !skip_m3)) {
 		mutex_lock(&pci_priv->bus_lock);
 		if (pci_priv->vermeer_rc0)
 			vermeer_pm_mark(VERMEER_PM_M3_EXIT);
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
-		delay = pci_priv->vermeer_rc0 &&
+		delay = pci_priv->vermeer_rc0 && !pci_priv->fast_id &&
 			test_bit(CNSS_MHI_SUSPEND, &pci_priv->mhi_state) &&
 			READ_ONCE(vermeer_wow_delay);
 #endif
@@ -5918,6 +6482,14 @@ static int cnss_pci_resume(struct device *dev)
 	if (!ret && pci_priv->vermeer_rc0)
 		vermeer_pm_mark(VERMEER_PM_WLAN_RESUMED);
 finish:
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	if (!ret && (pci_priv->l1_active || pci_priv->fast_id))
+		cnss_l1_log(pci_priv, "system-resume");
+	if (pci_priv->fast_id && ret == -EHOSTDOWN &&
+	    pci_priv->fast_saved.failed && !cnss_rc0_inaccessible(pci_priv))
+		pci_priv->mhi_ctrl->status_cb(pci_priv->mhi_ctrl, MHI_CB_EE_RDDM);
+	cnss_fast_finish(pci_priv, ret);
+#endif
 	pci_priv->drv_connected_last = 0;
 	clear_bit(CNSS_IN_SUSPEND_RESUME, &plat_priv->driver_state);
 	if (!ret)
@@ -6179,6 +6751,13 @@ static int cnss_pci_runtime_resume(struct device *dev)
 	}
 
 out:
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	if (!ret && pci_priv->vermeer_rc0 && !pci_priv->l1_runtime_seen &&
+	    !test_bit(CNSS_MHI_SUSPEND, &pci_priv->mhi_state)) {
+		cnss_l1_log(pci_priv, "runtime-resume");
+		pci_priv->l1_runtime_seen = true;
+	}
+#endif
 	cnss_pr_vdbg("Runtime resume status: %d\n", ret);
 
 	return ret;
@@ -6654,6 +7233,7 @@ int cnss_pci_is_device_awake(struct device *dev)
 	    (cnss_rc0_inaccessible(pci_priv) ||
 	     test_bit(CNSS_MHI_POWERING_OFF, &pci_priv->mhi_state) ||
 	     test_bit(CNSS_MHI_SUSPEND, &pci_priv->mhi_state) ||
+	     READ_ONCE(mhi_ctrl->dev_state) == MHI_STATE_M3_FAST ||
 	     READ_ONCE(mhi_ctrl->dev_state) == MHI_STATE_M3))
 		return -EHOSTDOWN;
 
@@ -8320,6 +8900,10 @@ static int cnss_pci_enable_bus(struct cnss_pci_data *pci_priv)
 		goto release_region;
 	}
 
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	if (cnss_is_vermeer_rc0(pci_priv))
+		cnss_l1_log(pci_priv, "enumerated");
+#endif
 	/* A PERST recovery must never restore DMA from the probe image. */
 	if (cnss_is_vermeer_rc0(pci_priv)) {
 		pci_clear_master(pci_dev);
@@ -8336,6 +8920,20 @@ static int cnss_pci_enable_bus(struct cnss_pci_data *pci_priv)
 			ret = -ENOMEM;
 			goto unmap;
 		}
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+		if (READ_ONCE(vermeer_l1ss)) {
+			ret = cnss_l1_change(pci_priv, true);
+			if (ret) {
+				WRITE_ONCE(vermeer_l1ss, false);
+				if (pci_priv->l1_fault) {
+					pci_load_and_free_saved_state(pci_dev,
+								      &pci_priv->default_state);
+					goto unmap;
+				}
+				ret = 0;
+			}
+		}
+#endif
 	} else {
 		pci_save_state(pci_dev);
 		pci_priv->default_state = pci_store_saved_state(pci_dev);
@@ -8362,6 +8960,12 @@ static void cnss_pci_disable_bus(struct cnss_pci_data *pci_priv)
 
 	if (!READ_ONCE(pci_priv->vermeer_mhi_stopping))
 		pci_clear_master(pci_dev);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	if ((pci_priv->l1_active || pci_priv->l1_fault) &&
+	    !cnss_rc0_inaccessible(pci_priv) &&
+	    !vermeer_pcie_rc0_blocked() && pci_dev->current_state == PCI_D0)
+		cnss_l1_change(pci_priv, false);
+#endif
 	pci_load_and_free_saved_state(pci_dev, &pci_priv->saved_state);
 	pci_load_and_free_saved_state(pci_dev, &pci_priv->default_state);
 
@@ -8949,6 +9553,77 @@ void cnss_pci_collect_host_dump_info(struct cnss_pci_data *pci_priv)
 }
 #endif
 
+/* MHI already programmed the RDDM RX vector at boot. In SYS_ERROR
+ * a normal M3 -> M0 transition cannot complete. With RC0 awake, sample
+ * only BHI EXECENV and BHIe RXVECSTATUS (drivers/bus/mhi/common.h).
+ * Do not admit general MHI I/O or issue a doorbell while suspended.
+ */
+#define KIWI_BHI_EXECENV          0x28
+#define KIWI_BHIE_RXVECSTATUS     0x78
+
+static int cnss_rc0_rddm_status(struct cnss_pci_data *priv)
+{
+	struct mhi_controller *ctrl = priv->mhi_ctrl;
+	unsigned long flags;
+	u32 status;
+	int ret = -EIO;
+
+	raw_spin_lock_irqsave(&priv->vermeer_mhi_io_lock, flags);
+	if (cnss_rc0_inaccessible(priv) ||
+	    test_bit(CNSS_MHI_POWERING_OFF, &priv->mhi_state) ||
+	    readl(ctrl->bhi + KIWI_BHI_EXECENV) != MHI_EE_RDDM)
+		goto out;
+
+	status = readl(ctrl->bhie + KIWI_BHIE_RXVECSTATUS) >> 30;
+	if (status == 2)
+		ret = 0;
+	else if (status != 3)
+		ret = -EINPROGRESS;
+out:
+	raw_spin_unlock_irqrestore(&priv->vermeer_mhi_io_lock, flags);
+	return ret;
+}
+
+static int cnss_rc0_m3_dump(struct cnss_pci_data *priv)
+{
+	struct mhi_controller *ctrl = priv->mhi_ctrl;
+	struct vermeer_pcie_wake wake;
+	unsigned long deadline;
+	int ret = -ENODEV;
+
+	lockdep_assert_held(&priv->bus_lock);
+	if (!ctrl || current_work() != &priv->plat_priv->event_work ||
+	    !test_bit(CNSS_DEV_ERR_NOTIFY, &priv->plat_priv->driver_state) ||
+	    READ_ONCE(priv->plat_priv->pm_suspend_in_progress))
+		return -EBUSY;
+
+	mutex_lock(&ctrl->pm_mutex);
+	if (!ctrl->regs || !ctrl->bhi || !ctrl->bhie || !ctrl->fbc_image ||
+	    !ctrl->rddm_image || ctrl->reg_len < KIWI_BHIE_RXVECSTATUS + 4 ||
+	    (unsigned long)(ctrl->bhi - ctrl->regs) >
+		    ctrl->reg_len - KIWI_BHI_EXECENV - 4 ||
+	    (unsigned long)(ctrl->bhie - ctrl->regs) >
+		    ctrl->reg_len - KIWI_BHIE_RXVECSTATUS - 4 ||
+	    cnss_rc0_inaccessible(priv))
+		goto unlock;
+	ret = vermeer_pcie_mhi_begin(priv->pci_dev, &wake);
+	if (ret)
+		goto unlock;
+	deadline = jiffies + msecs_to_jiffies(500);
+	do {
+		ret = cnss_rc0_rddm_status(priv);
+		if (ret != -EINPROGRESS)
+			break;
+		usleep_range(1000, 2000);
+	} while (time_before(jiffies, deadline));
+	if (ret == -EINPROGRESS)
+		ret = -ETIMEDOUT;
+	vermeer_pcie_mhi_end(&wake);
+unlock:
+	mutex_unlock(&ctrl->pm_mutex);
+	return ret;
+}
+
 int cnss_pci_collect_dump_info(struct cnss_pci_data *pci_priv, bool in_panic)
 {
 	struct cnss_plat_data *plat_priv = pci_priv->plat_priv;
@@ -8960,6 +9635,7 @@ int cnss_pci_collect_dump_info(struct cnss_pci_data *pci_priv, bool in_panic)
 	struct cnss_fw_mem *fw_mem = plat_priv->fw_mem;
 	int ret = 0, i, j;
 	bool rtpm_resume_vote = false;
+	bool m3_dump = false;
 
 	if (test_bit(CNSS_DEV_ERR_NOTIFY, &plat_priv->driver_state) &&
 	    !test_bit(CNSS_IN_PANIC, &plat_priv->driver_state))
@@ -8983,6 +9659,17 @@ int cnss_pci_collect_dump_info(struct cnss_pci_data *pci_priv, bool in_panic)
 
 	if (!in_panic) {
 		mutex_lock(&pci_priv->bus_lock);
+		if (pci_priv->vermeer_rc0 && plat_priv->pwrseq_managed &&
+		    test_bit(CNSS_MHI_SUSPEND, &pci_priv->mhi_state) &&
+		    test_bit(CNSS_DRIVER_RECOVERY, &plat_priv->driver_state)) {
+			ret = cnss_rc0_m3_dump(pci_priv);
+			mutex_unlock(&pci_priv->bus_lock);
+			cnss_pr_info("Kiwi runtime M3 RDDM collection ret=%d\n", ret);
+			if (ret)
+				goto out;
+			m3_dump = true;
+			goto image_ready;
+		}
 		ret = cnss_pci_check_link_status(pci_priv);
 		if (ret) {
 			if (ret != -EACCES) {
@@ -9046,11 +9733,16 @@ int cnss_pci_collect_dump_info(struct cnss_pci_data *pci_priv, bool in_panic)
 		goto out;
 	}
 	cnss_rddm_trigger_check(pci_priv);
+image_ready:
 	fw_image = pci_priv->mhi_ctrl->fbc_image;
 	rddm_image = pci_priv->mhi_ctrl->rddm_image;
+	if (!fw_image || !rddm_image) {
+		ret = -ENODATA;
+		goto out;
+	}
 	dump_data->nentries = 0;
 
-	if (plat_priv->qdss_mem_seg_len)
+	if (!m3_dump && plat_priv->qdss_mem_seg_len)
 		cnss_pci_dump_qdss_reg(pci_priv);
 	cnss_mhi_dump_sfr(pci_priv);
 
@@ -9523,6 +10215,11 @@ static void cnss_mhi_notify_status(struct mhi_controller *mhi_ctrl,
 		cnss_pci_handle_mhi_sys_err(pci_priv);
 		return;
 	case MHI_CB_EE_RDDM:
+		if (IS_ENABLED(CONFIG_XIAOMI_VERMEER_DEBUG) && pci_priv->vermeer_rc0)
+			cnss_pr_info("KiwiCoex RDDM mhi=%u suspended=%d rpm=%d\n",
+				     READ_ONCE(mhi_ctrl->dev_state),
+				     !!test_bit(CNSS_MHI_SUSPEND, &pci_priv->mhi_state),
+				     READ_ONCE(pci_priv->pci_dev->dev.power.runtime_status));
 		cnss_ignore_qmi_failure(true);
 		set_bit(CNSS_DEV_ERR_NOTIFY, &plat_priv->driver_state);
 		cnss_timer_delete(&plat_priv->fw_boot_timer);
@@ -9651,7 +10348,8 @@ static int cnss_mhi_reg_io(struct cnss_pci_data *priv,
 		 */
 		if (cnss_rc0_inaccessible(priv) ||
 		    (!priv->vermeer_mhi_waking &&
-		     (READ_ONCE(ctrl->dev_state) == MHI_STATE_M3 ||
+		     (READ_ONCE(ctrl->dev_state) == MHI_STATE_M3_FAST ||
+		      READ_ONCE(ctrl->dev_state) == MHI_STATE_M3 ||
 		      test_bit(CNSS_MHI_SUSPEND, &priv->mhi_state)))) {
 			ret = -EIO;
 			goto out;
@@ -9993,6 +10691,10 @@ static void cnss_pci_unregister_mhi(struct cnss_pci_data *pci_priv)
 	mhi_ctrl->irq = NULL;
 	mhi_free_controller(mhi_ctrl);
 	pci_priv->mhi_ctrl = NULL;
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	cnss_fast_finish(pci_priv, -ENODEV);
+	pci_priv->fast_saved = (struct vermeer_mhi_snapshot){};
+#endif
 }
 
 static void cnss_pci_config_regs(struct cnss_pci_data *pci_priv)

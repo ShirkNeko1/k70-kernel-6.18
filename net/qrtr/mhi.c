@@ -196,6 +196,7 @@ static int __maybe_unused qcom_mhi_qrtr_pm_suspend_late(struct device *dev)
 
 		read_lock_irqsave(&ctrl->pm_lock, flags);
 		qdev->channels_retained = ctrl->dev_state == MHI_STATE_M3 ||
+					  ctrl->dev_state == MHI_STATE_M3_FAST ||
 					  vermeer_pcie_rc0_blocked();
 		read_unlock_irqrestore(&ctrl->pm_lock, flags);
 		if (qdev->channels_retained)
