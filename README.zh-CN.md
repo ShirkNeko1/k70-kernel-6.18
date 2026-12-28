@@ -319,7 +319,7 @@ cat /sys/kernel/debug/qcom_stats/vermeer_sleep
 
 需要核对 DDR 投票时，在清醒状态单独读取调试版的 `/sys/kernel/debug/qcom_stats/drvs_ddr_votes`。读取会向 AOP 请求一次快照。不要在挂起过程中轮询。见[20 个 DRV 槽位的采集和比较](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#ddr-投票快照)。
 
-Vermeer 调试版还在 s2idle 的 suspend_late 和 resume_early 各请求一次 DDR 投票，保留完整的 `PM: suspend entry` 到 `PM: suspend exit` 内核日志。用 [suspend_votes.py](vendor/xiaomi/vermeer/scripts/suspend_votes.py) 配对 `K70DRV`。请求可能影响时序，挂起失败回滚也可能产生恢复快照。见[采集和解释方法](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#挂起与恢复的-ddr-投票)。
+Vermeer 调试版在 s2idle 的 suspend_late 仅读取共享内存中的睡眠计数，resume_early 才向 AOP 请求 DDR 投票。保留完整的 `PM: suspend entry` 到 `PM: suspend exit` 内核日志。用 [suspend_votes.py](vendor/xiaomi/vermeer/scripts/suspend_votes.py) 配对 `K70DRV`。请求可能影响时序，挂起失败回滚也可能产生恢复快照。见[采集和解释方法](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#挂起与恢复的-ddr-投票)。
 
 v34 调试版可在同一启动的清醒测试窗口前后各读取一次 `ddr_stats`，随后保存同目录的 `vermeer_sleep`。保留开机至回插后的完整内核日志。以下命令在仓库根执行，文件名代表同一启动的采集结果。
 

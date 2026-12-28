@@ -15,6 +15,8 @@
 
 Kiwi 调试版开启 `VERMEER_KIWI_MODE1=1` 且使用 DP RX 线程时，cfg80211 先暂停 TX 和补包线程，RX 投递线程继续运行。PMO 总线挂起请求成功后，在 HIF 挂起前通过原有事件通知各线程处理队列并等待停止确认。运行时 PM 保持原时序。
 
+有活动 RC0 票据时，系统挂起在请求 WoW 前和 PMO 成功后各检查一次。出现 `reject_rc_pre` 时还未请求 WoW，出现 `reject_rc_ack` 时先恢复 PMO。检查通道、票据、ACK 和挂起期间的唤醒事件。任一检查发现唤醒后，本张票据失效，后续 ACK 无法恢复它。CNSS 和 PCIe 的后续检查仍然生效。
+
 复测时保留完整挂起和恢复日志。若出现 `KiwiReject stage=reject_rx_park`，检查线程管理器状态及停止确认超时。若出现 `reject_rx`，检查最终队列检查前是否又有包到达。两种情况都会中止本次挂起。对比同 ROM 下的尝试数、拒绝数、恢复后收包和 Wi-Fi 连接情况，测试时长需覆盖 300 秒后的边界。
 
 ## 快速挂起预设
@@ -237,7 +239,7 @@ python3 "$s/qcril_locks.py" after.telephony after.power
 python3 "$s/msf_locks.py" --power after.msf --kernel window < battery.window
 ```
 
-K70DRV 的 late 与 early 通过独立 seq 配对。每行 words 包含 20 个连续的八位十六进制原字，从 DRV 0 到 19。脚本固定显示 2、5、8 和所有变化项。括号中为 high14 和 low14，特殊值单列。counter 和 ticks 以 19.2 MHz 计，分别表示读取结束时刻和查询用时。interval_ticks 包含挂起与恢复开销。handoff 只表示本轮有 MC0 交接和 idle 标记。结合 APSS、AOSS、DDR 计数和唤醒原因判断实际驻留。失败回滚、缺行、偏移变化和查询错误不能用于推断睡眠投票。设备在进入 late 前拒绝挂起时可完全没有快照。不要把槽位编号直接映射到某个 RSC 的局部 drv-id。
+K70DRV 的 late 与 early 通过独立 seq 配对。late 行的 passive=1 表示本轮挂起前没有发起 QMP 查询。只在 early 行读取投票，回滚也可产生该行。words 包含 20 个连续的八位十六进制原字，从 DRV 0 到 19。脚本固定显示 2、5、8 和其他非零项。括号中为 high14 和 low14，特殊值单列。counter 和 ticks 以 19.2 MHz 计，分别表示读取结束时刻和查询用时。旧日志中双快照的 interval_ticks 包含挂起与恢复开销。handoff 只表示本轮有 MC0 交接和 idle 标记。结合 APSS、AOSS、DDR 计数和唤醒原因判断实际驻留。失败回滚、缺行、偏移变化和查询错误不能用于推断睡眠投票。设备在进入 late 前拒绝挂起时可完全没有快照。不要把槽位编号直接映射到某个 RSC 的局部 drv-id。
 
 KiwiFast 的 host_err 是转成 -EAGAIN 前的错误码。gate 区分 disable_pc 和 validate，KiwiReject 记录限速后的拒绝阶段和原始返回值。对照同一轮的 prepare、suspend、finish 及 Abort，避免把未到达总线的失败计入 M3。
 
@@ -247,7 +249,7 @@ MSF 的 --kernel 使用同一短时间窗，默认 UTC+8，可用 --offset-minut
 
 ### MC0 峰值来源与换算
 
-在调试版保留连续单次启动的内核窗口，沿用上节命令。增加 K70MCSource、K70MCScale、K70RSC、K70Vote 和 K70TCS。通过 PM 入口和出口划分轮次。K70DRV 的 seq 与 TCS 的 seq 各自递增。不要直接按序号相等关联。wake_match 和 sleep_match 的两个字符依次表示 late 和 early，Y 表示屏蔽 COMMIT 和保留位后 VALID、X、Y 均匹配。回滚中也可采到快照，需另看 APSS 驻留。
+在调试版保留连续单次启动的内核窗口，沿用上节命令。增加 K70MCSource、K70MCScale、K70RSC、K70Vote 和 K70TCS。通过 PM 入口和出口划分轮次。K70DRV 的 seq 与 TCS 的 seq 各自递增。不要直接按序号相等关联。wake_match 和 sleep_match 的单个字符表示 early，旧日志的两个字符依次表示 late 和 early，Y 表示屏蔽 COMMIT 和保留位后 VALID、X、Y 均匹配。回滚中也可采到快照，需另看 APSS 驻留。
 
 K70RSC 提供控制器设备名、局部 DRV 编号和 MC0 地址。与设备树的 apps_rsc 和 hlos 连接一起核对。K70MCSource 给出最近一次 EBI 聚合时包含 WAKE 的最大峰值请求，tag=0 包括所有常规桶，tag=3 包括 AMC 和 WAKE。ties 为并列最大请求数，初始带宽、并列、无票或更新未提交时不能唯一归属。K70MCScale 在保底处理前记录 AMC、WAKE、睡眠的 X/Y 和换算参数。按下式复核峰值，每次除法向下取整，正数小于除数时保留 1。
 
@@ -320,7 +322,7 @@ python3 "$s/suspend_votes.py" <window
 
 K70TCSClock 在同次 machine_suspend 内核对 entry、flush、exit 与恢复后 post，计数频率为 19.2 MHz。paired=0 表示缺少匹配刷新或退出边界。K70SlotExit 在退出时读回，按 seq、BCM、wake 与 K70Slot 对照。new_at_exit 和 new_after_exit 屏蔽其他位后分别给出两个区间的新增发出位和完成位。退出前清零、状态复用或硬件未实现该状态位时都可能始终读零，不能据此判定执行失败。回滚路径也可能有样本。
 
-K70DDRTable 在 late 与 early 的 QMP 请求前核对 MSG RAM 的目录、表头与范围。stable 只校验目录与表长，不能证明所有字段原子更新。lpm 与 freq 为对应类型的计数及原始 ticks 总和，类型 2 不计入。零增量不能排除固件只在显式同步后更新。
+K70DDRTable 在 late 与 early 被动核对 MSG RAM 的目录、表头与范围。stable 只校验目录与表长，不能证明所有字段原子更新。lpm 与 freq 为对应类型的计数及原始 ticks 总和，类型 2 不计入。零增量不能排除固件只在显式同步后更新。
 
 KiwiInitial 的 set 和 clear 是标志更新后的限速记录。noirq 的 begin、check 和 ns 分别在主机回调入口、HIF 返回后与目标检查后采集。按启动时钟比较最近标记与检查窗口，缺失标记或不同 CPU 的并发会限制归因。RX 采样可能漏掉入队和采样之间已取走的项。
 
