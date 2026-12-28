@@ -23,6 +23,7 @@ typedef int atomic_t;
 #define module_param(name,type,mode) _Static_assert(sizeof(name) == 4 && mode == 0400, "phase")
 #define __iomem
 #define SZ_256K (256 * 1024)
+#undef static_assert
 #define static_assert(x) _Static_assert(x, #x)
 #define ATOMIC_INIT(v) (v)
 #define READ_ONCE(v) (v)
