@@ -3667,8 +3667,9 @@ static void vermeer_bpf_packet(const uint8_t *p, uint32_t len)
 			payload = tcp_len - hdr;
 		}
 	}
-	pr_info_ratelimited("K70Wake eth=%x proto=%d group=%u svc=%u icmp6=%d len=%u flags=%d payload=%d\n",
-			    type, proto, p[0] & 1U, service, icmp6, len, flags, payload);
+	pr_info_ratelimited("K70Wake eth=%x proto=%d group=%u svc=%u icmp6=%d len=%u flags=%d payload=%d boot_ms=%llu\n",
+			    type, proto, p[0] & 1U, service, icmp6, len, flags, payload,
+			    div_u64(ktime_get_boottime_ns(), NSEC_PER_MSEC));
 	vermeer_wow_stage(p[0] & 1 ? "bpf_group" : "bpf_unicast", type, proto, len);
 }
 #endif

@@ -1512,6 +1512,10 @@ int wlan_hdd_bus_suspend_noirq(void)
 	int errno;
 	uint32_t pending_events;
 
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	u64 k70_begin = ktime_get_boottime_ns(), k70_check;
+#endif
+
 	hdd_debug("start bus_suspend_noirq");
 
 	if (!hdd_ctx)
@@ -1532,10 +1536,20 @@ int wlan_hdd_bus_suspend_noirq(void)
 		return -EINVAL;
 
 	errno = hif_bus_suspend_noirq(hif_ctx);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	k70_check = ktime_get_boottime_ns();
+	if (errno)
+		pr_info("KiwiInitial stage=hif begin=%llu ns=%llu err=%d\n",
+			k70_begin, k70_check, errno);
+#endif
 	if (errno)
 		goto done;
 
 	errno = ucfg_pmo_psoc_is_target_wake_up_received(hdd_ctx->psoc);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	pr_info("KiwiInitial stage=noirq begin=%llu check=%llu ns=%llu err=%d\n",
+		k70_begin, k70_check, ktime_get_boottime_ns(), errno);
+#endif
 	if (errno == -EAGAIN) {
 		hdd_err("Firmware attempting wakeup, try again");
 		wlan_hdd_inc_suspend_stats(hdd_ctx,

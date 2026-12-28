@@ -1782,6 +1782,10 @@ QDF_STATUS pmo_core_psoc_bus_resume_req(struct wlan_objmgr_psoc *psoc,
 	pmo_debug("wow mode %d", wow_mode);
 
 	pmo_core_update_wow_initial_wake_up(psoc_ctx, 0);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	pr_info_ratelimited("KiwiInitial stage=%s ns=%llu\n", "clear",
+			    ktime_get_boottime_ns());
+#endif
 
 	/* If target was not suspended, bail out */
 	if (qdf_is_fw_down() || !pmo_tgt_is_target_suspended(psoc)) {
@@ -1910,6 +1914,10 @@ int pmo_core_psoc_clear_target_wake_up(struct wlan_objmgr_psoc *psoc)
 
 	psoc_ctx = pmo_psoc_get_priv(psoc);
 	pmo_core_update_wow_initial_wake_up(psoc_ctx, 0);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	pr_info_ratelimited("KiwiInitial stage=%s ns=%llu\n", "clear",
+			    ktime_get_boottime_ns());
+#endif
 
 	pmo_psoc_put_ref(psoc);
 out:
@@ -1935,6 +1943,10 @@ void pmo_core_psoc_handle_initial_wake_up(void *cb_ctx)
 		hif_rtpm_check_and_request_resume(true);
 
 	pmo_core_update_wow_initial_wake_up(psoc_ctx, 1);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	pr_info_ratelimited("KiwiInitial stage=%s ns=%llu\n", "set",
+			    ktime_get_boottime_ns());
+#endif
 }
 
 QDF_STATUS pmo_core_config_listen_interval(struct wlan_objmgr_vdev *vdev,

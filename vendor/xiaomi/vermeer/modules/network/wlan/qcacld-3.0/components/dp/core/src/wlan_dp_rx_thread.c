@@ -382,6 +382,9 @@ static QDF_STATUS dp_rx_tm_thread_enqueue(struct dp_rx_thread *rx_thread,
 	qdf_nbuf_queue_head_enqueue_tail(&rx_thread->nbuf_queue, head_ptr);
 
 enq_done:
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	WRITE_ONCE(rx_thread->k70_last_enq_ns, ktime_get_boottime_ns());
+#endif
 	temp_qlen = qdf_nbuf_queue_head_qlen(&rx_thread->nbuf_queue);
 
 	rx_thread->stats.nbuf_queued[reo_ring_num] += nbuf_queued;
@@ -396,6 +399,9 @@ enq_done:
 		 rx_thread, wait_q_ptr,
 		 qdf_nbuf_queue_head_qlen(&rx_thread->nbuf_queue));
 
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	WRITE_ONCE(rx_thread->k70_post_ns, ktime_get_boottime_ns());
+#endif
 	qdf_set_bit(RX_POST_EVENT, &rx_thread->event_flag);
 	qdf_wake_up_interruptible(wait_q_ptr);
 
@@ -460,6 +466,39 @@ static qdf_nbuf_t dp_rx_tm_thread_dequeue(struct dp_rx_thread *rx_thread)
 	qdf_nbuf_t head;
 
 	head = qdf_nbuf_queue_head_dequeue(&rx_thread->nbuf_queue);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	if (head) {
+		u64 pending = READ_ONCE(rx_thread->k70_pending_ns);
+		u64 now = ktime_get_boottime_ns();
+
+		WRITE_ONCE(rx_thread->k70_last_deq_ns, now);
+		if (pending && cmpxchg(&rx_thread->k70_pending_ns, pending, 0) == pending) {
+#ifdef CONFIG_SCHED_INFO
+			if (rx_thread->k70_prev_run_ns && now >= pending)
+				pr_info_ratelimited("KiwiRXPrior thread=%u pending_ns=%llu delay_ns=%llu start=%llu end=%llu rq_ns=%llu exec_ns=%llu switches=%lu current_start=%llu\n",
+						    rx_thread->id, pending, now - pending,
+						    rx_thread->k70_prev_start, rx_thread->k70_prev_run_ns,
+						    rx_thread->k70_prev_rq_ns, rx_thread->k70_prev_cpu_ns,
+						    rx_thread->k70_prev_cs, rx_thread->k70_batch_start);
+			if (rx_thread->k70_prev_run_ns)
+				pr_info_ratelimited("KiwiRXBatch thread=%u pending_ns=%llu prev_end=%llu post=%llu rq_ns=%llu exec_ns=%llu switches=%lu\n",
+						    rx_thread->id, pending, rx_thread->k70_prev_run_ns,
+						    READ_ONCE(rx_thread->k70_post_ns),
+						    current->sched_info.run_delay - rx_thread->k70_prev_delay,
+						    current->se.sum_exec_runtime - rx_thread->k70_prev_exec,
+						    current->nvcsw + current->nivcsw - rx_thread->k70_prev_switches);
+#endif
+			pr_info_ratelimited("KiwiRXRun thread=%u pending_ns=%llu wait=%llu run=%llu cpu=%u pid=%d vcs=%lu ivcs=%lu\n",
+					    rx_thread->id, pending, READ_ONCE(rx_thread->k70_wait_ns),
+					    READ_ONCE(rx_thread->k70_run_ns), raw_smp_processor_id(),
+					    current->pid, current->nvcsw, current->nivcsw);
+			pr_info_ratelimited("KiwiRXNext pending_ns=%llu dequeue_ns=%llu left=%u thread=%u\n",
+					    pending, now,
+					    (unsigned int)qdf_nbuf_queue_head_qlen(&rx_thread->nbuf_queue),
+					    rx_thread->id);
+		}
+	}
+#endif
 	dp_rx_thread_adjust_nbuf_list(head);
 
 	dp_debug("Dequeued %pK nbuf_list", head);
@@ -730,6 +769,9 @@ static int dp_rx_thread_loop(void *arg)
 	while (!shutdown) {
 		/* This implements the execution model algorithm */
 		dp_debug("sleeping");
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+		WRITE_ONCE(rx_thread->k70_wait_ns, ktime_get_boottime_ns());
+#endif
 		status =
 		    qdf_wait_queue_interruptible
 				(rx_thread->wait_q,
@@ -739,6 +781,9 @@ static int dp_rx_thread_loop(void *arg)
 						     &rx_thread->event_flag) ||
 				 qdf_atomic_test_bit(RX_VDEV_DEL_EVENT,
 						     &rx_thread->event_flag));
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+		WRITE_ONCE(rx_thread->k70_run_ns, ktime_get_boottime_ns());
+#endif
 		dp_debug("woken up");
 		status_intr = qdf_status_from_os_return(status);
 		if (status_intr == QDF_STATUS_E_RESTART) {
@@ -746,7 +791,27 @@ static int dp_rx_thread_loop(void *arg)
 			break;
 		}
 		qdf_atomic_clear_bit(RX_POST_EVENT, &rx_thread->event_flag);
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_SCHED_INFO)
+		rx_thread->k70_batch_start = ktime_get_boottime_ns();
+		rx_thread->k70_batch_delay = current->sched_info.run_delay;
+		rx_thread->k70_batch_exec = current->se.sum_exec_runtime;
+		rx_thread->k70_batch_switches = current->nvcsw + current->nivcsw;
+#endif
 		dp_rx_thread_sub_loop(rx_thread, &shutdown);
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_SCHED_INFO)
+		/* Only the consumer reads these baselines. Never follow a remote task pointer. */
+		rx_thread->k70_prev_start = rx_thread->k70_batch_start;
+		rx_thread->k70_prev_run_ns = ktime_get_boottime_ns();
+		rx_thread->k70_prev_rq_ns = current->sched_info.run_delay -
+					   rx_thread->k70_batch_delay;
+		rx_thread->k70_prev_cpu_ns = current->se.sum_exec_runtime -
+					    rx_thread->k70_batch_exec;
+		rx_thread->k70_prev_cs = current->nvcsw + current->nivcsw -
+					 rx_thread->k70_batch_switches;
+		rx_thread->k70_prev_delay = current->sched_info.run_delay;
+		rx_thread->k70_prev_exec = current->se.sum_exec_runtime;
+		rx_thread->k70_prev_switches = current->nvcsw + current->nivcsw;
+#endif
 	}
 
 	/* If we get here the scheduler thread must exit */
@@ -962,6 +1027,18 @@ static QDF_STATUS dp_rx_tm_thread_init(struct dp_rx_thread *rx_thread,
 		return QDF_STATUS_E_FAULT;
 	}
 	rx_thread->id = id;
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	rx_thread->k70_last_enq_ns = 0;
+	rx_thread->k70_last_deq_ns = 0;
+	rx_thread->k70_pending_ns = 0;
+	rx_thread->k70_wait_ns = 0;
+	rx_thread->k70_run_ns = 0;
+	rx_thread->k70_post_ns = 0;
+	rx_thread->k70_prev_run_ns = 0;
+	rx_thread->k70_prev_delay = 0;
+	rx_thread->k70_prev_exec = 0;
+	rx_thread->k70_prev_switches = 0;
+#endif
 	rx_thread->event_flag = 0;
 	qdf_nbuf_queue_head_init(&rx_thread->nbuf_queue);
 	qdf_event_create(&rx_thread->start_event);
@@ -1923,7 +2000,7 @@ QDF_STATUS dp_txrx_deinit(ol_txrx_soc_handle soc)
 int dp_rx_tm_get_pending(ol_txrx_soc_handle soc)
 {
 	int i;
-	int num_pending = 0;
+	int queued, num_pending = 0;
 	struct dp_rx_thread *rx_thread;
 	struct dp_txrx_handle *dp_ext_hdl;
 	struct dp_rx_tm_handle *rx_tm_hdl;
@@ -1941,7 +2018,28 @@ int dp_rx_tm_get_pending(ol_txrx_soc_handle soc)
 		rx_thread = rx_tm_hdl->rx_thread[i];
 		if (!rx_thread)
 			continue;
-		num_pending += qdf_nbuf_queue_head_qlen(&rx_thread->nbuf_queue);
+		queued = qdf_nbuf_queue_head_qlen(&rx_thread->nbuf_queue);
+
+		num_pending += queued;
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+		if (queued) {
+			u64 now = ktime_get_boottime_ns();
+
+			WRITE_ONCE(rx_thread->k70_pending_ns, now);
+			pr_info_ratelimited("KiwiRXCheck thread=%u pending_ns=%llu wait=%llu run=%llu post=%llu\n",
+					    rx_thread->id, now, READ_ONCE(rx_thread->k70_wait_ns),
+					    READ_ONCE(rx_thread->k70_run_ns), READ_ONCE(rx_thread->k70_post_ns));
+			pr_info_ratelimited("KiwiRX%u pending_ns=%llu enq_ns=%llu deq_ns=%llu queued=%d in=%u out=%u flushed=%u\n",
+					    rx_thread->id, now, READ_ONCE(rx_thread->k70_last_enq_ns),
+					    READ_ONCE(rx_thread->k70_last_deq_ns), queued,
+					    READ_ONCE(rx_thread->stats.nbuf_queued_total),
+					    READ_ONCE(rx_thread->stats.nbuf_dequeued),
+					    READ_ONCE(rx_thread->stats.rx_flushed));
+		}
+		if (queued)
+			pr_info_ratelimited("KiwiRX thread=%d queued=%d threads=%d\n",
+					    i, queued, rx_tm_hdl->num_dp_rx_threads);
+#endif
 	}
 
 	if (num_pending)

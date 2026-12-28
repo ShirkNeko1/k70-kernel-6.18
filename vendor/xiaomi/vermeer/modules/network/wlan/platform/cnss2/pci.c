@@ -5489,6 +5489,10 @@ static int cnss_pci_suspend_driver(struct cnss_pci_data *pci_priv)
 	    driver_ops && driver_ops->suspend) {
 		ret = driver_ops->suspend(pci_dev, state);
 		if (ret) {
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+			if (pci_priv->fast_id)
+				cnss_pr_info("KiwiFast %u host_err=%d\n", pci_priv->fast_id, ret);
+#endif
 			#ifndef OPLUS_FEATURE_WIFI_DCS_SWITCH
 			//Add for wifi switch monitor
 			cnss_pr_err("Failed to suspend host driver, err = %d\n",
@@ -6335,10 +6339,16 @@ static int cnss_pci_suspend(struct device *dev)
 	/* Latch the system WoW choice without changing the driver's PC vote. */
 	pci_priv->vermeer_skip_m3 = pci_priv->vermeer_rc0;
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
-	if (pci_priv->fast_id && (pci_priv->disable_pc ||
-	    vermeer_drv_validate(pci_priv->fast_id, false))) {
-		ret = -EAGAIN;
-		goto resume_driver;
+	if (pci_priv->fast_id) {
+		bool disabled = pci_priv->disable_pc;
+
+		ret = disabled ? -EAGAIN : vermeer_drv_validate(pci_priv->fast_id, false);
+		if (ret) {
+			cnss_pr_info("KiwiFast %u gate=%s err=%d\n", pci_priv->fast_id,
+				     disabled ? "disable_pc" : "validate", ret);
+			ret = -EAGAIN;
+			goto resume_driver;
+		}
 	}
 	if (ordinary || pci_priv->fast_id)
 		pci_priv->vermeer_skip_m3 = false;
@@ -6581,8 +6591,14 @@ static int cnss_pci_suspend_noirq(struct device *dev)
 	 * Abort before HIF changes state, while RC0 still belongs to the AP.
 	 */
 	if (pci_priv->vermeer_m3_reported) {
-		if (!cnss_rc0_m3_idle(pci_priv))
+		if (!cnss_rc0_m3_idle(pci_priv)) {
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+			pr_info("KiwiFast %u noirq=m3_idle err=%d suspended=%d\n",
+				pci_priv->fast_id, -EBUSY,
+				!!test_bit(CNSS_MHI_SUSPEND, &pci_priv->mhi_state));
+#endif
 			return -EBUSY;
+		}
 		vermeer_pm_mark(VERMEER_PM_M3_IDLE);
 	}
 
@@ -6592,6 +6608,10 @@ static int cnss_pci_suspend_noirq(struct device *dev)
 	if (test_bit(CNSS_DRIVER_REGISTERED, &plat_priv->driver_state) &&
 	    driver_ops && driver_ops->suspend_noirq)
 		ret = driver_ops->suspend_noirq(pci_dev);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	if (ret && pci_priv->fast_id)
+		pr_info("KiwiFast %u noirq=host err=%d\n", pci_priv->fast_id, ret);
+#endif
 
 	if ((pci_priv->disable_pc || pci_priv->vermeer_skip_m3) &&
 	    !pci_dev->state_saved &&

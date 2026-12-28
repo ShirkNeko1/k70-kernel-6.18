@@ -116,6 +116,10 @@ static atomic_t vermeer_seq = ATOMIC_INIT(0);
 void vermeer_wow_stage(const char *stage, unsigned int id, int result,
 		       unsigned int detail)
 {
+	/* Preserve the rejection stage before CNSS translates it to -EAGAIN. */
+	if (!strncmp(stage, "reject_", 7))
+		pr_info_ratelimited("KiwiReject stage=%s type=%u result=%d\n",
+				    stage, id, result);
 	if (READ_ONCE(vermeer_wow_wmi) && trace_vermeer_wmi_enabled())
 		trace_vermeer_wmi(stage, 0, id, result, detail);
 }

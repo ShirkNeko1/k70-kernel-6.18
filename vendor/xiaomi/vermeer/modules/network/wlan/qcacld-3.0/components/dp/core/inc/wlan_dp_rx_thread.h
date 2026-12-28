@@ -134,6 +134,26 @@ enum dp_rx_refill_thread_state {
  * @net_dev: Array to store the netdev references
  */
 struct dp_rx_thread {
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	u64 k70_last_enq_ns;
+	u64 k70_last_deq_ns;
+	u64 k70_pending_ns;
+	u64 k70_wait_ns;
+	u64 k70_run_ns;
+	u64 k70_post_ns;
+	u64 k70_batch_start;
+	u64 k70_batch_delay;
+	u64 k70_batch_exec;
+	unsigned long k70_batch_switches;
+	u64 k70_prev_start;
+	u64 k70_prev_rq_ns;
+	u64 k70_prev_cpu_ns;
+	unsigned long k70_prev_cs;
+	u64 k70_prev_run_ns;
+	u64 k70_prev_delay;
+	u64 k70_prev_exec;
+	unsigned long k70_prev_switches;
+#endif
 	uint8_t id;
 	qdf_thread_t *task;
 	qdf_event_t start_event;
