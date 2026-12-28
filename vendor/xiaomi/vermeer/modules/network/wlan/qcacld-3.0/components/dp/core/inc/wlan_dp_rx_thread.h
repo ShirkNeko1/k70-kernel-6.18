@@ -210,13 +210,15 @@ struct dp_rx_refill_thread {
  * @DP_RX_THREADS_RUNNING: rx threads functional(NOT suspended, processing
  *			  packets or waiting on a wait_queue)
  * @DP_RX_THREADS_SUSPENDING: rx thread is suspending
- * @DP_RX_THREADS_SUSPENDED: rx_threads suspended from cfg8011 suspend
+ * @DP_RX_THREADS_SUSPENDED: RX workers have acknowledged suspend
+ * @DP_RX_THREADS_WAIT_WOW: workers still running during the WoW handshake
  */
 enum dp_rx_thread_state {
 	DP_RX_THREADS_INVALID,
 	DP_RX_THREADS_RUNNING,
 	DP_RX_THREADS_SUSPENDING,
-	DP_RX_THREADS_SUSPENDED
+	DP_RX_THREADS_SUSPENDED,
+	DP_RX_THREADS_WAIT_WOW
 };
 
 /**
@@ -506,6 +508,38 @@ ret:
 	return qdf_status;
 }
 
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI) && \
+	defined(VERMEER_KIWI_MODE1)
+#define VERMEER_KIWI_LATE_RX_SUSPEND
+
+/*
+ * cfg80211 suspend precedes the PCI WoW handshake. Keep the stack delivery
+ * workers available for frames arriving during that handshake. The normal
+ * suspend event runs the normal queue and GRO work before acknowledging.
+ * Only the serialized PM callbacks change the thread manager state.
+ */
+static inline QDF_STATUS dp_rx_suspend_after_wow(ol_txrx_soc_handle soc)
+{
+	struct dp_txrx_handle *dp;
+	QDF_STATUS status;
+
+	if (!soc)
+		return QDF_STATUS_E_INVAL;
+	dp = cdp_soc_get_dp_txrx_handle(soc);
+	if (!dp)
+		return QDF_STATUS_E_FAULT;
+	if (dp->rx_tm_hdl.state != DP_RX_THREADS_WAIT_WOW)
+		return QDF_STATUS_E_BUSY;
+
+	status = dp_rx_tm_suspend(&dp->rx_tm_hdl);
+	/* On failure dp_rx_tm_suspend has already resumed the workers. */
+	if (QDF_IS_STATUS_ERROR(status))
+		dp->rx_tm_hdl.state = DP_RX_THREADS_WAIT_WOW;
+
+	return status;
+}
+#endif
+
 /**
  * dp_txrx_resume() - resume all threads
  * @soc: ol_txrx_soc_handle object
@@ -536,6 +570,13 @@ static inline QDF_STATUS dp_txrx_resume(ol_txrx_soc_handle soc)
 			return qdf_status;
 	}
 
+#ifdef VERMEER_KIWI_LATE_RX_SUSPEND
+	/* Abort before WoW, or a failed park. No worker needs a resume token. */
+	if (dp_ext_hdl->rx_tm_hdl.state == DP_RX_THREADS_WAIT_WOW) {
+		dp_ext_hdl->rx_tm_hdl.state = DP_RX_THREADS_RUNNING;
+		return QDF_STATUS_SUCCESS;
+	}
+#endif
 	qdf_status = dp_rx_tm_resume(&dp_ext_hdl->rx_tm_hdl);
 ret:
 	return qdf_status;
@@ -571,7 +612,15 @@ static inline QDF_STATUS dp_txrx_suspend(ol_txrx_soc_handle soc)
 			return qdf_status;
 	}
 
+#ifdef VERMEER_KIWI_LATE_RX_SUSPEND
+	if (dp_ext_hdl->rx_tm_hdl.state == DP_RX_THREADS_RUNNING) {
+		dp_ext_hdl->rx_tm_hdl.state = DP_RX_THREADS_WAIT_WOW;
+		return QDF_STATUS_SUCCESS;
+	}
+	qdf_status = QDF_STATUS_E_BUSY;
+#else
 	qdf_status = dp_rx_tm_suspend(&dp_ext_hdl->rx_tm_hdl);
+#endif
 	if (QDF_IS_STATUS_ERROR(qdf_status) && refill_thread->enabled)
 		dp_rx_refill_thread_resume(refill_thread);
 

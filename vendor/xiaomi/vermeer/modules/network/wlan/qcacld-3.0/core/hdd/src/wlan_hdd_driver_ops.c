@@ -1385,6 +1385,21 @@ static int __wlan_hdd_bus_suspend(struct wow_enable_params wow_params,
 		goto late_hif_resume;
 	}
 
+#ifdef VERMEER_KIWI_LATE_RX_SUSPEND
+	/*
+	 * Park before HIF suspend. A later arrival must still fail the final
+	 * cdp_rx_get_pending() check and unwind through resume_txrx.
+	 */
+	if (ucfg_dp_is_rx_threads_enabled(hdd_ctx->psoc)) {
+		status = dp_rx_suspend_after_wow(dp_soc);
+		err = qdf_status_to_os_return(status);
+		if (err) {
+			vermeer_wow_stage("reject_rx_park", type, err, 0);
+			goto resume_pmo;
+		}
+	}
+#endif
+
 	hif_system_pm_set_state_suspended(hif_ctx);
 
 	err = hif_bus_suspend(hif_ctx);

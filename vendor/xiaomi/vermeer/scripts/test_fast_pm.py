@@ -386,6 +386,107 @@ class FastPM(unittest.TestCase):
                             '-', '-o', exe], input=COMMON + source, text=True, check=True)
             subprocess.run([exe], cwd=tmp, check=True)
 
+    def test_kiwi_wow_rx_window(self):
+        wlan = ROOT / 'vendor/xiaomi/vermeer/modules/network/wlan/qcacld-3.0'
+        header = (wlan / 'components/dp/core/inc/wlan_dp_rx_thread.h').read_text()
+        hdd = (wlan / 'core/hdd/src/wlan_hdd_driver_ops.c').read_text()
+        start = hdd.index('static int __wlan_hdd_bus_suspend(')
+        wow = hdd.index('ucfg_pmo_psoc_bus_suspend_req(', start)
+        park = hdd.index('dp_rx_suspend_after_wow(dp_soc)', wow)
+        hif = hdd.index('hif_bus_suspend(hif_ctx)', wow)
+        pending = hdd.index('pending = cdp_rx_get_pending(', hif)
+        self.assertLess(park, hif)
+        self.assertIn('goto resume_pmo;', hdd[park:hif])
+        self.assertIn('goto resume_txrx;', hdd[pending:hdd.index('ucfg_dp_dal_notify_suspend', pending)])
+        enum = header.index('enum dp_rx_thread_state {')
+        helpers = header.index('#if defined(CONFIG_XIAOMI_VERMEER_DEBUG)', header.index('dp_txrx_flush_pkts_by_vdev_id('))
+        code = header[enum:header.index('};', enum)+2] + r"""
+typedef void *ol_txrx_soc_handle;
+typedef int QDF_STATUS;
+enum { QDF_STATUS_SUCCESS, QDF_STATUS_E_BUSY, QDF_STATUS_E_INVAL, QDF_STATUS_E_FAULT };
+#define QDF_IS_STATUS_ERROR(x) ((x) != 0)
+struct dp_rx_refill_thread { bool enabled, parked; };
+struct dp_rx_tm_handle { enum dp_rx_thread_state state; };
+struct dp_txrx_handle {
+    struct dp_rx_refill_thread refill_thread;
+    struct dp_rx_tm_handle rx_tm_hdl;
+};
+#define cdp_soc_get_dp_txrx_handle(soc) (soc)
+static int pending, delivered, fail, resumes;
+static int dp_rx_refill_thread_suspend(struct dp_rx_refill_thread *r)
+{
+    assert(!r->parked);
+    r->parked = true;
+    return 0;
+}
+static int dp_rx_refill_thread_resume(struct dp_rx_refill_thread *r)
+{
+    assert(r->parked);
+    r->parked = false;
+    return 0;
+}
+static int dp_rx_tm_suspend(struct dp_rx_tm_handle *tm)
+{
+    if (fail) {
+        tm->state = DP_RX_THREADS_RUNNING; /* native timeout unwind */
+        return QDF_STATUS_E_BUSY;
+    }
+    delivered += pending;
+    pending = 0;
+    tm->state = DP_RX_THREADS_SUSPENDED;
+    return 0;
+}
+static int dp_rx_tm_resume(struct dp_rx_tm_handle *tm)
+{
+    assert(tm->state == DP_RX_THREADS_SUSPENDED);
+    tm->state = DP_RX_THREADS_RUNNING;
+    resumes++;
+    return 0;
+}
+""" + header[helpers:header.index('/**\n * dp_rx_enqueue_pkt()', helpers)] + r"""
+int main(void)
+{
+    struct dp_txrx_handle dp = { .refill_thread.enabled = true,
+                                 .rx_tm_hdl.state = DP_RX_THREADS_RUNNING };
+    assert(!dp_txrx_suspend(&dp));
+    assert(dp.refill_thread.parked);
+    pending = 1; /* Frame arrives between cfg80211 and firmware ack. */
+#ifdef EXPECT_DEFER
+    assert(dp.rx_tm_hdl.state == DP_RX_THREADS_WAIT_WOW);
+    assert(!dp_rx_suspend_after_wow(&dp));
+    assert(delivered == 1 && pending == 0);
+    pending++; /* A late packet must survive for the final busy check. */
+    assert(dp_rx_suspend_after_wow(&dp) == QDF_STATUS_E_BUSY);
+#else
+    assert(delivered == 0);
+#endif
+    assert(pending == 1 && dp.rx_tm_hdl.state == DP_RX_THREADS_SUSPENDED);
+    assert(!dp_txrx_resume(&dp));
+    assert(resumes == 1 && !dp.refill_thread.parked);
+#ifdef EXPECT_DEFER
+    assert(!dp_txrx_suspend(&dp));
+    assert(!dp_txrx_resume(&dp)); /* WoW failed before the park. */
+    assert(resumes == 1 && !dp.refill_thread.parked);
+    fail = 1;
+    assert(!dp_txrx_suspend(&dp));
+    assert(dp_rx_suspend_after_wow(&dp) == QDF_STATUS_E_BUSY);
+    assert(!dp_txrx_resume(&dp));
+    assert(resumes == 1 && !dp.refill_thread.parked);
+    fail = 0;
+    dp.refill_thread.enabled = false;
+    assert(!dp_txrx_suspend(&dp));
+    assert(!dp_rx_suspend_after_wow(&dp));
+    assert(!dp_txrx_resume(&dp));
+    assert(resumes == 2 && delivered == 2 && !pending);
+#endif
+    return 0;
+}
+"""
+        debug = '#define CONFIG_XIAOMI_VERMEER_DEBUG\n#define QCA_WIFI_KIWI\n'
+        self.execute(code)
+        self.execute(debug + code)
+        self.execute(debug + '#define VERMEER_KIWI_MODE1\n#define EXPECT_DEFER\n' + code)
+
     def test_tcs_votes(self):
         src = (ROOT / 'drivers/soc/qcom/rpmh.c').read_text()
         self.execute(r"""
