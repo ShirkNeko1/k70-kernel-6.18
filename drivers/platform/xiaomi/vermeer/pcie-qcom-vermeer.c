@@ -81,7 +81,28 @@ static bool verified;
 static u32 generation, session, serial, ticket;
 static bool acknowledged, armed;
 static bool enable_first, probe_only;
-static bool keep_clocks, keep_requested;
+static bool keep_clocks;
+static unsigned int keep_mask, keep_requested;
+
+static int set_keep_mask(const char *val, const struct kernel_param *kp)
+{
+	unsigned int mask;
+	int ret = kstrtouint(val, 0, &mask);
+
+	if (ret)
+		return ret;
+	if (mask > 0xf)
+		return -EINVAL;
+	WRITE_ONCE(*(unsigned int *)kp->arg, mask);
+	return 0;
+}
+
+static const struct kernel_param_ops keep_mask_ops = {
+	.set = set_keep_mask,
+	.get = param_get_uint,
+};
+module_param_cb(keep_mask, &keep_mask_ops, &keep_mask, 0600);
+MODULE_PARM_DESC(keep_mask, "Fast WoW votes: RC AUX=1 PHY AUX=2 RCHNG=4 PIPE=8");
 static struct phy *fast_phy;
 module_param(keep_clocks, bool, 0600);
 MODULE_PARM_DESC(keep_clocks, "Keep four local clock votes during Fast WoW");
@@ -91,7 +112,7 @@ MODULE_PARM_DESC(enable_first, "Fast WoW only: ENABLE/DISABLE probe, always abor
 static bool fault;
 static struct device *owner;
 static struct clk *votes[4];
-static bool votes_kept;
+static unsigned int votes_kept;
 
 static int drv_rx(struct rpmsg_device *rpdev, void *data, int len, void *priv, u32 src)
 {
@@ -273,7 +294,12 @@ int vermeer_drv_prepare(u32 *id)
 	    pm_wakeup_pending() || !vermeer_pcie_clocks_restored())
 		return -EAGAIN;
 	probe_only = READ_ONCE(enable_first);
-	keep_requested = READ_ONCE(keep_clocks);
+	keep_requested = READ_ONCE(keep_mask);
+	if (READ_ONCE(keep_clocks)) {
+		if (keep_requested)
+			return -EINVAL;
+		keep_requested = 0xf;
+	}
 	if (probe_only && keep_requested)
 		return -EINVAL;
 	session = generation;
@@ -340,7 +366,9 @@ static int drv_reclaim(struct device *dev, void __iomem *parf)
 	if (fast_phy)
 		vermeer_phy_votes(fast_phy, "wake");
 #endif
-	for (i = 0; !votes_kept && i < ARRAY_SIZE(votes); i++) {
+	for (i = 0; i < ARRAY_SIZE(votes); i++) {
+		if (votes_kept & BIT(i))
+			continue;
 		ret = clk_prepare_enable(votes[i]);
 		if (ret) {
 			dev_err(dev, "DRV clock %d restore failed: %d\n", i, ret);
@@ -604,19 +632,19 @@ enable:
 	verified = true;
 	owner = dev;
 	vermeer_pm_mark(VERMEER_PM_RC_SLEEP);
-	votes_kept = false;
+	votes_kept = 0;
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
 	fast_phy = fast ? phy : NULL;
-	votes_kept = fast && keep_requested;
+	votes_kept = fast ? keep_requested : 0;
 	if (fast_phy)
 		vermeer_phy_votes(fast_phy, "enabled");
 #endif
-	if (!votes_kept)
-		for (i = ARRAY_SIZE(votes) - 1; i >= 0; i--)
+	for (i = ARRAY_SIZE(votes) - 1; i >= 0; i--)
+		if (!(votes_kept & BIT(i)))
 			clk_disable_unprepare(votes[i]);
 	if (fast)
-		dev_info(dev, "KiwiFast clocks %s pipe/rchng/phy-aux/aux\n",
-			 votes_kept ? "retained" : "dropped");
+		dev_info(dev, "KiwiFast clocks %s mask=0x%x\n",
+			 votes_kept ? "retained" : "dropped", votes_kept);
 	ret = drv_send(DRV_SLEEP, NULL);
 	if (ret) {
 		/* A failed suspend callback does not get a resume callback. */

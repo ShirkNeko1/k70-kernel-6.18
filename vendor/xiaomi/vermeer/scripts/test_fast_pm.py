@@ -46,7 +46,9 @@ static char logline[512];
 #define pr_info(...) snprintf(logline, sizeof(logline), __VA_ARGS__)
 static u32 generation, session, serial, ticket;
 static bool acknowledged, armed, enable_first, probe_only;
-static bool keep_clocks, keep_requested, votes_kept;
+static bool keep_clocks;
+static unsigned int keep_mask, keep_requested, votes_kept;
+#define BIT(i) (1u << (i))
 static struct phy *fast_phy;
 #define vermeer_phy_votes(p,s) ((void)0)
 #define __clk_get_enable_count(c) 1u
@@ -76,16 +78,20 @@ static u32 mock_read(void *p) {
     default: return *(u32 *)p;
     }
 }
-#define vermeer_pcie_phy_clks(...) 0
+static struct clk phy_votes[] = {{1}, {2}, {3}};
+static unsigned dropped, restored;
+#define vermeer_pcie_phy_clks(phy,a,b,c) \
+    (*(a)=phy_votes, *(b)=phy_votes+1, *(c)=phy_votes+2, 0)
 #define readl(p) mock_read(p)
 #define writel(v,p) (*(u32 *)(p)=(v))
 #define xchg(p,v) __atomic_exchange_n(p,v,__ATOMIC_RELAXED)
 static int clk_prepare_enable(struct clk *clk) {
     if (fail_clock && clk == votes[0]) return -EIO;
+    restored |= BIT(clk->id);
     ++refs;
     return 0;
 }
-#define clk_disable_unprepare(c) (--refs)
+#define clk_disable_unprepare(c) (dropped |= BIT((c)->id), --refs)
 static int drv_send(int cmd, bool *submitted) {
     assert(access_blocked);
     ++calls[cmd];
@@ -157,23 +163,36 @@ int main(void) {
     vermeer_drv_finish(id);
     keep_clocks = enable_first = true;
     assert(vermeer_drv_prepare(&id) == -EINVAL);
+    keep_mask = 1;
+    keep_clocks = false;
+    assert(vermeer_drv_prepare(&id) == -EINVAL);
     enable_first = false;
+    keep_clocks = true;
+    assert(vermeer_drv_prepare(&id) == -EINVAL);
+    keep_clocks = false;
+    for (int mask = 0; mask <= 16; mask++)
     for (int i = 0; i < 3; i++) {
         fault = access_blocked = false;
-        keep_clocks = true;
+        keep_clocks = mask == 16;
+        keep_mask = mask & 15;
+        unsigned expected = keep_clocks ? 15 : keep_mask;
+        dropped = restored = 0;
         assert(!vermeer_drv_prepare(&id));
+        keep_mask = 0;
         keep_clocks = false;
         vermeer_drv_ack(id, 0x70);
         assert(!vermeer_drv_validate(id, true));
         responses[DRV_SLEEP] = i == 1 ? -ETIMEDOUT : 0;
         responses[DRV_WAKE] = i == 2 ? -ETIMEDOUT : 0;
         int ret = vermeer_pcie_suspend(&dev, &reg, NULL, &aux);
-        assert(!refs && votes_kept);
+        assert(votes_kept == expected && dropped == (15 ^ expected));
+        assert(refs == (i == 1 ? 0 : __builtin_popcount(expected) - 4));
         if (i == 1) assert(ret == -ETIMEDOUT && !owner);
         else {
             assert(!ret && owner);
             assert(vermeer_pcie_resume(&dev, &reg) == responses[DRV_WAKE]);
         }
+        assert(restored == dropped);
         assert(!refs && !owner && access_blocked == (i == 2));
         vermeer_drv_finish(id);
     }
