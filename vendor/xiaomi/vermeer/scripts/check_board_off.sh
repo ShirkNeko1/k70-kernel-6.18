@@ -23,7 +23,7 @@ objects=(
     arch/arm64/kernel/setup.o fs/namespace.o kernel/time/alarmtimer.o drivers/phy/qualcomm/phy-qcom-qmp-pcie.o fs/timerfd.o drivers/base/power/wakeup.o drivers/power/sequencing/pwrseq-qcom-wcn.o kernel/sys.o
     drivers/pci/pcie/aspm.o drivers/pci/controller/dwc/pcie-qcom.o
     drivers/pci/pwrctrl/pci-pwrctrl-pwrseq.o
-    drivers/soc/qcom/rpmh.o
+    drivers/soc/qcom/rpmh.o drivers/soc/qcom/qcom_stats.o
     drivers/soc/qcom/smp2p.o
     drivers/thermal/thermal_core.o drivers/firmware/qcom/qcom_scm.o
     drivers/interconnect/debugfs-client.o

@@ -447,6 +447,7 @@ static void k70_stats_release(struct dentry *root)
 static int qcom_stats_probe(struct platform_device *pdev)
 {
 	void __iomem *reg;
+	struct resource *res;
 	struct dentry *root;
 	const struct stats_config *config;
 	struct stats_data *d;
@@ -456,7 +457,7 @@ static int qcom_stats_probe(struct platform_device *pdev)
 	if (!config)
 		return -ENODEV;
 
-	reg = devm_platform_get_and_ioremap_resource(pdev, 0, NULL);
+	reg = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
 	if (IS_ERR(reg))
 		return -ENOMEM;
 
@@ -488,6 +489,10 @@ static int qcom_stats_probe(struct platform_device *pdev)
 	qcom_create_subsystem_stat_files(root, config);
 	qcom_create_soc_sleep_stat_files(root, reg, d, config);
 	qcom_create_ddr_stat_files(root, reg, config);
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_STATS)
+	/* Share the mapped MSG RAM and the lifetime of the stats directory. */
+	vermeer_sleep_debugfs(root, reg, res);
+#endif
 
 	platform_set_drvdata(pdev, root);
 

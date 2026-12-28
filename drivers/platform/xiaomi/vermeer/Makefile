@@ -5,6 +5,7 @@ ifeq ($(CONFIG_DRM_MSM)$(CONFIG_DRM_MSM_KMS)$(CONFIG_DRM_CLIENT)$(CONFIG_FONT_8x
 obj-y += bootscreen.o
 endif
 obj-$(CONFIG_XIAOMI_VERMEER_DEBUG) += debug.o
+obj-$(CONFIG_XIAOMI_VERMEER_DEBUG) += sleep-stats.o
 obj-$(CONFIG_XIAOMI_VERMEER_BOOT_LOG) += bootlog.o
 obj-$(CONFIG_XIAOMI_VERMEER_ALT_PSTORE) += alt_pstore.o
 ifeq ($(VERMEER_KIWI_MODE1),1)

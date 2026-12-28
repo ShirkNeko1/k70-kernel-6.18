@@ -6,6 +6,12 @@
 #include <linux/types.h>
 
 struct device;
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+struct dentry;
+struct resource;
+void vermeer_sleep_debugfs(struct dentry *root, void __iomem *base,
+			   const struct resource *res);
+#endif
 
 #if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_BT)
 bool vermeer_hci_full_acl(const struct device *parent);

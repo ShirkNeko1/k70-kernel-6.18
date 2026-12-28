@@ -380,6 +380,44 @@ class FastPM(unittest.TestCase):
                             '-', '-o', exe], input=COMMON + source, text=True, check=True)
             subprocess.run([exe], cwd=tmp, check=True)
 
+    def test_soc_directory(self):
+        src = (ROOT / 'drivers/platform/xiaomi/vermeer/sleep-stats.c').read_text()
+        self.execute(r"""
+#include <stdio.h>
+#include <string.h>
+#define __iomem
+typedef uint32_t u32;
+struct seq_file { void *private; };
+#define seq_printf(s, ...) ((void)snprintf(NULL, 0, __VA_ARGS__))
+#define seq_puts(s, text) ((void)0)
+#define IS_ALIGNED(x,n) ((x) % (n) == 0)
+#define arch_timer_read_counter() 1ULL
+static uint32_t mem[256];
+static int reads;
+static u32 readl(void *p) {
+    assert((uintptr_t)p - (uintptr_t)mem <= sizeof(mem)-4);
+    ++reads;
+    return *(u32 *)p;
+}
+static unsigned long long readq(void *p) {
+    return readl(p) | ((unsigned long long)readl(p+4) << 32);
+}
+""" + src[src.index('#define MSG_SIZE'):src.index('DEFINE_SHOW_ATTRIBUTE')] + r"""
+int main(void) {
+    struct seq_file s = {mem};
+    mem[1] = 0x48; mem[7] = 0xb8;
+    mem[0x48/4] = 0x64736f61; mem[0x68/4] = 0x64737863;
+    mem[0x88/4] = 0x20726464; mem[0xb8/4] = 0xa1157a75;
+    assert(!vermeer_sleep_show(&s, NULL) && reads == 28);
+    reads = 0;
+    mem[1] = 0xfffffff8; mem[7] = 0xfffffffc;
+    assert(!vermeer_sleep_show(&s, NULL) && reads == 28);
+    reads = 0;
+    mem[1] = 0x3a0; mem[7] = 0x3f8;
+    assert(!vermeer_sleep_show(&s, NULL) && reads == 32);
+}
+""")
+
     def test_rc0(self):
         src = (ROOT / 'drivers/platform/xiaomi/vermeer/pcie-qcom-vermeer.c').read_text()
         self.execute(RC + src[src.index('bool vermeer_pcie_clocks_restored('):
