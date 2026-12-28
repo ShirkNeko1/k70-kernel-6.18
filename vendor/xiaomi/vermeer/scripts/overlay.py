@@ -184,16 +184,6 @@ def disable_compress_capture(build_prop):
         replace_line(build_prop, f"{key}=true", f"{key}=false")
 
 
-DATA_RELABEL = "    restorecon --recursive --skip-ce /data\n"
-
-
-def omit_data_scan(text):
-    # OS4 only. Keep targeted restorecon commands and PID 1's cpuset intact.
-    if text.count(DATA_RELABEL) != 1 or 'vermeer-scan' in text:
-        raise ValueError('Unexpected /data relabel sequence')
-    return text.replace(DATA_RELABEL, '')
-
-
 def placement_action():
     # Seed only the three Kalama defaults at boot, even if post-boot
     # cannot read WALT sysctls. Later Power HAL changes remain effective.
@@ -681,7 +671,7 @@ def patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix,
         init, stock = vendor_config(vendor_image, root)
         if ((root / 'os402-init.qti.kernel.rc').exists() and
                 (vendor_image.parent / 'system-init.rc').is_file()):
-            system_rc.write_text(omit_data_scan(text))
+            system_rc.write_text(text)
 
     if rom_layout:
         with (root / "vendor_file_contexts").open("a") as contexts:

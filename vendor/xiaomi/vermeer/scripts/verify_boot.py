@@ -32,7 +32,7 @@ from overlay import (
     charger_monitor,
     hdr_playback_codecs,
     migt_init,
-    perf_ready_action, DATA_RELABEL,
+    perf_ready_action,
     read_vendor_file,
     SF_NAME,
     SF_PQ,
@@ -162,6 +162,13 @@ def verify_slotselect(data):
         raise ValueError(f"Missing A/B entries: {sorted(required - seen)}")
 
 
+def check_data_scan(text):
+    """Verify the stock OS4 init action without rewriting the overlay."""
+    scan = "    restorecon --recursive --skip-ce /data"
+    if text.splitlines().count(scan) != 1 or 'vermeer-scan' in text:
+        raise ValueError("Unexpected OS4 /data relabel placement")
+
+
 def verify_overlay_compat(overlay, out, vendor_image=None):
     if overlay == out / "gki-ddk-assets/vendor-overlay.erofs":
         backend = kiwi_backend(vendor_image)
@@ -226,8 +233,7 @@ def verify_overlay_compat(overlay, out, vendor_image=None):
             raise ValueError("Unexpected OS4 minidump.rc overlay")
         if (vendor_image.parent / 'system-init.rc').is_file():
             init = read_vendor_file(overlay, "/hevc-init.rc")
-            if b"vermeer-scan" in init or DATA_RELABEL.encode() in init:
-                raise ValueError("Unexpected OS4 /data relabel placement")
+            check_data_scan(init.decode())
         if read_vendor_file(overlay, "/os402-init.qti.kernel.rc") != boot_modules.kernel_rc(
                 read_vendor_file(vendor_image, "/etc/init/hw/init.qti.kernel.rc")):
             raise ValueError("Unexpected OS4 module barrier")

@@ -6,14 +6,12 @@ from overlay import perf_ready_action, place_composer, placement_action
 
 class PlacementTest(unittest.TestCase):
     def test_data_scan(self):
-        from overlay import DATA_RELABEL, omit_data_scan
-        before = "    restorecon /data/system\n"
-        after = "    exec_start derive_classpath\n"
-        result = omit_data_scan(before + DATA_RELABEL + after)
-        self.assertEqual(result, before + after)
-        for bad in ('', result, DATA_RELABEL * 2, DATA_RELABEL + 'vermeer-scan'):
+        from verify_boot import check_data_scan
+        scan = "    restorecon --recursive --skip-ce /data\n"
+        check_data_scan("    restorecon /data/system\n" + scan)
+        for bad in ('', scan * 2, scan + 'vermeer-scan', scan.rstrip() + '/system'):
             with self.assertRaises(ValueError):
-                omit_data_scan(bad)
+                check_data_scan(bad)
 
     def test_kalama_boot_defaults(self):
         trigger, *writes = placement_action().splitlines()

@@ -57,7 +57,7 @@ IPA 安装到 `/ipa_modules`，相机与多媒体模块安装到 `/camera_module
 
 IPC Lite 和 EVA 在工作队列注册 RPMSG 驱动。模块插入成功后还要检查 /sys/bus/rpmsg/devices/ 下 ipcliteglink-apps-dsp 和 cvp-glink-apps-dsp 的 driver 链接。用 init 日志分别核对 vendor.modprobe、restorecon 和 vendor.vermeer-wlan 时长，并实测蜂窝数据、相机、录像、Wi-Fi 和关机充电。
 
-使用 OS4.0.2.0.XNKCNXM 的 system-init.rc 和配套 vendor 覆盖层时，省略 post-fs-data 的 `restorecon --recursive --skip-ce /data`，保留 `restorecon /data` 和子目录专项处理。PID 1 不进入临时 cpuset。开机检查 /proc/1/cgroup 和 vendor.ipacm 各线程的 cgroup，核对移动数据和解锁后的应用访问。升级或更改 SELinux 策略时可能遗留旧标签，需要全量更新标签时使用带原厂扫描的匹配启动环境。
+使用 OS4.0.2.0.XNKCNXM 的 system-init.rc 和配套 vendor 覆盖层时，保留原厂 post-fs-data 的 `restorecon --recursive --skip-ce /data` 和子目录专项处理。启动镜像校验要求该递归命令恰好出现一次。开机检查 /proc/1/cgroup 和 vendor.ipacm 各线程的 cgroup，核对移动数据和解锁后的应用访问。
 
 ### Kiwi v2
 
