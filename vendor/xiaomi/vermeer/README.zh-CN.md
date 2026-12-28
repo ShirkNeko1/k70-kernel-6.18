@@ -51,6 +51,14 @@ IPA 安装到 `/ipa_modules`，相机与多媒体模块安装到 `/camera_module
 
 历史 IPA 输入来自 [LineageOS SM8550 modules](https://github.com/LineageOS/android_kernel_xiaomi_sm8550-modules/tree/92a9fde479d3262da080cfd28bab0775b0da500a) 与 [MiCode Vermeer](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/tree/53ef33eacdc4f7ac737451e4cfc91963d59e3956)。相机组源自早期 #267 构建源码，#270 r4 使用该组模块。[历史清单](reference/release-modules.tsv) 保留 6.18.32 的文件、依赖和哈希，当前发布以本轮符号表和 EROFS 回读结果为准。
 
+### OS4 启动时序
+
+在 OS4.0.2.0.XNKCNXM 上，vendor.modprobe 等待 IPA 固件可见后并行加载 IPA 和媒体模块，各组内部保持依赖顺序。固件最多轮询 200 次，间隔 100 毫秒，init 给整个服务设置 45 秒超时。充电模式先挂载固件。post-fs 等待服务停止，IPA 失败时不会发布 vendor.all.modules.ready，依赖该属性的 WLAN 等服务可能不可用。媒体模块沿用尽力加载策略。检查 VERMEER MODPROBE 的逐项返回码。
+
+IPC Lite 和 EVA 在工作队列注册 RPMSG 驱动。模块插入成功后还要检查 /sys/bus/rpmsg/devices/ 下 ipcliteglink-apps-dsp 和 cvp-glink-apps-dsp 的 driver 链接。用 init 日志分别核对 vendor.modprobe、restorecon 和 vendor.vermeer-wlan 时长，并实测蜂窝数据、相机、录像、Wi-Fi 和关机充电。
+
+使用 OS4.0.2.0.XNKCNXM 的 system-init.rc 和配套 vendor 覆盖层时，省略 post-fs-data 的 `restorecon --recursive --skip-ce /data`，保留 `restorecon /data` 和子目录专项处理。PID 1 不进入临时 cpuset。开机检查 /proc/1/cgroup 和 vendor.ipacm 各线程的 cgroup，核对移动数据和解锁后的应用访问。升级或更改 SELinux 策略时可能遗留旧标签，需要全量更新标签时使用带原厂扫描的匹配启动环境。
+
 ### Kiwi v2
 
 7 个 WLAN 模块包含在 22 个发布模块中。固件诊断和快速挂起预设分别默认 `VERMEER_KIWI_MODE1=0`、`VERMEER_KIWI_FAST_PM=0`。后者在专用调试包中同时选择 RC0 和 CNSS 的初值，参见[快速挂起预设](kiwi-fast-pm.zh-CN.md#快速挂起预设)。诊断包另建目录，沿用同一 ROM、构建号和调试开关执行镜像校验。验证时区分内核中的 RC0 参数、CNSS 挂起策略和 Kiwi 固件上报，三者分别记录。系统进入 s2idle 后，以 WAKE# 中断、RTC 和电源键记录判断唤醒来源，随后再关联 WMI 事件。

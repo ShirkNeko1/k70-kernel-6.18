@@ -16,7 +16,7 @@
 `VERMEER_KIWI_FAST_PM` 默认 0，仅调试版允许设为 1。它独立于固件诊断开关 `VERMEER_KIWI_MODE1`。使用独立目录，内核、CNSS 和覆盖层必须来自同一轮构建。例如在仓库根目录执行以下命令，ROM 指向官方全量 OTA。
 
 ```bash
-args=(ROM_ZIP="$ROM" OUT_DIR=out/fast-v16 KBUILD_BUILD_VERSION=v16 VERMEER_KIWI_MODE1=1 VERMEER_KIWI_FAST_PM=1)
+args=(ROM_ZIP="$ROM" OUT_DIR=out/fast-v18 KBUILD_BUILD_VERSION=v18 VERMEER_KIWI_MODE1=1 VERMEER_KIWI_FAST_PM=1)
 ./build.sh --debug --sukisu "${args[@]}"
 ./build.sh --debug --sukisu verify-boot verify-modules "${args[@]}"
 ```
@@ -103,7 +103,7 @@ LINK_DOWN 与固件错误共用一次性恢复额度。只有已注册、已启�
 
 对照时保持旧开关 N、普通 M3 和 enable_first 关闭。先验证 0xf，再分别与 0xe、0xd、0xb、0x7 比较，每次只撤一路。确认单项稳定后再组合，每次只改一位。出现失联、链路超时或交接失败立即停止，保留首错。不要同时改变 ICC 下限、USB 引用、L1SS 或网络条件。保留引用不能证明物理时钟运转，也不能保证组合稳定。
 
-在同次启动的拔线窗口前后各读取一次 `/sys/kernel/debug/qcom_stats/vermeer_sleep`。该 0400 文件只在 Vermeer 调试版内建 QCOM_STATS 时提供。第一行给出 19.2 MHz 计数器、窗口内偏移和 ACK 固定偏移。raw_soc、raw_ddr 保留固件原值。按原厂的按位或寻址方式，用 `(0x0c3f0000 | raw) - 0x0c3f0000` 求窗口内偏移，随后检查对齐和 0x400 字节边界。两表地址相同时只列一次。type 的 0x64736f61、0x64737863、低 24 位 0x726464 分别为 aosd、cxsd、ddr。entered、exited、accumulated 保留原始 tick，未补算尚未退出的区间。跨复位、读取时发生切换或计数倒退的样本应丢弃。DDR 表通过 magic、对齐、模式数和长度检查后，仅输出低功耗模式的 ddr_lpm、count 和 ticks。跳过频率项，不发 QMP 同步请求，固件数据可能滞后。地址异常或名称未知时不采用该表，不改 ACK 取值。
+在同次启动的拔线窗口前后各读取一次 `/sys/kernel/debug/qcom_stats/vermeer_sleep`。该 0400 文件只在 Vermeer 调试版内建 QCOM_STATS 时提供。第一行给出 19.2 MHz 计数器、窗口内偏移和 ACK 固定偏移。raw_soc、raw_ddr 保留固件原值。按原厂的按位或寻址方式，用 `(0x0c3f0000 | raw) - 0x0c3f0000` 求窗口内偏移，随后检查对齐和 0x400 字节边界。两表地址相同时只列一次。type 的 0x64736f61、0x64737863、低 24 位 0x726464 分别为 aosd、cxsd、ddr。entered、exited、accumulated 保留原始 tick，未补算尚未退出的区间。跨复位、读取时发生切换或计数倒退的样本应丢弃。DDR 表通过 magic、对齐、模式数和长度检查后，输出低功耗模式 ddr_lpm 和频率项 ddr_mhz、cp 的 count 和 ticks，保留零计数项，不发 QMP 同步请求，固件数据可能滞后。地址异常或名称未知时不采用该表，不改 ACK 取值。
 
 ### 判断休眠请求来自哪里
 
@@ -113,7 +113,7 @@ LINK_DOWN 与固件错误共用一次性恢复额度。只有已注册、已启�
 
 用 `K70RPMH(in_susp)` 看休眠投票，`K70XO` 看进入 s2idle 的直接引用，另用 K70PM 配对计算驻留。相等的 XO 缓存值不表示写入了切换命令。全零记录不能单独证明未深睡。比较功耗还需同条件等时长的拔线电量计差值，排除接线充电段。
 
-模式 1 沿用默认关闭的 `vermeer_wow_wmi` 和 `wlan:vermeer_wmi`。BPF_ALLOW 附带有效以太网头时，`decode_kiwi_pm.py` 输出 bpf_unicast 或 bpf_group、EtherType、IPv4 协议或 IPv6 首个 Next Header、捕获字节数。-1 表示未解析。按时间和 wake_reason 对齐 IRQ 274，区分运行期事件。没有报文头时不能推断来源。该事件不记录地址、端口或载荷，也不改变过滤规则。
+模式 1 沿用默认关闭的 `vermeer_wow_wmi` 和 `wlan:vermeer_wmi`。系统挂起的 BPF_ALLOW 附带有效以太网头时，`decode_kiwi_pm.py` 输出 bpf_unicast 或 bpf_group、EtherType、IPv4 协议或 IPv6 首个 Next Header、捕获字节数。-1 表示未解析。按时间和 wake_reason 对齐 IRQ 274，区分运行期事件。没有报文头时不能推断来源。该事件不记录地址、端口或载荷，也不改变过滤规则。
 
 ### ICC 同步和深睡诊断
 
@@ -128,6 +128,32 @@ Vermeer 当前设备树预期 14 个 provider。启动稳定后确认 14 条路�
 3. 按 seq 联查 `K70MC0` 和 `K70TCS`。addr 表示找到 MC0 地址，auto、idle_m3、window、programmed 是 flush 结束时的状态。tagged 是缓存中标记为合成下限的休眠消息数。M3_FAST 交接成功不能推出 idle_m3=1。只有 mc_drop、mc_rewritten 和 ret 一起才能判断是否成功改写。
 4. `K70AOSS(pre_suspend)` 与 `K70AOSS(post_suspend)` 和对应 K70PM 共用采样。按 index 和 type 配对 count、entered、exited 和 ticks。ticks 是固件原始累计值，不补算当前驻留。全零时再查 DDR LPM 和 APSS 的变化，不能据此认定单个阻塞源。
 
+### 快速交接与 MC0
+
+快速路径沿用 CNSS 的 MHI 空闲和唤醒检查。RC0 完成 L1SS 检查并收到 LPASS SLEEP 成功响应后才记录交接。按 seq 联查 `K70FastMC`、`K70MC0`、`K70TCS` 和 `K70RPMH`。handoff=1 表示交接完成。idle=1 表示本轮 machine_suspend 在 mc_auto 开启、无故障且本地缓存只有唯一带合成标记的 MC0 休眠下限时允许快速路径上报 idle_m3。此条件无法证明其他处理器或物理 DDR 已空闲。
+
+最后一颗 CPU 提交时再次核对交接和缓存。只有进入 s2idle 才临时改写命令副本。缓存仍显示原始 MC0 下限，需结合 mc_rewritten、ret 和 post 的 mc0_idle_writes 计数判断。当次退出后标记缓存待恢复，下一次正常 flush 使用原投票。提交失败会锁止自动撤票。CN0、SH0、SN0 保护继续开启。
+
+### DDR 统计刷新对照
+
+同次启动的拔线窗口前后，在清醒状态和已授权的 debugfs 环境中各运行一次 [capture_ddr_sync.sh](scripts/capture_ddr_sync.sh)。可通过标准输入传给设备端 sh。脚本依次读取 vermeer_sleep、ddr_stats、vermeer_sleep。中间一次读取通过 ACK 驱动请求 AOP 执行 DDR freqsync，可能改变统计更新时间。不要在 noirq 或挂起窗口中轮询。
+
+先确认 ddr_stats rc=0，再比较两次刷新后的同频率、同 CP、同 LPM 模式计数和时长。若频率项增长而低功耗项持续为零，只能确认频率表有更新。若只有刷新后才增长，单独读取原始表可能低估驻留。AOSD、CXSD 另按 K70AOSS 配对，DDR freqsync 不保证刷新这两项。失败时保留返回值和两侧原始快照。
+
+### SH0、SN0 和电源域
+
+调试版在 prepare_late 保存最近一次聚合与投票，恢复时输出。SH0 对应 qns_llcc，SN0 对应 qns_gemnoc_sf。两步更新各自有计数，读取跨更新时应重复核对。
+
+- `K70Fabric` 的 updates 或 votes 为 0 表示缺少相应样本。initial 和 init_bw 分别表示注册时聚合与初始带宽。clients 只统计已启用、有非零带宽、tag 为 0 或包含 SLEEP 的路径请求。x、y 是加下限前的 BCM 票值。floor=1 表示该次加了保护下限。
+- `K70Client` 按聚合顺序列出前四条请求的设备名、tag、平均与峰值带宽（kB/s）。同一设备可有多条路径。名称最多保留 47 字节，clients 大于 4 时列表不完整。
+- 按 seq 配对 `K70ARC`、`K70TCS`、`K70MC0`。CX、MX、EBI 的 addr、seen 分别表示解析到地址和单项缓存命中。两者有效时再看 sleep、wake。valid=0 包括两值相同或存在未初始化值。这里无法观察其他处理器的票或推定物理电源状态。
+
+### 统计全零与熄屏延迟
+
+在同次启动中分别保存两份 capture_ddr_sync.sh 输出。运行 `python3 vendor/xiaomi/vermeer/scripts/compare_ddr_sync.py before.sync after.sync`。对照刷新后的频率、LPM、AOSD、CXSD、DDR 增量。ddr_unknown 对类型 2 另列 name、raw4、raw8，按索引显示刷新后的原始字变化，不推定单位或累加。elapsed_minus_freq_s 还会受刷新时间差、未解码表项和固件记账方式影响，不能算作深睡。
+
+运行 `python3 vendor/xiaomi/vermeer/scripts/screen_delay.py < dmesg.txt`。K70Time 使用开机经过时间（毫秒，含休眠）。usb_online 来自电池驱动已有采样，可能晚于物理拔线。screen=0 包括面板进入低功耗显示。attempt 表示内核收到 s2idle 请求，成功与否另查 suspend_stats。zeros 为上次屏幕变化或挂起尝试后、熄屏期间内核唤醒源归零的次数。first_ws、last_ws 是对应释放事件的名称。归零只代表瞬时状态，不代表一直没有新锁。未捕获归零也可能是熄屏时已经无锁。若归零后很久才尝试，继续对照 Android 电源服务和应用唤醒锁时间线。
+
 ## v10 时钟对照与恢复诊断
 
 仅调试版提供 `/sys/module/pcie_qcom_vermeer/parameters/keep_clocks`，常规构建默认 N。只在系统 Fast WoW 时生效，在 prepare 锁存。与 enable_first 同开会返回 -EINVAL。对照组保持 N，实验组设 Y，普通 M3 关闭，两组保持相同 L1SS、蓝牙和跟踪条件。Y 保留 RC AUX、PHY AUX、RCHNG、PIPE 的本地时钟引用，仍执行 ENABLE、SLEEP、WAKE、DISABLE。恢复或 SLEEP 失败回滚不会重复增加引用。保留投票可能改变功耗或阻止深睡。根据 KiwiFast clocks retained/dropped 和实际休眠时间判定是否可比。
@@ -139,3 +165,37 @@ KiwiLink gate 指示 CNSS 拒绝阶段，stage 指示 RC0 退出位置。PRE_DET
 KiwiRefs 对齐 prepare、finish、hif-stop、hif-forbid、hif-close、drained、isolate 和 mhi-off。CNSS 包装函数的 id 0 为 CNSS、1 为 MHI；pending 是待完成发送数。isolate 包含本次 get_if_active 临时引用。HIF 退出时 get_noresume 和 forbid 可能增加计数。各计数非原子快照，不能直接相减作为泄漏量。若 PERST 前退出，MHI 队列可能仍持有引用。
 
 在独立跟踪实例中同时启用 `vermeer:vermeer_posix_alarm`、alarmtimer、RTC 和对应 IRQ，保留 record-tgid。decode_kiwi_pm.py 在 posix_alarms 中列出 create 和 arm。用 TGID、timer ID、时钟和到期时间关联同一线程的 alarmtimer_start，再核对 suspend、fired 和 RTC IRQ。notify=0 或只有 arm 记录不足以认定唤醒来源。进程可重用 ID，跟踪开始前已创建的闹钟可能只有 arm。蓝牙进程的 POSIX 闹钟和 system_server 的 timerfd 应分别分析。
+
+### 对齐电话锁和 WLAN 唤醒
+
+在调试模式 1 中，固件随系统挂起的 BPF_ALLOW 提供有效以太网头时，内核限速记录 K70Wake。svc 只列 TCP/UDP 源端口 53、80、443、1900、5353、8080、14000，其他或无法解析为 0。icmp6 为直连 IPv6 Next Header 58 后的首字节，缺失为 -1。分片 IPv4 不取端口，IPv6 不追踪扩展头。缺报或限速时保留未知。
+
+对同一次启动、不跨整天的测试，在接回后尽快保存内核时间窗、dumpsys connmetrics 的 WakeupEvent 行、pm list packages -U 及同窗 logcat -b all -v time 的电话请求、应答和 PowerManagerService 锁记录。只在受限目录处理，禁止提交原始文件。保留内核的 PM 进出、K70FastMC、K70Wake 和 WLAN triggered wakeup 行。主机运行
+
+```sh
+python3 vendor/xiaomi/vermeer/scripts/wake_sources.py window network packages telephony --offset-minutes 480 --window-ms 500
+```
+
+用本地时间相对 Kiwi UTC 的分钟差。只匹配带 K70FastMC 的系统挂起窗口。single 是一个候选，multiple 表示同窗多条，overlap 表示同一事件可匹配多轮，none 表示无候选。UID -1 未归属，系统 UID 和共享 UID 不能唯一指向应用。connmetrics 可能延迟或丢失，时间近似不能证明触发顺序。应答按 serial 配对，锁按实例分别计算首次和最后一次申请至释放的间隔。日志截断会低估持锁时长。
+
+### 核对最终写入和 RA 限速
+
+调试版按 K70TCS 的 seq 对齐 K70Vote。每个 BCM 分睡眠和唤醒两组，分别输出最后写入的命令字、该组写入次数 n 和 TCS 编号及槽号 at。n 为零表示没有写入，不能把它当成零票。dirty=0 时复用上次编程，ret 非零时可能只有部分命令。记录来自 APPS 控制器写入点，不能直接代表 AOP 执行结果或其他主设备的票。与 K70Fabric、K70CN0、K70ARC 和 AOSS 计数一起检查。
+
+Kiwi 调试模式 1 的 vermeer_ra_priority 默认开启。STA 开启 RA 过滤时允许固件限速与 APF 并存，沿用配置的间隔。K70RA 记录请求返回值。参数变化在下次配置 WoW 模式时生效。验证路由通告、IPv6 续租、漫游和消息推送，不能仅靠命令返回成功判定节电。
+
+在同次启动的基线和接回时，分别将已授权的 /proc/net/tcp 与 tcp6 内容通过管道送到以下命令。只保存已连接 TCP 的地址族、远端服务号和 UID。
+
+```sh
+PYTHONPATH=vendor/xiaomi/vermeer/scripts python3 -c 'import sys,wake_sources; [print(*x) for x in sorted(set(wake_sources.tcp_inventory(sys.stdin)))]'
+```
+
+给 wake_sources.py 附加 --sockets before.sockets after.sockets。没有时间匹配时，socket-only 列出同地址族和远端服务的候选，尤其 443 可能对应多个应用。该提示不改变 none 分类。
+
+### 对照 TCS 编程、子系统驻留与 TCP 唤醒
+
+按 seq 对齐 K70Order 和 K70TCS。CN、SH、SN、MC 分别给出最后一次 sleep/wake 写入的序号，按 APPS 写入顺序从 1 计数，0 表示未见。writes 和 sleep 是总命令数和休眠命令数。other_nonzero 统计四路以外数据字非零的休眠写入次数，其中可能只有控制位。rewrite 仅指 MC0 合成票改写。dirty=0 复用整组记录。
+
+在仓库根执行 `python3 vendor/xiaomi/vermeer/scripts/sleep_overlap.py < window`。保留 PM 进出、K70PM 和 K70TCS 完整行。工具对每个成功 flush 的完整窗口，以 19.2 MHz 计时器计算时长，扣除 APSS、modem、ADSP 和 CDSP 各自未驻留时间之和及每路 2 毫秒估算余量。结果依赖 SMEM 更新及时且时钟一致，不能当作 AOSS 驻留或精确同步测量。缺项、回退、异常增量会跳过，核对覆盖轮数。
+
+K70Wake 的 flags 为 TCP 标志字节十进制值，payload 为 IP 长度推算的 TCP 数据字节数，无法解析为 -1。wake_sources.py 区分 data、ack-only 和 control。无数据 ACK 也可能更新窗口或确认发送，不能直接判为冗余。保持 APF、RA 限速及消息投递路径，运行期挂起不采集额外包头。
