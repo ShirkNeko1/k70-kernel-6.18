@@ -150,6 +150,11 @@ static QDF_STATUS send_add_wow_wakeup_event_cmd_tlv(wmi_unified_t wmi_handle,
 	wmi_mtrace(WMI_WOW_ENABLE_DISABLE_WAKE_EVENT_CMDID, cmd->vdev_id, 0);
 	ret = wmi_unified_cmd_send(wmi_handle, buf, len,
 				   WMI_WOW_ENABLE_DISABLE_WAKE_EVENT_CMDID);
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI) && \
+	defined(VERMEER_KIWI_MODE1)
+	pr_info_ratelimited("KiwiMode1 wake vdev=%u add=%u bit33=%u ret=%d\n",
+			    vdev_id, enable, !!(bitmap[1] & BIT(1)), ret);
+#endif
 	if (ret) {
 		wmi_err("Failed to config wow wakeup event %d", ret);
 		wmi_buf_free(buf);

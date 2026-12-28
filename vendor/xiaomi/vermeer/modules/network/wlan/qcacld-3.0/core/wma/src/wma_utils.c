@@ -4907,6 +4907,13 @@ QDF_STATUS wma_set_vc_mode_config(void *wma_handle,
 }
 #endif
 
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI) && \
+	defined(VERMEER_KIWI_MODE1)
+static bool vermeer_pwr_fail_log = true;
+module_param(vermeer_pwr_fail_log, bool, 0600);
+MODULE_PARM_DESC(vermeer_pwr_fail_log, "Log Kiwi power failure reason and votes");
+#endif
+
 int wma_chip_power_save_failure_detected_handler(void *handle,
 						 uint8_t  *cmd_param_info,
 						 uint32_t len)
@@ -4922,19 +4929,30 @@ int wma_chip_power_save_failure_detected_handler(void *handle,
 	if (!mac)
 		return -EINVAL;
 
+	param_buf =
+	(WMI_PDEV_CHIP_POWER_SAVE_FAILURE_DETECTED_EVENTID_param_tlvs *)
+	cmd_param_info;
+	if (!param_buf || !param_buf->fixed_param) {
+		wma_err("Invalid pwr_save_fail_params breached event");
+		return -EINVAL;
+	}
+	event = param_buf->fixed_param;
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI) && \
+	defined(VERMEER_KIWI_MODE1)
+	if (READ_ONCE(vermeer_pwr_fail_log))
+		pr_info_ratelimited("KiwiPwrFail reason=%u votes=%08x,%08x,%08x,%08x event=0x%x\n",
+				    event->power_save_failure_reason_code,
+				    event->protocol_wake_lock_bitmap[0],
+				    event->protocol_wake_lock_bitmap[1],
+				    event->protocol_wake_lock_bitmap[2],
+				    event->protocol_wake_lock_bitmap[3],
+				    WMI_PDEV_CHIP_POWER_SAVE_FAILURE_DETECTED_EVENTID);
+#endif
 	if (!mac->sme.chip_power_save_fail_cb) {
 		wma_err("Callback not registered");
 		return -EINVAL;
 	}
 
-	param_buf =
-	(WMI_PDEV_CHIP_POWER_SAVE_FAILURE_DETECTED_EVENTID_param_tlvs *)
-	cmd_param_info;
-	if (!param_buf) {
-		wma_err("Invalid pwr_save_fail_params breached event");
-		return -EINVAL;
-	}
-	event = param_buf->fixed_param;
 	pwr_save_fail_params.failure_reason_code =
 				event->power_save_failure_reason_code;
 	pwr_save_fail_params.wake_lock_bitmap[0] =

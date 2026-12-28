@@ -20,6 +20,7 @@
 /*
  * Host WMI unified implementation
  */
+#include <vermeer_wow_trace.h>
 #include "htc_api.h"
 #include "hif.h"
 #include "wmi_unified_priv.h"
@@ -101,6 +102,128 @@ typedef PREPACK struct {
 /* end of copy wmi.h */
 
 #define WMI_MIN_HEAD_ROOM 64
+
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI)
+#include <linux/moduleparam.h>
+#include <linux/unaligned.h>
+#include <qdf_tracepoint_defs.h>
+
+static bool vermeer_wow_wmi;
+module_param(vermeer_wow_wmi, bool, 0600);
+MODULE_PARM_DESC(vermeer_wow_wmi, "Enable Kiwi WMI metadata in wlan:vermeer_wmi");
+static atomic_t vermeer_seq = ATOMIC_INIT(0);
+
+void vermeer_wow_stage(const char *stage, unsigned int id, int result,
+		       unsigned int detail)
+{
+	if (READ_ONCE(vermeer_wow_wmi) && trace_vermeer_wmi_enabled())
+		trace_vermeer_wmi(stage, 0, id, result, detail);
+}
+
+#ifdef VERMEER_KIWI_MODE1
+/* Observe delivery before the handler lookup can discard the event.
+ * TWT completions do not report the firmware's current power failure mode.
+ */
+static void vermeer_mode1_rx(const uint32_t *events, uint32_t id, bool handled)
+{
+	if (!id)
+		return;
+
+	if (id == events[wmi_pdev_chip_pwr_save_failure_detect_event_id]) {
+		pr_info_ratelimited("KiwiMode1 ingress event=%#x handler=%d\n",
+				    id, handled);
+		return;
+	}
+#ifdef WLAN_SUPPORT_TWT
+	if (id == events[wmi_twt_add_dialog_complete_event_id] ||
+	    id == events[wmi_twt_del_dialog_complete_event_id] ||
+	    id == events[wmi_twt_pause_dialog_complete_event_id] ||
+	    id == events[wmi_twt_resume_dialog_complete_event_id] ||
+	    id == events[wmi_twt_notify_event_id])
+		pr_info_ratelimited("KiwiMode1 twt event=%#x handler=%d\n",
+				    id, handled);
+#endif
+}
+#endif
+
+/* Observed Kiwi format only. After the WMI and byte-array headers,
+ * skip the offset and two 4-byte config items. The third config item
+ * (id 1, length 8) is a candidate clock base, not the assertion time.
+ */
+static bool vermeer_diag_base(const u8 *b, size_t len, u64 *base)
+{
+	if (len < 52 || get_unaligned_le16(b + 6) != 0x11 ||
+	    get_unaligned_le16(b + 4) != len - 8 ||
+	    get_unaligned_le32(b + 8) || get_unaligned_le32(b + 12) ||
+	    get_unaligned_le32(b + 16) != 4 ||
+	    get_unaligned_le32(b + 20) != 0x10018568 ||
+	    get_unaligned_le32(b + 24) ||
+	    get_unaligned_le32(b + 28) != 0x20004 ||
+	    get_unaligned_le32(b + 36) ||
+	    get_unaligned_le32(b + 40) != 0x10008)
+		return false;
+
+	*base = get_unaligned_le64(b + 44);
+	return true;
+}
+
+/* Only inspect the validated linear prefix. IDs depend on the matching
+ * data20.msc dictionary. Do not expose arbitrary diagnostic arguments.
+ */
+static void vermeer_diag_wow(const u8 *b, size_t len, u64 base)
+{
+	size_t off = 52;
+	unsigned int count;
+
+	for (count = 0; count < 64 && len >= off + 12; count++) {
+		u32 tag, id, n, value = 0;
+
+		if (get_unaligned_le32(b + off) != 0x07000000)
+			goto incomplete;
+		tag = get_unaligned_le32(b + off + 8);
+		n = tag & 0xff;
+		id = tag >> 16;
+		if ((n & 3) || n > len - off - 12)
+			goto incomplete;
+		switch (id) {
+		case 25633: /* ROAM lock put */
+		case 25634: /* ROAM lock get */
+			if (n != 4)
+				goto incomplete;
+			/* Opaque lock argument may be a firmware pointer. */
+			break;
+		case 22296: /* consecutive awake timeouts */
+		case 28412: /* power failure reason */
+			if (n != 4)
+				goto incomplete;
+			value = get_unaligned_le32(b + off + 12);
+			break;
+		case 22219: /* HW DTIM resume TX */
+		case 22225: /* HW DTIM wake */
+			if (n != 8)
+				goto incomplete;
+			value = get_unaligned_le32(b + off + 12);
+			break;
+		case 28362: /* WoW roam rejection */
+		case 22295: /* long MAC awake */
+			if (n)
+				goto incomplete;
+			break;
+		default:
+			goto next;
+		}
+		trace_vermeer_wmi("fw_wow", 0, id, value,
+				  base + get_unaligned_le32(b + off + 4));
+next:
+		off += 12 + n;
+	}
+	if (off >= len)
+		return;
+incomplete:
+	/* Unparsed tail may contain a different record format. */
+	trace_vermeer_wmi("fw_tail", count, off, len - off, base);
+}
+#endif
 
 /* WBUFF pool sizes for WMI */
 /* Allocation of size 256 bytes */
@@ -2230,6 +2353,15 @@ QDF_STATUS wmi_unified_cmd_send_fl(wmi_unified_t wmi_handle, wmi_buf_t buf,
 		qdf_spin_unlock_bh(&wmi_handle->log_info.wmi_record_lock);
 	}
 #endif
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI)
+	pkt->vermeer_seq = 0;
+	if (READ_ONCE(vermeer_wow_wmi) && trace_vermeer_wmi_enabled()) {
+		pkt->vermeer_seq = atomic_inc_return(&vermeer_seq);
+		pkt->vermeer_cmd = cmd_id;
+		trace_vermeer_wmi(rtpm_inprogress ? "runtime" : "submit",
+				  pkt->vermeer_seq, cmd_id, 0, 0);
+	}
+#endif
 	return wmi_htc_send_pkt(wmi_handle, pkt, func, line);
 }
 qdf_export_symbol(wmi_unified_cmd_send_fl);
@@ -2686,7 +2818,25 @@ static void wmi_process_control_rx(struct wmi_unified *wmi_handle,
 	enum wmi_rx_exec_ctx exec_ctx;
 
 	id = WMI_GET_FIELD(qdf_nbuf_data(evt_buf), WMI_CMD_HDR, COMMANDID);
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI)
+	if (READ_ONCE(vermeer_wow_wmi) && trace_vermeer_wmi_enabled()) {
+		u64 base = 0;
+		bool diag = id == wmi_handle->wmi_events[wmi_diag_event_id];
+
+		if (diag && vermeer_diag_base(qdf_nbuf_data(evt_buf),
+					     skb_headlen(evt_buf), &base)) {
+			trace_vermeer_wmi("diag", 0, id, 0, base);
+			vermeer_diag_wow(qdf_nbuf_data(evt_buf),
+					 skb_headlen(evt_buf), base);
+		} else
+			trace_vermeer_wmi(diag ? "unknown" : "rx", 0, id, 0, 0);
+	}
+#endif
 	idx = wmi_unified_get_event_handler_ix(wmi_handle, id);
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI) && \
+	defined(VERMEER_KIWI_MODE1)
+	vermeer_mode1_rx(wmi_handle->wmi_events, id, idx != A_ERROR);
+#endif
 	if (qdf_unlikely(idx == A_ERROR)) {
 		wmi_debug("no handler registered for event id 0x%x", id);
 		wmi_rx_nbuf_free(evt_buf);

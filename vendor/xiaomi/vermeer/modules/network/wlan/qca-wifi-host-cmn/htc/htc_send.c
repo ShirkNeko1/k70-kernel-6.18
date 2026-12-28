@@ -23,6 +23,9 @@
 #include <qdf_mem.h>            /* qdf_mem_malloc */
 #include <qdf_nbuf.h>           /* qdf_nbuf_t */
 #include "qdf_module.h"
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI)
+#include <qdf_tracepoint_defs.h>
+#endif
 
 /* #define USB_HIF_SINGLE_PIPE_DATA_SCHED */
 /* #ifdef USB_HIF_SINGLE_PIPE_DATA_SCHED */
@@ -761,6 +764,9 @@ static QDF_STATUS htc_issue_packets(HTC_TARGET *target,
 	void *ctx = NULL;
 	bool rt_put_in_resp;
 	int32_t sys_state = HIF_SYSTEM_PM_STATE_ON;
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI)
+	u32 wmi_seq, wmi_cmd = 0;
+#endif
 
 	update_ep_padding_credit =
 			pEndpoint->EpCallBacks.ep_padding_credit_update;
@@ -913,10 +919,24 @@ static QDF_STATUS htc_issue_packets(HTC_TARGET *target,
 						   NULL, pPacket->ActualLength +
 						   HTC_HDR_LENGTH);
 
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI)
+		/* Completion may free pPacket before hif_send_head returns. */
+		wmi_seq = 0;
+		if (pEndpoint->service_id == WMI_CONTROL_SVC &&
+		    pEndpoint->UL_PipeID == 3 && pPacket->vermeer_seq) {
+			wmi_seq = pPacket->vermeer_seq;
+			wmi_cmd = pPacket->vermeer_cmd;
+			trace_vermeer_wmi("ce3", wmi_seq, wmi_cmd, 0, 0);
+		}
+#endif
 		status = hif_send_head(target->hif_dev,
 				       pEndpoint->UL_PipeID, pEndpoint->Id,
 				       HTC_HDR_LENGTH + pPacket->ActualLength,
 				       netbuf, data_attr);
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI)
+		if (wmi_seq)
+			trace_vermeer_wmi("return", wmi_seq, wmi_cmd, status, 0);
+#endif
 
 		if (status != QDF_STATUS_SUCCESS) {
 			if (rt_put_in_resp)
@@ -1293,6 +1313,14 @@ static void get_htc_send_packets_credit_based(HTC_TARGET *target,
 		} else {
 
 			if (pEndpoint->TxCredits < creditsRequired) {
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI)
+				if (pEndpoint->service_id == WMI_CONTROL_SVC &&
+				    pEndpoint->UL_PipeID == 3 && pPacket->vermeer_seq)
+					trace_vermeer_wmi("credit_wait",
+							  pPacket->vermeer_seq,
+							  pPacket->vermeer_cmd,
+							  0, 0);
+#endif
 #if DEBUG_CREDIT
 				AR_DEBUG_PRINTF(ATH_DEBUG_ERR,
 						("EP%d,No Credit now.%d < %d\n",

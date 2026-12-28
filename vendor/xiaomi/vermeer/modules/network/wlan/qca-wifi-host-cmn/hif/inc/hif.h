@@ -791,6 +791,16 @@ static inline void hif_event_history_deinit(struct hif_opaque_softc *hif_ctx,
 }
 #endif /* WLAN_FEATURE_DP_EVENT_HISTORY */
 
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI)
+struct vermeer_ce_sample {
+	u32 tx_hp, tx_tp, buf_hp, buf_tp, status_hp, status_tp;
+	u32 nbytes;
+};
+
+bool hif_vermeer_sample_ce(struct hif_opaque_softc *ctx,
+			   struct vermeer_ce_sample *sample);
+#endif
+
 #ifndef HIF_SDIO
 void hif_display_ctrl_traffic_pipes_state(struct hif_opaque_softc *hif_ctx);
 #else

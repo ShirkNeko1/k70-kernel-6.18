@@ -17,6 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
+#include <vermeer_wow_trace.h>
 #include "hal_hw_headers.h"
 #include "hal_api.h"
 #ifdef HAL_VERMEER_M0_WRITE
@@ -1084,10 +1085,16 @@ void hal_vermeer_resume_writes(void *hal_soc)
 bool hal_vermeer_pause_writes(void *hal_soc)
 {
 	struct hal_soc *hal = hal_soc;
+	int writers = atomic_cmpxchg(&hal->vermeer_reg_writers, 0, -1);
+	int work;
 
-	if (atomic_cmpxchg(&hal->vermeer_reg_writers, 0, -1))
+	if (writers) {
+		vermeer_wow_stage("reject_writers", 0, writers, 0);
 		return false;
-	if (qdf_atomic_read(&hal->active_work_cnt)) {
+	}
+	work = qdf_atomic_read(&hal->active_work_cnt);
+	if (work) {
+		vermeer_wow_stage("reject_hal_work", 0, work, 0);
 		hal_vermeer_resume_writes(hal);
 		return false;
 	}

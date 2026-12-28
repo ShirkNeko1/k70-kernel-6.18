@@ -31,6 +31,14 @@ args-qcacld-3.0 := WLAN_ROOT=$(wlan)/qcacld-3.0 MODNAME=kiwi_v2 \
 	CONFIG_ENABLE_SMMU_S1_TRANSLATION=n CONFIG_SMMU_S1_UNMAP=n \
 	CONFIG_WLAN_FEATURE_IPA=n CONFIG_IPA_OFFLOAD=n CONFIG_DRIVER_PASSTHRU_MODE=n \
 	CONFIG_FEATURE_WLAN_EXTSCAN=y CONFIG_BUS_AUTO_SUSPEND=y
+VERMEER_KIWI_MODE1 ?= 0
+ifneq ($(VERMEER_KIWI_MODE1),0)
+ifneq ($(VERMEER_DEBUG):$(VERMEER_KIWI_MODE1),1:1)
+$(error VERMEER_KIWI_MODE1 must be 0, or 1 with VERMEER_DEBUG=1)
+endif
+args-qcacld-3.0 += VERMEER_KIWI_MODE1=1
+endif
+
 deps-camera := mmrm synx cameralog
 deps-eva := mmrm synx
 deps-video := mmrm

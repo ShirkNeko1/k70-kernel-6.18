@@ -17,6 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
+#include <vermeer_wow_trace.h>
 #include "targcfg.h"
 #include "qdf_lock.h"
 #include "qdf_status.h"
@@ -1618,6 +1619,7 @@ QDF_STATUS hif_try_complete_tasks(struct hif_softc *scn)
 	       (work = hif_get_num_pending_work(scn)) ||
 		(oom_work = hif_get_num_active_oom_work(scn))) {
 		if (++task_drain_wait_cnt > HIF_TASK_DRAIN_WAIT_CNT) {
+			vermeer_wow_stage("reject_tasks", tasklet, grp_tasklet, work);
 			hif_err("pending tasklets %d grp tasklets %d work %d oom work %d",
 				tasklet, grp_tasklet, work, oom_work);
 #if defined(CONFIG_PCIE_QCOM_VERMEER_DRV) && defined(QCA_WIFI_KIWI) && \
@@ -1722,6 +1724,7 @@ QDF_STATUS hif_try_prevent_ep_vote_access(struct hif_opaque_softc *hif_ctx)
 				       HIF_EP_VOTE_ACCESS_ENABLE);
 			qdf_atomic_set(&scn->ep_vote_access,
 				       HIF_EP_VOTE_ACCESS_ENABLE);
+			vermeer_wow_stage("reject_work", 0, work, 0);
 			hif_err("timeout wait for pending work %d ", work);
 			return QDF_STATUS_E_FAULT;
 		}
@@ -1733,6 +1736,7 @@ QDF_STATUS hif_try_prevent_ep_vote_access(struct hif_opaque_softc *hif_ctx)
 
 	while (pld_is_pci_ep_awake(scn->qdf_dev->dev)) {
 		if (++wait_cnt > HIF_EP_WAKE_RESET_WAIT_CNT) {
+			vermeer_wow_stage("reject_vote", 0, wait_cnt, 0);
 			hif_err("Release EP vote is not proceed by Fw");
 			return QDF_STATUS_E_FAULT;
 		}

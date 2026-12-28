@@ -17,6 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
+#include <vermeer_wow_trace.h>
 #include <linux/platform_device.h>
 #include <linux/pci.h>
 #include "cds_api.h"
@@ -1355,11 +1356,13 @@ static int __wlan_hdd_bus_suspend(struct wow_enable_params wow_params,
 	err = qdf_status_to_os_return(ucfg_dp_bus_suspend(dp_soc,
 							  OL_TXRX_PDEV_ID));
 	if (err) {
+		vermeer_wow_stage("reject_dp", type, err, 0);
 		hdd_err("Failed cdp bus suspend: %d", err);
 		return err;
 	}
 
 	if (ucfg_ipa_is_tx_pending(hdd_ctx->pdev)) {
+		vermeer_wow_stage("reject_ipa", type, -EBUSY, 0);
 		hdd_err("failed due to pending IPA TX comps");
 		err = -EBUSY;
 		goto resume_dp;
@@ -1367,6 +1370,7 @@ static int __wlan_hdd_bus_suspend(struct wow_enable_params wow_params,
 
 	err = hif_bus_early_suspend(hif_ctx);
 	if (err) {
+		vermeer_wow_stage("reject_early", type, err, 0);
 		hdd_err("Failed hif bus early suspend");
 		goto resume_dp;
 	}
@@ -1376,6 +1380,7 @@ static int __wlan_hdd_bus_suspend(struct wow_enable_params wow_params,
 					       &pmo_params);
 	err = qdf_status_to_os_return(status);
 	if (err) {
+		vermeer_wow_stage("reject_pmo", type, err, 0);
 		hdd_err("Failed pmo bus suspend: %d", status);
 		goto late_hif_resume;
 	}
@@ -1384,6 +1389,7 @@ static int __wlan_hdd_bus_suspend(struct wow_enable_params wow_params,
 
 	err = hif_bus_suspend(hif_ctx);
 	if (err) {
+		vermeer_wow_stage("reject_hif", type, err, 0);
 		hdd_err("Failed hif bus suspend: %d", err);
 		goto resume_pmo;
 	}
@@ -1391,12 +1397,14 @@ static int __wlan_hdd_bus_suspend(struct wow_enable_params wow_params,
 	status = ucfg_pmo_core_txrx_suspend(hdd_ctx->psoc);
 	err = qdf_status_to_os_return(status);
 	if (err) {
+		vermeer_wow_stage("reject_txrx", type, err, 0);
 		hdd_err("Failed to suspend TXRX: %d", err);
 		goto resume_hif;
 	}
 
 	pending = cdp_rx_get_pending(cds_get_context(QDF_MODULE_ID_SOC));
 	if (pending) {
+		vermeer_wow_stage("reject_rx", type, pending, 0);
 		hdd_debug("Prevent suspend, RX frame pending %d", pending);
 		err = -EBUSY;
 		goto resume_txrx;
@@ -1404,11 +1412,13 @@ static int __wlan_hdd_bus_suspend(struct wow_enable_params wow_params,
 
 	status = ucfg_dp_dal_notify_suspend(cds_get_context(QDF_MODULE_ID_SOC));
 	if (QDF_IS_STATUS_ERROR(status)) {
+		vermeer_wow_stage("reject_dal", type, status, 0);
 		hdd_err("Prevent suspend, dal suspend rejected");
 		goto resume_txrx;
 	}
 
 	if (hif_try_prevent_ep_vote_access(hif_ctx)) {
+		vermeer_wow_stage("reject_ep", type, -EBUSY, 0);
 		hdd_debug("Prevent suspend, ep work pending");
 		err = -EBUSY;
 		goto resume_dal;

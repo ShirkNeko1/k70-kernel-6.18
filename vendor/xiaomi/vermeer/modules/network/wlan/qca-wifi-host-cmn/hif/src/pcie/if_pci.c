@@ -17,6 +17,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
+#include <vermeer_wow_trace.h>
 #include <linux/pci.h>
 #include <linux/slab.h>
 #include <linux/interrupt.h>
@@ -2437,6 +2438,7 @@ int hif_pci_bus_suspend(struct hif_softc *scn)
 
 	if (QDF_IS_STATUS_ERROR(hif_try_complete_tasks(scn)) ||
 	    (ret == -EAGAIN)) {
+		vermeer_wow_stage("reject_drain", 0, ret, 0);
 		hif_vermeer_dp_irqs(scn, false);
 		hif_apps_irqs_enable(GET_HIF_OPAQUE_HDL(scn));
 		return -EBUSY;

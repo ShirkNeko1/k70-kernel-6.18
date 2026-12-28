@@ -25,6 +25,7 @@
 
 /* Header files */
 
+#include <vermeer_wow_trace.h>
 #include "cds_ieee80211_common.h"	/* ieee80211_frame */
 #include "wma.h"
 #include "wma_api.h"
@@ -4375,7 +4376,7 @@ int wma_wow_wakeup_host_event(void *handle, uint8_t *event, uint32_t len)
 		return -EINVAL;
 
 	event_param = (WMI_WOW_WAKEUP_HOST_EVENTID_param_tlvs *)event;
-	if (!event_param) {
+	if (!event_param || !event_param->fixed_param) {
 		wma_err("Wake event data is null");
 		return -EINVAL;
 	}
@@ -4394,6 +4395,21 @@ int wma_wow_wakeup_host_event(void *handle, uint8_t *event, uint32_t len)
 	mWakeupBufReason[0] = '\0';
 #endif /* OPLUS_FEATURE_CONN_POWER_MONITOR */
 
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI) && \
+	defined(VERMEER_KIWI_MODE1)
+	vermeer_wow_stage("wake_reason", WMI_WOW_WAKEUP_HOST_EVENTID,
+			  wake_info->wake_reason, wake_info->vdev_id);
+	/* Preserve power failures even during a burst of runtime wakeups. */
+	if (wake_info->wake_reason == WOW_REASON_CHIP_POWER_FAILURE_DETECT)
+		pr_info("KiwiMode1 rx event=%#x vdev=%u reason=%d CHIP_POWER_FAILURE_DETECT\n",
+			WMI_WOW_WAKEUP_HOST_EVENTID, wake_info->vdev_id,
+			wake_info->wake_reason);
+	else
+		pr_info_ratelimited("KiwiMode1 rx event=%#x vdev=%u reason=%d %s\n",
+				    WMI_WOW_WAKEUP_HOST_EVENTID, wake_info->vdev_id,
+				    wake_info->wake_reason,
+				    wma_wow_wake_reason_str(wake_info->wake_reason));
+#endif
 	/* Cache wakeup info for deferred logging after FW resume */
 	wma->wow_wakeup_reason = wake_info->wake_reason;
 	wma->wow_wakeup_vdev_id = wake_info->vdev_id;

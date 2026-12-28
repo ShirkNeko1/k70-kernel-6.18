@@ -21,6 +21,7 @@
  * Implementation for the Common Roaming interfaces.
  */
 
+#include <vermeer_wow_trace.h>
 #include "wlan_cm_roam_api.h"
 #include "wlan_vdev_mlme_api.h"
 #include "wlan_mlme_main.h"
@@ -3605,6 +3606,8 @@ cm_roam_vendor_handoff_event_handler(struct wlan_objmgr_psoc *psoc,
 QDF_STATUS
 cm_roam_event_handler(struct roam_offload_roam_event *roam_event)
 {
+	vermeer_wow_stage("roam_event", roam_event->vdev_id,
+			  roam_event->reason, roam_event->rso_timer_stopped);
 	switch (roam_event->reason) {
 	case ROAM_REASON_BTM:
 		cm_handle_roam_reason_btm(roam_event->vdev_id);

@@ -18,9 +18,11 @@ if grep -E '^CONFIG_(.*VERMEER.*|CPU_FREQ_(DEFAULT_)?GOV_WALT|GOODIX_FOD|QCOM_SM
     exit 1
 fi
 objects=(
+    drivers/bus/mhi/host/{init,main,pm,boot}.o net/qrtr/mhi.o
     arch/arm64/gunyah/gunyah_hypercall.o drivers/virt/gunyah/{rsc_mgr,rsc_mgr_rpc}.o
-    arch/arm64/kernel/setup.o fs/namespace.o kernel/sys.o
-    drivers/pci/controller/dwc/pcie-qcom.o
+    arch/arm64/kernel/setup.o fs/namespace.o kernel/time/alarmtimer.o drivers/phy/qualcomm/phy-qcom-qmp-pcie.o fs/timerfd.o drivers/base/power/wakeup.o drivers/power/sequencing/pwrseq-qcom-wcn.o kernel/sys.o
+    drivers/pci/pcie/aspm.o drivers/pci/controller/dwc/pcie-qcom.o
+    drivers/pci/pwrctrl/pci-pwrctrl-pwrseq.o
     drivers/soc/qcom/rpmh.o
     drivers/soc/qcom/smp2p.o
     drivers/thermal/thermal_core.o drivers/firmware/qcom/qcom_scm.o
@@ -36,7 +38,7 @@ objects=(
     drivers/input/touchscreen/goodix_berlin_core.o
     drivers/media/platform/qcom/camss/camss-csid-gen3.o
     drivers/media/platform/qcom/camss/camss-csiphy-3ph-1-0.o
-    drivers/base/firmware_loader/main.o drivers/bluetooth/hci_qca.o
+    drivers/base/firmware_loader/main.o drivers/bluetooth/hci_qca.o drivers/bluetooth/btqca.o
     net/ipv4/inet_connection_sock.o
     net/mac80211/{mlme,pm}.o net/bluetooth/hci_sock.o net/netfilter/xt_TCPMSS.o
     drivers/net/wireless/ath/ath12k/pci.o

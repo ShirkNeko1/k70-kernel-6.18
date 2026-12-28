@@ -21,6 +21,10 @@
  * DOC: Define API's for suspend / resume handling
  */
 
+#include <vermeer_wow_trace.h>
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI)
+#include <linux/soc/qcom/vermeer_pcie.h>
+#endif
 #include "wlan_pmo_wow.h"
 #include "wlan_pmo_tgt_api.h"
 #include "wlan_pmo_main.h"
@@ -457,6 +461,12 @@ void pmo_core_configure_dynamic_wake_events(struct wlan_objmgr_psoc *psoc)
 			}
 		}
 
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI) && \
+	defined(VERMEER_KIWI_MODE1)
+		pr_info("KiwiMode1 suspend vdev=%d type=%u callback=%u add33=%u del33=%u\n",
+			vdev_id, adapter_type, !!psoc_ctx->is_device_in_low_pwr_mode,
+			!!(enable_mask[1] & BIT(1)), !!(disable_mask[1] & BIT(1)));
+#endif
 		if (enable_configured)
 			pmo_tgt_enable_wow_wakeup_event(vdev, enable_mask);
 		if (disable_configured)
@@ -831,6 +841,9 @@ pmo_core_enable_wow_in_fw(struct wlan_objmgr_psoc *psoc,
 	QDF_STATUS status;
 	void *hif_ctx;
 	uint16_t reason_code;
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI)
+	u32 fast_id = 0;
+#endif
 
 	hif_ctx = pmo_core_psoc_get_hif_handle(psoc);
 	qdf_event_reset(&psoc_ctx->wow.target_suspend);
@@ -892,7 +905,15 @@ pmo_core_enable_wow_in_fw(struct wlan_objmgr_psoc *psoc,
 	}
 
 	if (htc_can_suspend_link(pmo_core_psoc_get_htc_handle(psoc))) {
-		if (qdf_is_drv_connected()) {
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI)
+		if (type == QDF_SYSTEM_SUSPEND && param.can_suspend_link &&
+		    !wow_params->is_unit_test)
+			fast_id = vermeer_drv_request();
+		if (fast_id)
+			param.flags |= WMI_WOW_FLAG_ENABLE_DRV_PCIE_L1SS_SLEEP;
+#endif
+		if ((param.flags & WMI_WOW_FLAG_ENABLE_DRV_PCIE_L1SS_SLEEP) ||
+		    qdf_is_drv_connected()) {
 			pmo_info("drv wow is enabled");
 			param.flags |= WMI_WOW_FLAG_ENABLE_DRV_PCIE_L1SS_SLEEP;
 		} else {
@@ -935,6 +956,7 @@ pmo_core_enable_wow_in_fw(struct wlan_objmgr_psoc *psoc,
 		pmo_debug("forced DTIM enabled");
 		param.flags |= WMI_WOW_FLAG_FORCED_DTIM_ON_SYS_SUSPEND;
 	}
+	vermeer_wow_stage("wow_request", type, 0, param.flags);
 	status = pmo_tgt_psoc_send_wow_enable_req(psoc, &param);
 	if (status != QDF_STATUS_SUCCESS) {
 		pmo_err("Failed to enable wow in fw");
@@ -964,6 +986,7 @@ pmo_core_enable_wow_in_fw(struct wlan_objmgr_psoc *psoc,
 
 	if (pmo_core_get_wow_nack(psoc_ctx)) {
 		reason_code = pmo_core_get_wow_reason_code(psoc_ctx);
+		vermeer_wow_stage("wow_reject", type, reason_code, param.flags);
 		pmo_info("FW not ready to WOW reason code: %d", reason_code);
 		pmo_tgt_update_target_suspend_flag(psoc, false);
 		status = QDF_STATUS_E_AGAIN;
@@ -986,6 +1009,11 @@ pmo_core_enable_wow_in_fw(struct wlan_objmgr_psoc *psoc,
 	pmo_debug("WOW enabled successfully in fw: credits:%d pending_cmds: %d",
 		host_credits, wmi_pending_cmds);
 
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI)
+	if (fast_id && !psoc_ctx->wow.target_suspend.force_set &&
+	    host_credits >= PMO_WOW_REQUIRED_CREDITS)
+		vermeer_drv_ack(fast_id, param.flags);
+#endif
 	hif_latency_detect_timer_stop(pmo_core_psoc_get_hif_handle(psoc));
 
 	if (hif_rtpm_get_autosuspend_delay() == WOW_LARGE_RX_RTPM_DELAY)
@@ -1489,6 +1517,73 @@ out:
 }
 #endif
 
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI)
+#include <linux/hrtimer.h>
+#include <linux/moduleparam.h>
+
+static bool vermeer_wow_ce;
+module_param(vermeer_wow_ce, bool, 0600);
+MODULE_PARM_DESC(vermeer_wow_ce, "Sample Kiwi CE DMA shadows during system WoW resume");
+
+static const u32 vermeer_ce_ms[] = { 2, 8, 15, 20, 50, 200, 260, 300, 400 };
+
+struct vermeer_ce_probe {
+	struct hrtimer timer;
+	void *hif;
+	ktime_t start;
+	unsigned int count;
+	struct {
+		struct vermeer_ce_sample ce;
+		s64 us;
+	} point[ARRAY_SIZE(vermeer_ce_ms) + 2];
+};
+
+static bool vermeer_ce_record(struct vermeer_ce_probe *p)
+{
+	unsigned int i = p->count;
+
+	if (i >= ARRAY_SIZE(p->point) ||
+	    !hif_vermeer_sample_ce(p->hif, &p->point[i].ce))
+		return false;
+	p->point[i].us = ktime_us_delta(ktime_get(), p->start);
+	p->count++;
+	return true;
+}
+
+static enum hrtimer_restart vermeer_ce_tick(struct hrtimer *timer)
+{
+	struct vermeer_ce_probe *p = container_of(timer, struct vermeer_ce_probe,
+						 timer);
+
+	if (!vermeer_ce_record(p) || p->count > ARRAY_SIZE(vermeer_ce_ms))
+		return HRTIMER_NORESTART;
+	hrtimer_set_expires(timer, ktime_add_ms(p->start,
+					       vermeer_ce_ms[p->count - 1]));
+	return HRTIMER_RESTART;
+}
+
+/* Confined to the synchronous resume call holding the psoc reference.
+ * Cancel before returning to the caller, including a failed send.
+ */
+static void vermeer_ce_finish(struct vermeer_ce_probe *p, int result, bool forced)
+{
+	unsigned int i;
+
+	hrtimer_cancel(&p->timer);
+	destroy_hrtimer_on_stack(&p->timer);
+	vermeer_ce_record(p);
+	pr_info("KiwiCE start_ns=%lld result=%d forced=%d samples=%u\n",
+		ktime_to_ns(p->start), result, forced, p->count);
+	for (i = 0; i < p->count; i++) {
+		struct vermeer_ce_sample *s = &p->point[i].ce;
+
+		pr_info("KiwiCE +%lldus tx=%u/%u buf=%u/%u status=%u/%u len=%u\n",
+			p->point[i].us, s->tx_hp, s->tx_tp, s->buf_hp,
+			s->buf_tp, s->status_hp, s->status_tp, s->nbytes);
+	}
+}
+#endif
+
 /**
  * pmo_core_psoc_send_host_wakeup_ind_to_fw() - send wakeup ind to fw
  * @psoc: objmgr psoc handle
@@ -1506,6 +1601,10 @@ QDF_STATUS pmo_core_psoc_send_host_wakeup_ind_to_fw(
 {
 	QDF_STATUS status = QDF_STATUS_SUCCESS;
 	void *hif_ctx;
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI)
+	struct vermeer_ce_probe probe;
+	bool observe;
+#endif
 
 	hif_ctx = pmo_core_psoc_get_hif_handle(psoc);
 
@@ -1525,8 +1624,31 @@ QDF_STATUS pmo_core_psoc_send_host_wakeup_ind_to_fw(
 
 	qdf_event_reset(&psoc_ctx->wow.target_resume);
 
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI)
+	observe = READ_ONCE(vermeer_wow_ce) &&
+		  !pmo_tgt_psoc_get_runtime_pm_inprogress(psoc);
+	if (observe) {
+		probe.hif = hif_ctx;
+		probe.count = 0;
+		probe.start = ktime_get();
+		observe = vermeer_ce_record(&probe);
+		if (observe) {
+			hrtimer_setup_on_stack(&probe.timer, vermeer_ce_tick,
+					       CLOCK_MONOTONIC, HRTIMER_MODE_ABS);
+			hrtimer_start(&probe.timer,
+				      ktime_add_ms(probe.start, vermeer_ce_ms[0]),
+				      HRTIMER_MODE_ABS);
+		} else {
+			pr_info("KiwiCE rings unavailable\n");
+		}
+	}
+#endif
 	status = pmo_tgt_psoc_send_host_wakeup_ind(psoc);
 	if (status) {
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI)
+		if (observe)
+			vermeer_ce_finish(&probe, status, false);
+#endif
 		hif_set_ep_vote_access(hif_ctx,
 				       HIF_EP_VOTE_NONDP_ACCESS,
 				       HIF_EP_VOTE_ACCESS_DISABLE);
@@ -1537,6 +1659,11 @@ QDF_STATUS pmo_core_psoc_send_host_wakeup_ind_to_fw(
 
 	status = qdf_wait_for_event_completion(&psoc_ctx->wow.target_resume,
 					PMO_RESUME_TIMEOUT);
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI)
+	if (observe)
+		vermeer_ce_finish(&probe, status,
+				  psoc_ctx->wow.target_resume.force_set);
+#endif
 	if (status != QDF_STATUS_SUCCESS) {
 		pmo_err("Timeout waiting for resume event from FW");
 		pmo_err("Pending commands %d credits %d",

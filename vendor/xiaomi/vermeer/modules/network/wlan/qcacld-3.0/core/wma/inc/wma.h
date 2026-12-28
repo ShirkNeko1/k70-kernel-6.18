@@ -2084,7 +2084,19 @@ static inline bool wma_vdev_is_device_in_low_pwr_mode(uint8_t vdev_id)
 		return 0;
 	}
 
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI) && \
+	defined(VERMEER_KIWI_MODE1)
+	{
+		bool bmps = READ_ONCE(iface->in_bmps);
+		bool imps = READ_ONCE(wma->in_imps);
+
+		pr_info_ratelimited("KiwiMode1 gate vdev=%u bmps=%u imps=%u\n",
+				    vdev_id, bmps, imps);
+		return bmps || imps;
+	}
+#else
 	return iface->in_bmps || wma->in_imps;
+#endif
 }
 
 /**

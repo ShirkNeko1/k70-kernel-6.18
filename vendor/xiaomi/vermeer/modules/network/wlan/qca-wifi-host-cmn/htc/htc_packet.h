@@ -153,6 +153,11 @@ typedef struct _HTC_PACKET {
 	void *pContext;
 	void *pNetBufContext;
 	uint32_t magic_cookie;
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI)
+	/* Host only, never part of the HTC wire header. */
+	uint32_t vermeer_seq;
+	uint32_t vermeer_cmd;
+#endif
 } HTC_PACKET;
 
 #define COMPLETE_HTC_PACKET(p, status)	     \

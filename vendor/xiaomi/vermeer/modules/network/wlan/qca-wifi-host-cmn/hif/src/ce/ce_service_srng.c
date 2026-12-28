@@ -79,6 +79,50 @@
 			(uint32_t)(((dma_addr) >> 32) & 0xFF);\
 	} while (0)
 
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI)
+/* No MMIO, ring access_start/end, acknowledgement or descriptor consumption.
+ * The device indices below are DMA shadows. They can lag the hardware.
+ */
+bool hif_vermeer_sample_ce(struct hif_opaque_softc *ctx,
+			   struct vermeer_ce_sample *s)
+{
+	struct hif_softc *scn = HIF_GET_SOFTC(ctx);
+	struct CE_state *rx = scn->ce_id_to_state[2];
+	struct CE_state *tx = scn->ce_id_to_state[3];
+	struct hal_srng *src, *buf, *status;
+
+	if (!rx || !tx || !rx->dest_ring || !rx->status_ring || !tx->src_ring)
+		return false;
+	src = (struct hal_srng *)tx->src_ring->srng_ctx;
+	buf = (struct hal_srng *)rx->dest_ring->srng_ctx;
+	status = (struct hal_srng *)rx->status_ring->srng_ctx;
+	if (!src || !buf || !status || !src->initialized || !buf->initialized ||
+	    !status->initialized || src->ring_dir != HAL_SRNG_SRC_RING ||
+	    buf->ring_dir != HAL_SRNG_SRC_RING ||
+	    status->ring_dir != HAL_SRNG_DST_RING ||
+	    !src->u.src_ring.tp_addr || !buf->u.src_ring.tp_addr ||
+	    !status->u.dst_ring.hp_addr)
+		return false;
+
+	s->tx_hp = READ_ONCE(src->u.src_ring.hp);
+	s->tx_tp = READ_ONCE(*src->u.src_ring.tp_addr);
+	s->buf_hp = READ_ONCE(buf->u.src_ring.hp);
+	s->buf_tp = READ_ONCE(*buf->u.src_ring.tp_addr);
+	s->status_hp = READ_ONCE(*status->u.dst_ring.hp_addr);
+	s->status_tp = READ_ONCE(status->u.dst_ring.tp);
+	if (!status->ring_base_vaddr || s->status_tp >= status->ring_size)
+		return false;
+	/* Kiwi LE status word 0, bits 31:16. Reaping clears nbytes.
+	 * A racing consumer invalidates the slot observation.
+	 */
+	dma_rmb();
+	s->nbytes = READ_ONCE(status->ring_base_vaddr[s->status_tp]) >> 16;
+	if (s->status_tp != READ_ONCE(status->u.dst_ring.tp))
+		s->nbytes = U32_MAX;
+	return true;
+}
+#endif
+
 void hif_display_ctrl_traffic_pipes_state(struct hif_opaque_softc *hif_ctx)
 {
 	struct hif_softc *scn = HIF_GET_SOFTC(hif_ctx);

@@ -72,6 +72,17 @@ static struct vermeer_alt_pstore_target alt_pstore_targets[] = {
 static char alt_pstore_buf[VERMEER_ALT_PSTORE_BUF_SIZE];
 static atomic_t alt_pstore_dumping = ATOMIC_INIT(0);
 
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(VERMEER_KIWI_MODE1)
+#define VERMEER_PM_CHECK
+#define PM_COOKIE 0x564d3201U
+struct vermeer_pm_check {
+	u32 cookie;
+	u32 cookie_inv;
+	u32 phase_inv;
+	u32 confirmed;
+};
+#endif
+
 /* Last 256 KiB, disjoint from ramoops. Publish magic after payload. */
 #define VERMEER_PM_TAG 0x564d0100U
 #define VERMEER_DUMP_MAGIC 0x564b0101U
@@ -80,7 +91,16 @@ struct vermeer_retained {
 	u32 magic;
 	u32 len;
 	u32 crc;
-	u8 data[SZ_256K - 4 * sizeof(u32)];
+	union {
+		u8 data[SZ_256K - 4 * sizeof(u32)];
+#ifdef VERMEER_PM_CHECK
+		struct {
+			u8 payload[SZ_256K - 4 * sizeof(u32) -
+				   sizeof(struct vermeer_pm_check)];
+			struct vermeer_pm_check check;
+		};
+#endif
+	};
 };
 
 static_assert(sizeof(struct vermeer_retained) == SZ_256K);
@@ -91,15 +111,48 @@ static atomic_t recovering = ATOMIC_INIT(0);
 static unsigned int previous_pm_phase;
 module_param(previous_pm_phase, uint, 0400);
 
+#ifdef VERMEER_PM_CHECK
+/* An older kernel may have filled the entire panic payload. */
+static struct vermeer_pm_check old_tail;
+static unsigned int previous_pm_raw;
+static unsigned int previous_pm_confirmed;
+static bool pm_readback_failed;
+static char *previous_pm_state = "unmapped";
+module_param(previous_pm_raw, uint, 0400);
+module_param(previous_pm_confirmed, uint, 0400);
+module_param(pm_readback_failed, bool, 0400);
+module_param(previous_pm_state, charp, 0400);
+
+static char *vermeer_pm_validate(u32 phase, const struct vermeer_pm_check *c)
+{
+	if (!phase && !c->cookie && !c->cookie_inv && !c->phase_inv &&
+	    !c->confirmed)
+		return "markers-zero";
+	if (c->cookie != PM_COOKIE || c->cookie_inv != ~PM_COOKIE)
+		return "legacy-or-bad-cookie";
+	if (c->phase_inv != ~phase)
+		return "phase-mismatch";
+	if ((phase & ~0xffU) != VERMEER_PM_TAG ||
+	    (phase & 0xff) < VERMEER_PM_BOOT || (phase & 0xff) > VERMEER_PM_POST)
+		return "bad-phase";
+	return c->confirmed == phase ? "valid" : "unconfirmed";
+}
+#endif
+
 static void alt_pstore_backup(const char *buf, size_t len)
 {
 	struct vermeer_retained __iomem *r = READ_ONCE(retained);
+#ifdef VERMEER_PM_CHECK
+	const size_t capacity = sizeof(r->payload);
+#else
+	const size_t capacity = sizeof(r->data);
+#endif
 
 	if (!r)
 		return;
-	if (len > sizeof(r->data)) {
-		buf += len - sizeof(r->data);
-		len = sizeof(r->data);
+	if (len > capacity) {
+		buf += len - capacity;
+		len = capacity;
 	}
 	writel(0, &r->magic);
 	memcpy_toio(r->data, buf, len);
@@ -130,6 +183,11 @@ static bool alt_pstore_recover(struct file *file)
 	if (!buf)
 		goto out;
 	memcpy_fromio(buf, r->data, len);
+#ifdef VERMEER_PM_CHECK
+	if (len > sizeof(r->payload))
+		memcpy(buf + sizeof(r->payload), &old_tail,
+		       len - sizeof(r->payload));
+#endif
 	if (crc32_le(0, buf, len) != readl(&r->crc) ||
 	    atomic_read(&alt_pstore_dumping))
 		goto free;
@@ -415,8 +473,27 @@ void vermeer_pm_mark(enum vermeer_pm_phase phase)
 {
 	struct vermeer_retained __iomem *r = READ_ONCE(retained);
 
-	if (r)
-		writel(VERMEER_PM_TAG | phase, &r->phase);
+	if (!r)
+		return;
+#ifdef VERMEER_PM_CHECK
+	writel(~(VERMEER_PM_TAG | phase), &r->check.phase_inv);
+#endif
+	writel(VERMEER_PM_TAG | phase, &r->phase);
+#ifdef VERMEER_PM_CHECK
+	/* Complete WC writes before readback, including in noirq callbacks. */
+	mb();
+	if (readl(&r->phase) != (VERMEER_PM_TAG | phase) ||
+	    readl(&r->check.phase_inv) != ~(VERMEER_PM_TAG | phase) ||
+	    readl(&r->check.cookie) != PM_COOKIE ||
+	    readl(&r->check.cookie_inv) != ~PM_COOKIE)
+		WRITE_ONCE(pm_readback_failed, true);
+	else {
+		writel(VERMEER_PM_TAG | phase, &r->check.confirmed);
+		mb();
+		if (readl(&r->check.confirmed) != (VERMEER_PM_TAG | phase))
+			WRITE_ONCE(pm_readback_failed, true);
+	}
+#endif
 }
 EXPORT_SYMBOL_GPL(vermeer_pm_mark);
 
@@ -467,7 +544,23 @@ static int __init vermeer_ramoops_init(void)
 		previous_pm_phase = (prev & ~0xffU) == VERMEER_PM_TAG ? prev & 0xff : 0;
 		if (previous_pm_phase)
 			pr_info("Vermeer: previous PM phase=%u\n", previous_pm_phase);
+#ifdef VERMEER_PM_CHECK
+		memcpy_fromio(&old_tail, &retained->check, sizeof(old_tail));
+		previous_pm_raw = prev;
+		previous_pm_state = vermeer_pm_validate(prev, &old_tail);
+		if (old_tail.cookie == PM_COOKIE && old_tail.cookie_inv == ~PM_COOKIE &&
+		    (old_tail.confirmed & ~0xffU) == VERMEER_PM_TAG &&
+		    (old_tail.confirmed & 0xff) <= VERMEER_PM_POST)
+			previous_pm_confirmed = old_tail.confirmed & 0xff;
+		writel(0, &retained->check.confirmed);
+		writel(PM_COOKIE, &retained->check.cookie);
+		writel(~PM_COOKIE, &retained->check.cookie_inv);
+#endif
 		vermeer_pm_mark(VERMEER_PM_BOOT);
+#ifdef VERMEER_PM_CHECK
+		pr_info("Vermeer PM previous=%s boot_readback_failed=%d\n",
+			previous_pm_state, pm_readback_failed);
+#endif
 		if (register_pm_notifier(&vermeer_pm_nb))
 			pr_warn("Vermeer: PM notifier unavailable\n");
 	} else {

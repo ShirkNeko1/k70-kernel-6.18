@@ -17,6 +17,178 @@ def run_c(source, *flags):
 
 
 class Kiwi(unittest.TestCase):
+    def test_power_failure_votes(self):
+        tool = Path(__file__).with_name('decode_kiwi_votes.py')
+        result = subprocess.run(['python3', str(tool)], check=True, text=True,
+                                capture_output=True, input=(
+            'KiwiPwrFail reason=0 votes=00100001,00000001,00000011,80000000 event=0x4015\n'
+            'KiwiPwrFail reason=4 votes=00000000,00000000,00000000,00000000 event=0x4015\n'
+            'KiwiPwrFail reason=1 votes=00000001 event=0x4015\n'))
+        self.assertEqual(result.stdout.splitlines(), [
+            '0 (protocol) votes=0=WLAN_MODULE_INF, 20=WAL_MODULE_DE, '
+            '32=WLAN_MODULE_WAL_VDEV, 64=WLAN_MODULE_NAN20, '
+            '68=WAL_MODULE_ENQ, 127=WLAN_MODULE_PHYLIB_DACCAL',
+            '4 (MAC1 locked) votes=bitmap-zero'])
+
+    def test_power_failure_event(self):
+        src = (WLAN / 'qcacld-3.0/core/wma/src/wma_utils.c').read_text()
+        start = src.rindex('#if defined(CONFIG_XIAOMI_VERMEER_DEBUG)', 0,
+                           src.index('static bool vermeer_pwr_fail_log'))
+        end = src.index('int wma_roam_scan_stats_event_handler', start)
+        run_c(r"""
+#include <assert.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#define CONFIG_XIAOMI_VERMEER_DEBUG 1
+#define QCA_WIFI_KIWI 1
+#define VERMEER_KIWI_MODE1 1
+#define module_param(...)
+#define MODULE_PARM_DESC(...)
+#define READ_ONCE(x) (x)
+#define wma_debug(...)
+#define wma_err(...)
+#define WMI_PDEV_CHIP_POWER_SAVE_FAILURE_DETECTED_EVENTID 0x4015
+static char logbuf[128];
+#define pr_info_ratelimited(...) snprintf(logbuf, sizeof(logbuf), __VA_ARGS__)
+typedef void *tp_wma_handle;
+#define wma_validate_handle(wma) (!(wma))
+typedef struct {
+    unsigned power_save_failure_reason_code, protocol_wake_lock_bitmap[4];
+} wmi_chip_power_save_failure_detected_fixed_param;
+typedef struct {
+    wmi_chip_power_save_failure_detected_fixed_param *fixed_param;
+} WMI_PDEV_CHIP_POWER_SAVE_FAILURE_DETECTED_EVENTID_param_tlvs;
+struct chip_pwr_save_fail_detected_params {
+    unsigned failure_reason_code, wake_lock_bitmap[4];
+};
+struct mac_context {
+    void *hdd_handle;
+    struct {
+        void (*chip_power_save_fail_cb)(void *, struct chip_pwr_save_fail_detected_params *);
+    } sme;
+} context;
+#define cds_get_context(id) (&context)
+static int calls;
+static void cb(void *handle, struct chip_pwr_save_fail_detected_params *p)
+{
+    assert(p->failure_reason_code == 3 && p->wake_lock_bitmap[3] == 0x80000000);
+    calls++;
+}
+""" + src[start:end] + r"""
+int main(void)
+{
+    WMI_PDEV_CHIP_POWER_SAVE_FAILURE_DETECTED_EVENTID_param_tlvs tlv = {0};
+    wmi_chip_power_save_failure_detected_fixed_param e = {3, {1, 2, 4, 0x80000000}};
+#define deliver() wma_chip_power_save_failure_detected_handler(&context, (uint8_t *)&tlv, sizeof(e))
+    assert(deliver() == -EINVAL && !logbuf[0]);
+    tlv.fixed_param = &e;
+    assert(deliver() == -EINVAL);
+    assert(!strcmp(logbuf, "KiwiPwrFail reason=3 votes=00000001,00000002,00000004,80000000 event=0x4015\n"));
+    context.sme.chip_power_save_fail_cb = cb;
+    logbuf[0] = 0;
+    vermeer_pwr_fail_log = false;
+    assert(!deliver() && !logbuf[0] && calls == 1);
+}
+""")
+
+    def test_kiwi_ce3_trace_synchronous_completion(self):
+        src = (WLAN / 'qca-wifi-host-cmn/htc/htc_send.c').read_text()
+        begin = src.rindex('#if defined(CONFIG_XIAOMI_VERMEER_DEBUG)', 0,
+                           src.index('trace_vermeer_wmi("ce3"'))
+        end = src.index('#endif', src.index('trace_vermeer_wmi("return"', begin))
+        run_c(r"""
+#include <assert.h>
+#include <stdint.h>
+#include <string.h>
+#define CONFIG_XIAOMI_VERMEER_DEBUG 1
+#define QCA_WIFI_KIWI 1
+#define WMI_CONTROL_SVC 1
+typedef uint32_t u32;
+static struct packet { u32 vermeer_seq, vermeer_cmd; } packet, *pPacket;
+static struct endpoint { int service_id, UL_PipeID; } ep, *pEndpoint = &ep;
+static int stage, result;
+static void trace_vermeer_wmi(const char *name, u32 seq, u32 id, int rc, uint64_t base)
+{
+    assert(seq == 42 && id == 0x13011 && base == 0);
+    assert(!strcmp(name, stage ? "return" : "ce3"));
+    assert(rc == (stage ? result : 0));
+    stage++;
+}
+static int complete(void)
+{
+    memset(pPacket, 0, sizeof(*pPacket));
+    pPacket = NULL;
+    return result;
+}
+#define hif_send_head(...) complete()
+int main(void)
+{
+    u32 wmi_seq, wmi_cmd = 0;
+    int status;
+    for (int i = 0; i < 5; i++) {
+        stage = 0;
+        result = i;
+        ep.service_id = i == 2 ? 0 : WMI_CONTROL_SVC;
+        ep.UL_PipeID = i == 3 ? 2 : 3;
+        pPacket = &packet;
+        pPacket->vermeer_seq = i == 4 ? 0 : 42;
+        pPacket->vermeer_cmd = 0x13011;
+""" + src[begin:end+6] + r"""
+        assert(status == i && stage == (i < 2 ? 2 : 0));
+    }
+}
+""")
+
+    def test_kiwi_diag_clock_header(self):
+        src = (WLAN / 'qca-wifi-host-cmn/wmi/src/wmi_unified.c').read_text()
+        start = src.index('static bool vermeer_diag_base(')
+        run_c(r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+typedef uint8_t u8;
+typedef uint64_t u64;
+#define LOAD(bits) static uint##bits##_t get_unaligned_le##bits(const u8 *p) { \
+    uint##bits##_t v; memcpy(&v, p, sizeof(v)); return le##bits##toh(v); }
+#include <endian.h>
+LOAD(16)
+LOAD(32)
+LOAD(64)
+""" + src[start:src.index('\n}', start)+2] + r"""
+int main(void)
+{
+    u8 storage[53] = {0}, *b = storage + 1;
+    u64 base = 0;
+    b[4] = 44;
+    b[6] = 0x11;
+    b[16] = b[28] = 4;
+    b[20] = 0x68;
+    b[21] = 0x85;
+    b[22] = 1;
+    b[23] = 0x10;
+    b[30] = 2;
+    b[40] = 8;
+    b[42] = 1;
+    b[44] = 0x78;
+    b[51] = 0x12;
+    for (size_t n = 0; n < 52; n++)
+        assert(!vermeer_diag_base(b, n, &base));
+    assert(vermeer_diag_base(b, 52, &base));
+    assert(base == 0x1200000000000078ULL);
+    for (int i = 4; i < 44; i++) {
+        if (i >= 32 && i < 36)
+            continue;
+        b[i] ^= 1;
+        assert(!vermeer_diag_base(b, 52, &base));
+        b[i] ^= 1;
+    }
+}
+""")
+
     def test_caldb_rddm_reuse_requires_dt(self):
         src = (WLAN / 'platform/cnss2/main.c').read_text()
         def body(signature):
@@ -618,7 +790,7 @@ struct cnss_plat_data {
     int pwrseq_managed, recovery_enabled, kiwi_recovery_used, kiwi_restarting;
     int pm_suspend_in_progress, power_up_error, power_up_complete, recovery_complete;
 };
-enum cnss_recovery_reason { CNSS_REASON_RDDM, CNSS_REASON_FATAL_ERROR, CNSS_REASON_TIMEOUT };
+enum cnss_recovery_reason { CNSS_REASON_RDDM, CNSS_REASON_FATAL_ERROR, CNSS_REASON_LINK_DOWN, CNSS_REASON_TIMEOUT };
 """ + hdr[i:hdr.index('};', i)+2] + '\n' +
               function('static void cnss_kiwi_recovery_failed(') +
               function('static void cnss_kiwi_abort_restart(') +
@@ -630,6 +802,7 @@ int main(void) {
     struct cnss_plat_data p = {ready, 1, 1};
     assert(cnss_kiwi_can_restart(&p, CNSS_REASON_RDDM));
     assert(cnss_kiwi_can_restart(&p, CNSS_REASON_FATAL_ERROR));
+    assert(cnss_kiwi_can_restart(&p, CNSS_REASON_LINK_DOWN));
     assert(!cnss_kiwi_can_restart(&p, CNSS_REASON_TIMEOUT));
     int blocked[] = {CNSS_DRIVER_PROBED, CNSS_FW_READY, CNSS_DRIVER_REGISTER,
         CNSS_DRIVER_REGISTERED, CNSS_DRIVER_LOADING, CNSS_DRIVER_UNLOADING,
@@ -638,6 +811,7 @@ int main(void) {
     for (unsigned i = 0; i < sizeof(blocked)/sizeof(*blocked); i++) {
         p.driver_state = ready ^ BIT(blocked[i]);
         assert(!cnss_kiwi_can_restart(&p, CNSS_REASON_RDDM));
+        assert(!cnss_kiwi_can_restart(&p, CNSS_REASON_LINK_DOWN));
     }
     for (int i = 0; i < 4; i++) {
         p = (struct cnss_plat_data){(i & 1) ? BIT(CNSS_DRIVER_IDLE_RESTART) : 0, i >> 1};
@@ -654,6 +828,7 @@ int main(void) {
     for (int i = 0; i < 4; i++) {
         p = (struct cnss_plat_data){ready, 1, 1, 1, 1};
         assert(!cnss_kiwi_can_restart(&p, CNSS_REASON_RDDM));
+        assert(!cnss_kiwi_can_restart(&p, CNSS_REASON_LINK_DOWN));
         relaxed = starts = shutdowns = dumps = 0;
         shutdown_error = i == 0 ? -EBUSY : 0;
         unloading = i == 1;
@@ -763,20 +938,24 @@ int main(void) {
         src = (WLAN / 'platform/cnss2/pci.c').read_text()
         start = src.index('static int cnss_pci_suspend(')
         end = src.index('static int cnss_pci_suspend_late(', start)
-        run_c(r"""
+        for debug in (False, True):
+            run_c(('#define CONFIG_XIAOMI_VERMEER_DEBUG 1\n' if debug else '') + r"""
 #include <assert.h>
 #include <stdbool.h>
 #include <errno.h>
 typedef unsigned u32;
-struct device { int state_saved; };
+struct device { int state_saved; struct { int wakeirq; } power; };
 #define pci_dev device
-struct mhi_controller { unsigned nr_irqs; };
+struct mhi_controller { unsigned nr_irqs; void (*status_cb)(struct mhi_controller *, int); };
 struct cnss_plat_data { int pwr_ctrl_mode, driver_state, rc_pm_control; };
 struct cnss_pci_data {
     struct cnss_plat_data *plat_priv;
     struct mhi_controller *mhi_ctrl;
     int vermeer_rc0, vermeer_mhi_stopping, vermeer_isolated_sleep;
     int vermeer_sync_pending, mhi_state, drv_supported, drv_connected_last;
+    unsigned fast_id;
+    bool fast_enter, l1_active, l1_fault;
+    struct { int controller, failed; } fast_saved;
     int disable_pc, vermeer_skip_m3, pci_link_down_ind, pci_link_state;
 };
 static struct cnss_pci_data priv;
@@ -815,6 +994,31 @@ static int cnss_pci_resume_driver(struct cnss_pci_data *p) { resumed++; return 0
 #define cnss_pci_set_monitor_wake_intr(p,v) ((void)0)
 #define cnss_rc0_restart_sync(p) (restart++)
 #define cnss_rc0_clear_m3(p) ((void)0)
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+static bool vermeer_wow_m3, vermeer_wow_fast, vermeer_wow_delay, ack;
+static bool vermeer_l1ss, intact = true;
+#define cnss_l1_log(p,s) ((void)0)
+#define cnss_l1_change(p,on) ((p)->l1_active=(on),0)
+#define cnss_l1_intact(p,on) intact
+#define WRITE_ONCE(x,v) ((x)=(v))
+static int done, active;
+#define pm_suspend_target_state 1
+#define PM_SUSPEND_TO_IDLE 1
+#define device_may_wakeup(d) true
+#define vermeer_drv_prepare(id) (*(id)=42,0)
+#define cnss_kiwi_refs(priv, stage) ((void)0)
+#define vermeer_drv_validate(id,a) (ack ? 0 : -EAGAIN)
+#define cnss_fast_finish(p,r) do { if ((p)->fast_id) done++; (p)->fast_id=0; } while (0)
+#define msleep(x) assert(0)
+#define MHI_CB_EE_RDDM 4
+#define CNSS_MHI_SUSPEND 42
+#undef test_bit
+#define test_bit(b,p) (active && sizeof(#b)==sizeof("CNSS_MHI_SUSPEND") && !__builtin_strcmp(#b,"CNSS_MHI_SUSPEND"))
+#undef cnss_pci_suspend_bus
+#define cnss_pci_suspend_bus(p) (assert(locked), active=(p)->fast_enter, (p)->fast_saved.controller=active, bus++, 0)
+#undef cnss_pci_resume_bus
+#define cnss_pci_resume_bus(p) (assert(locked), active=0, (p)->fast_saved.controller=0, bus--, 0)
+#endif
 """ + src[start:end] + r"""
 int main(void) {
     struct device d = {};
@@ -838,6 +1042,26 @@ int main(void) {
     bus = 0;
     assert(!cnss_pci_suspend(&d) && !priv.disable_pc && bus == 1);
     assert(!cnss_pci_resume(&d) && !bus && resumed == 3 && !locked);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+    priv.vermeer_rc0 = 1;
+    d.power.wakeirq = 1;
+    vermeer_wow_m3 = vermeer_wow_fast = true;
+    assert(cnss_pci_suspend(&d) == -EBUSY && !bus && !priv.fast_id);
+    vermeer_wow_m3 = false;
+    assert(cnss_pci_suspend(&d) == -EAGAIN && !bus && done==1 && resumed==4);
+    ack = true;
+    assert(!cnss_pci_suspend(&d) && active && bus==1 && !priv.fast_enter);
+    vermeer_wow_fast = false;
+    priv.disable_pc = 1;
+    assert(!cnss_pci_resume(&d) && !bus && !active && done==2 && resumed==5);
+    assert(!priv.fast_id && !plat.driver_state && !locked);
+    priv.l1_active = vermeer_l1ss = true;
+    intact = false;
+    assert(cnss_pci_suspend(&d) == -EAGAIN && !bus && !locked);
+    assert(!priv.l1_active && !vermeer_l1ss && !plat.driver_state);
+    priv.l1_fault = true;
+    assert(cnss_pci_suspend(&d) == -EUCLEAN && !bus && !locked);
+#endif
 }
 """)
 
@@ -946,7 +1170,7 @@ int main(void) {
                      'PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER', 'pci_store_saved_state(',
                      'if (!pci_priv->default_state)', 'pci_set_master(', 'unmap:', 'pci_iounmap('):
             probe = probe.split(step, 1)[1]
-        body = host.split('int vermeer_pcie_recover_link(', 1)[1].split('\n}', 1)[0]
+        body = host.split('static int vermeer_rc0_retrain(', 1)[1].split('\n}', 1)[0]
         self.assertNotIn('pci_set_master(', body)
         self.assertNotIn('pci_device_is_present(', body.split('readw_poll_timeout')[0])
         for step in ('pci_channel_offline(', 'vermeer_rc0_claim(', 'vermeer_resume_incomplete',
@@ -965,9 +1189,16 @@ int main(void) {
     def test_vermeer_perst_held_retry(self):
         root = Path(__file__).resolve().parents[4]
         host = (root / 'drivers/pci/controller/dwc/pcie-qcom.c').read_text()
-        body = host.split('int vermeer_pcie_recover_link(', 1)[1].split('\n}', 1)[0]
+        body = host.split('static int vermeer_rc0_retrain(', 1)[1].split('\n}', 1)[0]
         retry, fresh = body.split('/* Require continuous loss', 1)
-        self.assertNotIn('pci_read_config', retry)
+        # A connected RDDM restart may inspect COMMAND. A held reset must
+        # return before that read and the loss retry remains root-local.
+        prefix, restart = retry.split('if (restart) {', 1)
+        restart, held = restart.split('goto assert_reset;', 1)
+        self.assertNotIn('pci_read_config', prefix + held)
+        self.assertIn('if (pcie->vermeer_perst_held || vermeer_pcie_rc0_blocked() ||', restart)
+        self.assertLess(restart.index('pcie->vermeer_perst_held'),
+                        restart.index('pci_read_config_word('))
         for step in ('vermeer_resume_incomplete', 'vermeer_pcie_clocks_restored()',
                      'if (pcie->vermeer_perst_held)', 'smp_load_acquire(&vermeer_blocked_rc)',
                      'gpiod_get_value_cansleep(port->reset) == 1', 'PCI_EXP_LNKSTA_DLLLA',
@@ -1512,6 +1743,7 @@ struct cnss_pci_data {
     struct mhi_controller *mhi_ctrl;
     int vermeer_rc0, mhi_state, qmi_send_usage_count, blocked, vermeer_l1_users;
     struct cnss_plat_data *plat_priv;
+    int fast_id;
 };
 #define CONFIG_XIAOMI_VERMEER_DEBUG 1
 #define READ_ONCE(x) (x)
@@ -1690,6 +1922,7 @@ struct cnss_pci_data {
     bool vermeer_mhi_waking, mhi_state, vermeer_mhi_stopping;
 };
 #define MHI_STATE_M3 5
+#define MHI_STATE_M3_FAST 6
 struct mhi_controller { struct cnss_pci_data *cntrl_dev; int dev_state; };
 static int reads, writes, blocked;
 #define vermeer_pcie_rc0_blocked() blocked
@@ -1702,11 +1935,11 @@ static int reads, writes, blocked;
 """ + src[i:src.index('int cnss_pci_check_link_status(', i)] + src[j:k] + r"""
 int main(void)
 {
-    for (unsigned int n = 0; n < 1024; n++) {
+    for (unsigned int n = 0; n < 2048; n++) {
         blocked = n & 32;
         struct pci_dev pci = { n & 2 ? 3 : 0, n & 4 };
         struct cnss_pci_data priv = { n & 1, n & 8, !(n & 16), &pci, n & 64, n & 128, n & 512 };
-        struct mhi_controller ctrl = { &priv, n & 256 ? MHI_STATE_M3 : 0 };
+        struct mhi_controller ctrl = { &priv, n & 256 ? (n & 1024 ? MHI_STATE_M3_FAST : MHI_STATE_M3) : 0 };
         bool block = priv.vermeer_rc0 && ((n & (62 | 512)) || (!(n & 64) && (n & 384)));
         u32 value = 0;
         reads = writes = 0;

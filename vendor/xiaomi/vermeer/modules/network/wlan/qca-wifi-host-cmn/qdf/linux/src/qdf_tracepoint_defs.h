@@ -556,6 +556,30 @@ TRACE_EVENT(dp_tx_enqueue,
 		      __entry->hp, __entry->ring_id, __entry->coalesce)
 );
 
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI)
+/* WMI metadata only. Never record packet contents or addresses. */
+TRACE_EVENT(vermeer_wmi,
+	TP_PROTO(const char *stage, u32 seq, u32 id, int result, u64 base),
+	TP_ARGS(stage, seq, id, result, base),
+	TP_STRUCT__entry(
+		__string(stage, stage)
+		__field(u32, seq)
+		__field(u32, id)
+		__field(int, result)
+		__field(u64, base)
+	),
+	TP_fast_assign(
+		__assign_str(stage);
+		__entry->seq = seq;
+		__entry->id = id;
+		__entry->result = result;
+		__entry->base = base;
+	),
+	TP_printk("%s seq=%u id=0x%x result=%d base=%llu",
+		  __get_str(stage), __entry->seq, __entry->id,
+		  __entry->result, __entry->base)
+);
+#endif
 TRACE_EVENT(hif_hist_event,
 	    TP_PROTO(bool ce, uint8_t hal_ring_id, uint32_t hp,
 		     uint32_t tp, int cpu_id, uint64_t timestamp,

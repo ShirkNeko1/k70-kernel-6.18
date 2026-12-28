@@ -18,6 +18,7 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
+#include <vermeer_wow_trace.h>
 #include "htc_debug.h"
 #include "htc_internal.h"
 #include "htc_credit_history.h"
@@ -456,6 +457,8 @@ QDF_STATUS htc_rx_completion_handler(void *Context, qdf_nbuf_t netbuf,
 				break;
 #endif
 			case HTC_MSG_SEND_SUSPEND_COMPLETE:
+				vermeer_wow_stage("htc_ack",
+						  HTC_MSG_SEND_SUSPEND_COMPLETE, 0, 0);
 				wow_nack = false;
 				reason_code = 0;
 				htc_credit_record(HTC_SUSPEND_ACK,
@@ -472,7 +475,9 @@ QDF_STATUS htc_rx_completion_handler(void *Context, qdf_nbuf_t netbuf,
 				reason_code = HTC_GET_FIELD(htc_msg,
 							    HTC_UNKNOWN_MSG,
 							    METADATA);
-				htc_credit_record(HTC_SUSPEND_ACK,
+				vermeer_wow_stage("htc_nack", HTC_MSG_NACK_SUSPEND,
+						  reason_code, 0);
+				htc_credit_record(HTC_SUSPEND_NACK,
 					pEndpoint->TxCredits,
 					HTC_PACKET_QUEUE_DEPTH(
 					&pEndpoint->TxQueue));

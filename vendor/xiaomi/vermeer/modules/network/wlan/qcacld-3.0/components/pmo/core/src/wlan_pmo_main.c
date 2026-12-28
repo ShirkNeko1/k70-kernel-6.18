@@ -284,8 +284,17 @@ static void wlan_pmo_init_cfg(struct wlan_objmgr_psoc *psoc,
 	wlan_pmo_wow_pulse_init_cfg(psoc, psoc_cfg);
 	wlan_pmo_pkt_filter_init_cfg(psoc, psoc_cfg);
 	wlan_pmo_runtime_pm_init_cfg(psoc, psoc_cfg);
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI) && \
+	defined(VERMEER_KIWI_MODE1)
+	/* WMA registration and HDD pdev setup must see the same mode. */
+	psoc_cfg->auto_power_save_fail_mode =
+		PMO_FW_TO_SEND_WOW_IND_ON_PWR_FAILURE;
+	pr_info("KiwiPwrFail PMO mode=%u\n",
+		psoc_cfg->auto_power_save_fail_mode);
+#else
 	psoc_cfg->auto_power_save_fail_mode =
 			cfg_get(psoc, CFG_PMO_PWR_FAILURE);
+#endif
 	psoc_cfg->enable_sap_suspend = cfg_get(psoc, CFG_ENABLE_SAP_SUSPEND);
 	psoc_cfg->wow_data_inactivity_timeout =
 			cfg_get(psoc, CFG_PMO_WOW_DATA_INACTIVITY_TIMEOUT);

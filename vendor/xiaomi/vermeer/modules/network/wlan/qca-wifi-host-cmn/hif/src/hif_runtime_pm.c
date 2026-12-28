@@ -302,9 +302,15 @@ static void hif_rtpm_init(struct device *dev, int delay)
  */
 static void hif_rtpm_exit(struct device *dev)
 {
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI)
+	pr_info("KiwiRefs hif-stop usage=%d\n", hif_rtpm_read_usage_count());
+#endif
 	pm_runtime_get_noresume(dev);
 	pm_runtime_set_active(dev);
 	pm_runtime_forbid(dev);
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI)
+	pr_info("KiwiRefs hif-forbid usage=%d\n", hif_rtpm_read_usage_count());
+#endif
 }
 
 static void hif_rtpm_alloc_last_busy_hist(void)
@@ -430,6 +436,9 @@ void hif_rtpm_close(struct hif_softc *scn)
 		hif_rtpm_sanitize_ssr_exit() :
 		hif_rtpm_sanitize_exit();
 
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI)
+	pr_info("KiwiRefs hif-close usage=%d\n", hif_rtpm_read_usage_count());
+#endif
 	qdf_mem_set(gp_hif_rtpm_ctx, sizeof(*gp_hif_rtpm_ctx), 0);
 	gp_hif_rtpm_ctx = NULL;
 	hif_info_high("Runtime PM context detached");

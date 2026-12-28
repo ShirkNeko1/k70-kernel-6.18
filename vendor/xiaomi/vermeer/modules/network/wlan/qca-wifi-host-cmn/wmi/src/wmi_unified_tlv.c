@@ -2814,6 +2814,13 @@ send_pdev_param_cmd_tlv(wmi_unified_t wmi_handle,
 	wmi_mtrace(WMI_PDEV_SET_PARAM_CMDID, NO_SESSION, 0);
 	ret = wmi_unified_cmd_send(wmi_handle, buf, len,
 				   WMI_PDEV_SET_PARAM_CMDID);
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI) && \
+	defined(VERMEER_KIWI_MODE1)
+	if (pdev_param == WMI_PDEV_AUTO_DETECT_POWER_FAILURE)
+		pr_info("KiwiMode1 tx cmd=%#x param=%#x value=%u ret=%d\n",
+			WMI_PDEV_SET_PARAM_CMDID, pdev_param,
+			param->param_value, ret);
+#endif
 	if (QDF_IS_STATUS_ERROR(ret)) {
 		wmi_buf_free(buf);
 	}
@@ -2958,6 +2965,21 @@ send_multi_pdev_vdev_set_param_cmd_tlv(
 		   cmd->dev_id, 0);
 	ret = wmi_unified_cmd_send(wmi_handle, buf, len,
 				   WMI_SET_MULTIPLE_PDEV_VDEV_PARAM_CMDID);
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI) && \
+	defined(VERMEER_KIWI_MODE1)
+	/* The transport owns buf on success. Only inspect caller storage. */
+	if (params->param_type == MLME_PDEV_SETPARAM) {
+		for (index = 0; index < num; index++) {
+			if (params->params[index].param_id !=
+			    WMI_PDEV_AUTO_DETECT_POWER_FAILURE)
+				continue;
+			pr_info("KiwiMode1 tx cmd=%#x param=%#x value=%u ret=%d\n",
+				WMI_SET_MULTIPLE_PDEV_VDEV_PARAM_CMDID,
+				params->params[index].param_id,
+				params->params[index].param_value, ret);
+		}
+	}
+#endif
 	if (QDF_IS_STATUS_ERROR(ret)) {
 		wmi_buf_free(buf);
 	}
@@ -3173,6 +3195,30 @@ static QDF_STATUS send_wow_enable_cmd_tlv(wmi_unified_t wmi_handle,
 		  "WOW_IFACE_PAUSE_ENABLED" : "WOW_IFACE_PAUSE_DISABLED",
 		  cmd->flags);
 
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI) && \
+	defined(VERMEER_KIWI_MODE1)
+	/* Kiwi can change the failure policy after initialization. Queue the
+	 * SoC-wide update on the same WMI endpoint before system WoW only.
+	 * A successful send is not firmware readback.
+	 */
+	if (param->enable && (param->flags & WMI_WOW_FLAG_SYSTEM_SUSPEND_WOW) &&
+	    !(param->flags & WMI_WOW_FLAG_UNIT_TEST_ENABLE)) {
+		struct pdev_params policy = {
+			.param_id = wmi_pdev_auto_detect_power_failure,
+			.param_value = 1,
+			.is_host_pdev_id = true,
+		};
+
+		ret = send_pdev_param_cmd_tlv(wmi_handle, &policy,
+					      WMI_HOST_PDEV_ID_SOC);
+		pr_info("KiwiMode1 pre-wow param=%#x value=%u ret=%d\n",
+			WMI_PDEV_AUTO_DETECT_POWER_FAILURE, policy.param_value, ret);
+		if (ret) {
+			wmi_buf_free(buf);
+			return ret;
+		}
+	}
+#endif
 	wmi_mtrace(WMI_WOW_ENABLE_CMDID, NO_SESSION, 0);
 	ret = wmi_unified_cmd_send(wmi_handle, buf, len,
 				   WMI_WOW_ENABLE_CMDID);
