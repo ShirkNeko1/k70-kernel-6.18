@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Round-trip checks for Vermeer boot artifacts, without a connected phone."""
 import argparse
+import boot_modules
 import ctypes
 import hashlib
 import json
@@ -31,7 +32,7 @@ from overlay import (
     charger_monitor,
     hdr_playback_codecs,
     migt_init,
-    perf_ready_action,
+    perf_ready_action, DATA_RELABEL,
     read_vendor_file,
     SF_NAME,
     SF_PQ,
@@ -223,6 +224,13 @@ def verify_overlay_compat(overlay, out, vendor_image=None):
         if read_vendor_file(overlay, "/os402-minidump.rc") != charger_monitor(
                 read_vendor_file(vendor_image, "/etc/init/minidump.rc")):
             raise ValueError("Unexpected OS4 minidump.rc overlay")
+        if (vendor_image.parent / 'system-init.rc').is_file():
+            init = read_vendor_file(overlay, "/hevc-init.rc")
+            if b"vermeer-scan" in init or DATA_RELABEL.encode() in init:
+                raise ValueError("Unexpected OS4 /data relabel placement")
+        if read_vendor_file(overlay, "/os402-init.qti.kernel.rc") != boot_modules.kernel_rc(
+                read_vendor_file(vendor_image, "/etc/init/hw/init.qti.kernel.rc")):
+            raise ValueError("Unexpected OS4 module barrier")
         if read_vendor_file(overlay, "/os402-init.target.rc") != migt_init(
                 read_vendor_file(vendor_image, "/etc/init/hw/init.target.rc")):
             raise ValueError("Unexpected OS4 hw/init.target.rc overlay")

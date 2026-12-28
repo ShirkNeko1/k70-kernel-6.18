@@ -5,6 +5,7 @@
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/module.h>
 #include <linux/rpmsg.h>
+#include <linux/workqueue.h>
 #include <linux/of_platform.h>
 #include <linux/of_fdt.h>
 #include <soc/qcom/secure_buffer.h>
@@ -1968,6 +1969,8 @@ fail_fastrpc_dev_unmap_dma:
 	cvp_put_fastrpc_node(frpc_node);
 }
 
+static DECLARE_COMPLETION(cvp_dsp_thread_done);
+
 static int cvp_dsp_thread(void *data)
 {
 	int rc = 0, old_state;
@@ -2105,15 +2108,30 @@ wait_dsp:
 	goto wait_dsp;
 exit:
 	dprintk(CVP_DBG, "dsp thread exit\n");
-	do_exit(rc);
-	return rc;
+	kthread_complete_and_exit(&cvp_dsp_thread_done, rc);
 }
+
+/*
+ * CDSP can take a full GLINK handshake timeout during post-fs.
+ * A normal work item stays outside the module loader's async barrier.
+ */
+static bool cvp_dsp_registered;
+
+static void cvp_dsp_register_workfn(struct work_struct *work)
+{
+	int ret = register_rpmsg_driver(&cvp_dsp_rpmsg_client);
+
+	if (ret)
+		pr_err("cvp_dsp: RPMSG registration failed: %d\n", ret);
+	else
+		cvp_dsp_registered = true;
+}
+static DECLARE_WORK(cvp_dsp_register_work, cvp_dsp_register_workfn);
 
 int cvp_dsp_device_init(void)
 {
 	struct cvp_dsp_apps *me = &gfa_cv;
 	char tname[16];
-	int rc;
 	int i;
 	char name[CVP_FASTRPC_DRIVER_NAME_SIZE] = "qcom,fastcv0\0";
 
@@ -2140,26 +2158,15 @@ int cvp_dsp_device_init(void)
 		name[11]++;
 	}
 
-	rc = register_rpmsg_driver(&cvp_dsp_rpmsg_client);
-	if (rc) {
-		dprintk(CVP_ERR,
-			"%s : register_rpmsg_driver failed rc = %d\n",
-			__func__, rc);
-		goto register_bail;
-	}
 	snprintf(tname, sizeof(tname), "cvp-dsp-thread");
 	me->state = DSP_UNINIT;
 	me->dsp_thread = kthread_run(cvp_dsp_thread, me, tname);
-	if (!me->dsp_thread) {
-		dprintk(CVP_ERR, "%s create %s fail", __func__, tname);
-		rc = -ECHILD;
+	if (IS_ERR(me->dsp_thread)) {
 		me->state = DSP_INVALID;
-		goto register_bail;
+		return PTR_ERR(me->dsp_thread);
 	}
+	schedule_work(&cvp_dsp_register_work);
 	return 0;
-
-register_bail:
-	return rc;
 }
 
 void cvp_dsp_device_exit(void)
@@ -2167,17 +2174,23 @@ void cvp_dsp_device_exit(void)
 	struct cvp_dsp_apps *me = &gfa_cv;
 	int i;
 
+	if (IS_ERR_OR_NULL(me->dsp_thread))
+		return;
+
+	cancel_work_sync(&cvp_dsp_register_work);
+	if (cvp_dsp_registered)
+		unregister_rpmsg_driver(&cvp_dsp_rpmsg_client);
+
 	mutex_lock(&me->tx_lock);
 	me->state = DSP_INVALID;
 	mutex_unlock(&me->tx_lock);
 
-	DEINIT_MSM_CVP_LIST(&me->fastrpc_driver_list);
-
 	for (i = 0; i <= CPU2DSP_MAX_CMD; i++)
 		complete_all(&me->completions[i]);
+	wait_for_completion(&cvp_dsp_thread_done);
+	DEINIT_MSM_CVP_LIST(&me->fastrpc_driver_list);
 
 	mutex_destroy(&me->tx_lock);
 	mutex_destroy(&me->rx_lock);
 	mutex_destroy(&me->driver_name_lock);
-	unregister_rpmsg_driver(&cvp_dsp_rpmsg_client);
 }

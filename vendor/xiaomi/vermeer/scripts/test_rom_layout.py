@@ -25,8 +25,11 @@ class RomLayoutTests(unittest.TestCase):
     def test_migt_init(self):
         setup = b'    chmod 0666 /dev/migt\n'
         sysfs = b'    restorecon /sys/module/migt/parameters/migt_freq\n'
-        rc = setup + b'    restorecon /dev/migt\n' + sysfs
-        self.assertEqual(migt_init(rc), setup + sysfs)
+        mount = b'    mount_all /vendor/etc/charger_fw_fstab.qti --early\n'
+        rc = (setup + b'    restorecon /dev/migt\n' + sysfs +
+              b'    wait_for_prop vendor.all.modules.ready 1\n' + mount)
+        self.assertEqual(migt_init(rc), setup + sysfs + mount +
+                         b'    wait_for_prop init.svc.vendor.modprobe stopped\n')
         for bad in (rc + rc, setup, sysfs):
             with self.assertRaises(ValueError):
                 migt_init(bad)

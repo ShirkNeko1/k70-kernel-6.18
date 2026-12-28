@@ -16,6 +16,7 @@ import uuid
 import xml.etree.ElementTree as ET
 
 import wlan
+import boot_modules
 from overlay_labels import labels, verify_labels
 from camera_compat import (SUPERNIGHT_DISABLED, SUPERNIGHT_MASK, WIDE_FIXED, WIDE_MODES, allow_hdr_video,
                            LIBRARIES, OFFLINEPOSTPROC_LIB, OPENCL_LIB, OS402, QNN_LIB, SNPE_LIB,
@@ -183,6 +184,16 @@ def disable_compress_capture(build_prop):
         replace_line(build_prop, f"{key}=true", f"{key}=false")
 
 
+DATA_RELABEL = "    restorecon --recursive --skip-ce /data\n"
+
+
+def omit_data_scan(text):
+    # OS4 only. Keep targeted restorecon commands and PID 1's cpuset intact.
+    if text.count(DATA_RELABEL) != 1 or 'vermeer-scan' in text:
+        raise ValueError('Unexpected /data relabel sequence')
+    return text.replace(DATA_RELABEL, '')
+
+
 def placement_action():
     # Seed only the three Kalama defaults at boot, even if post-boot
     # cannot read WALT sysctls. Later Power HAL changes remain effective.
@@ -289,7 +300,12 @@ def migt_init(rc):
     line = b"    restorecon /dev/migt\n"
     if rc.count(line) != 1 or b"    chmod 0666 /dev/migt\n" + line not in rc:
         raise ValueError("Unexpected OS4 MIGT device setup")
-    return rc.replace(line, b"")
+    # Charger init supplies the very firmware that vendor.modprobe awaits.
+    mount = b"    mount_all /vendor/etc/charger_fw_fstab.qti --early\n"
+    barrier = boot_modules.WAIT + mount
+    if rc.count(barrier) != 1 or rc.count(boot_modules.WAIT) != 1:
+        raise ValueError("Unexpected charger module barrier")
+    return rc.replace(line, b"").replace(barrier, mount + boot_modules.STOPPED)
 
 
 def os402_properties(template, props):
@@ -315,6 +331,9 @@ def os402_properties(template, props):
 
 def configure_os402(root, read, props):
     restore_ric(root, read)
+    target = root / "os402-init.qti.kernel.rc"
+    subprocess.run(["cp", "-a", root / "mi_ric.rc", target], check=True)
+    target.write_bytes(boot_modules.kernel_rc(read("/etc/init/hw/init.qti.kernel.rc")))
     target = root / "os402-init.target.rc"
     subprocess.run(["cp", "-a", root / "mi_ric.rc", target], check=True)
     target.write_bytes(migt_init(read("/etc/init/hw/init.target.rc")))
@@ -660,6 +679,9 @@ def patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix,
         preserve_boot_control(root, vendor_image)
     if vendor_image:
         init, stock = vendor_config(vendor_image, root)
+        if ((root / 'os402-init.qti.kernel.rc').exists() and
+                (vendor_image.parent / 'system-init.rc').is_file()):
+            system_rc.write_text(omit_data_scan(text))
 
     if rom_layout:
         with (root / "vendor_file_contexts").open("a") as contexts:
@@ -804,7 +826,10 @@ def install_modules(root, sources, module_dir):
     for entry in directory.iterdir():
         entry.unlink()
     script, rc = root / 'vendor_modprobe.sh', root / 'init.qcom.rc'
-    loader, services = wlan.configure_loader(script.read_text(), rc.read_text(),
+    source = script.read_text()
+    if (root / "os402-init.qti.kernel.rc").exists():
+        source = boot_modules.loader(source)
+    loader, services = wlan.configure_loader(source, rc.read_text(),
                                              os.environ.get('WLAN_LOAD', 'ready'))
     script.write_text(loader)
     rc.write_text(services)
