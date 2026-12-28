@@ -212,6 +212,9 @@ struct goodix_doze_tap {
 };
 
 struct goodix_berlin_core {
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	u64 diag_irq_ns;
+#endif
 	struct device *dev;
 	struct regmap *regmap;
 	struct regulator *avdd;
@@ -1206,6 +1209,11 @@ static u8 goodix_gesture_mask(struct goodix_berlin_core *cd);
 
 static void goodix_pulse_key(struct goodix_berlin_core *cd, unsigned int key)
 {
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	pr_info_ratelimited("K70Touch: ms=%lld stage=key firmware=%d key=%u last_irq_ns=%llu hold_ms=1000\n",
+			    ktime_to_ms(ktime_get_boottime()), !!cd->gesture_mask, key,
+			    READ_ONCE(cd->diag_irq_ns));
+#endif
 	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER_BOOT_LOG))
 		dev_info_ratelimited(cd->dev, "%s tap via %s\n",
 				     key == KEY_WAKEUP ? "double" : "single",
@@ -1301,6 +1309,11 @@ static void goodix_berlin_report_state(struct goodix_berlin_core *cd, int n, boo
 
 	input_mt_sync_frame(cd->input_dev);
 	input_sync(cd->input_dev);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	if (vermeer_screen_off())
+		pr_info_ratelimited("K70Touch: ms=%lld stage=sync irq=%d contacts=%d fod=%d\n",
+				    ktime_to_ms(ktime_get_boottime()), from_irq, n, fod_hit);
+#endif
 	goodix_update_fod_press(cd, fod_hit, fod_x, fod_y);
 
 	/* Screen-off Doze may last minutes before the first system suspend.
@@ -1439,6 +1452,10 @@ static void goodix_resume_gesture(struct goodix_berlin_core *cd)
 	    !goodix_berlin_checksum_valid((u8 *)&hdr, sizeof(hdr)))
 		return;
 
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	pr_info_ratelimited("K70Touch: ms=%lld stage=latched mask=%u type=%u\n",
+			    ktime_to_ms(ktime_get_boottime()), cd->gesture_mask, hdr.gesture_type);
+#endif
 	switch (hdr.gesture_type) {
 	case GOODIX_GESTURE_TYPE_SINGLE_TAP:
 		if (!(cd->gesture_mask & GOODIX_GESTURE_SINGLE_TAP_BIT))
@@ -1475,6 +1492,13 @@ static irqreturn_t goodix_berlin_irq(int irq, void *data)
 	/* The IRQ can run before the SPI controller has resumed. Leave the
 	 * packet latched for the PM callback, including suspend aborts.
 	 */
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	WRITE_ONCE(cd->diag_irq_ns, ktime_get_boottime_ns());
+	if (cd->gesture_mask || vermeer_screen_off())
+		pr_info_ratelimited("K70Touch: ms=%lld stage=irq mask=%u pending=%d\n",
+				    ktime_to_ms(ktime_get_boottime()), cd->gesture_mask,
+				    cd->wake_pending);
+#endif
 	if (cd->gesture_mask) {
 		/* The wake IRQ already resumes the system. Only bridge to the
 		 * resume callback once, even if the controller repeats an edge.

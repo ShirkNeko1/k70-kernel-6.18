@@ -42,8 +42,9 @@ enum { DRV_ENABLE, DRV_SLEEP, DRV_WAKE, DRV_DISABLE };
 #define WRITE_ONCE(x,v) ((x)=(v))
 #include <stdio.h>
 #include <string.h>
-static char logline[512];
-#define pr_info(...) snprintf(logline, sizeof(logline), __VA_ARGS__)
+static char logline[512], failure[512];
+#define pr_info(fmt, ...) snprintf(strstr(fmt, "K70LinkFail:") ? failure : logline, \
+                                   sizeof(logline), fmt, ##__VA_ARGS__)
 static u32 generation, session, serial, ticket;
 static bool acknowledged, armed, enable_first, probe_only, fast_asleep;
 static bool keep_clocks;
@@ -58,6 +59,8 @@ static struct phy *fast_phy;
 #define dev_info(d,...) do { if (0) printf(__VA_ARGS__); } while (0)
 #define dev_dbg(...)
 #define dev_warn(...)
+typedef unsigned long long u64;
+#define ktime_get_boottime_ns() ((u64)now * 1000)
 typedef long long ktime_t;
 static ktime_t now, ready_at, wake_at = -1;
 static u32 ctrl, status = 256;
@@ -113,6 +116,7 @@ int main(void) {
     assert(!drv_link_ready(&reg, false, "pre", true) && now == 400);
     assert(!drv_link_ready(&reg, true, "pre", true) && now == 1400);
     assert(strstr(logline, "reason=no-l1ss"));
+    assert(strstr(failure, "sampled=1 l1ss=0"));
     wake_at = 1600;
     assert(!drv_link_ready(&reg, true, "pre", true) && now == 1600);
     assert(strstr(logline, "reason=wake"));
@@ -408,6 +412,23 @@ int main(void) {
     assert(v[0].order == 3 && v[1].order == 5);
     assert(programmed_votes.writes == 5 && programmed_votes.sleep_writes == 3);
     assert(programmed_votes.other_nonzero == 1);
+    assert(programmed_votes.sleep[0].data == 42 && programmed_votes.sleep[0].order == 1);
+    assert(programmed_votes.wake_count == 1 && programmed_votes.wake[0].order == 4);
+    m.state = 0; m.num_cmds = 1; m.cmds[0].addr = 9;
+    m.cmds[0].data = 0;
+    vermeer_record_tcs(&a, &m, 3, 1);
+    assert(programmed_votes.other_nonzero == 1);
+    assert(programmed_votes.sleep_count == 2 && programmed_votes.sleep[1].data == 0);
+    m.cmds[0].data = 0x40000000;
+    for (int n = 0; n < 16; n++)
+        vermeer_record_tcs(&a, &m, 3, n);
+    assert(programmed_votes.other_nonzero == 17);
+    assert(programmed_votes.sleep[7].slot == 5 && programmed_votes.sleep[7].addr == 9);
+    assert(programmed_votes.sleep[7].data == 0x40000000);
+    m.state = 1;
+    for (int n = 0; n < 16; n++)
+        vermeer_record_tcs(&a, &m, 5, n);
+    assert(programmed_votes.wake_count == 17 && programmed_votes.wake[11].slot == 10);
     assert(v[1].count == 1 && !v[1].data && v[1].tcs == 6 && v[0].data == 17);
 }
 """)
@@ -493,29 +514,29 @@ int main(void)
         vermeer_mc_window(true);
         assert(mc_fast_window == (i == 8) && mc_window == mc_fast_window);
     }
-    assert(!rpmh_flush(&apps) && !mc_programmed);
+    assert(!rpmh_flush(&apps, false) && !mc_programmed);
     entering = true;
-    assert(!rpmh_flush(&apps) && mc_programmed && written == EMPTY);
+    assert(!rpmh_flush(&apps, false) && mc_programmed && written == EMPTY);
     assert(cmd[0].data == FLOOR && k70_mc_drops == 1);
-    assert(!rpmh_flush(&apps) && k70_mc_drops == 1);
+    assert(!rpmh_flush(&apps, false) && k70_mc_drops == 1);
     b.mc_floor = false;
-    assert(!rpmh_flush(&apps) && !mc_window && !mc_programmed && written == FLOOR);
+    assert(!rpmh_flush(&apps, false) && !mc_window && !mc_programmed && written == FLOOR);
     b.mc_floor = true;
     vermeer_mc_window(true);
     handoff = false;
-    assert(!rpmh_flush(&apps) && !mc_window && !mc_programmed);
+    assert(!rpmh_flush(&apps, false) && !mc_window && !mc_programmed);
     handoff = true;
     vermeer_mc_window(true);
-    assert(!rpmh_flush(&apps) && mc_programmed);
+    assert(!rpmh_flush(&apps, false) && mc_programmed);
     vermeer_mc_window(false);
     assert(!mc_fast_window && apps.dirty);
-    assert(!rpmh_flush(&apps) && written == FLOOR);
+    assert(!rpmh_flush(&apps, false) && written == FLOOR);
     vermeer_mc_window(true);
     fail = true;
-    assert(rpmh_flush(&apps) == -EIO && mc_fault && !mc_window && !mc_fast_window);
+    assert(rpmh_flush(&apps, false) == -EIO && mc_fault && !mc_window && !mc_fast_window);
     fail = false;
     vermeer_mc_window(true);
-    assert(!mc_window && !rpmh_flush(&apps) && written == FLOOR && k70_mc_failures == 1);
+    assert(!mc_window && !rpmh_flush(&apps, false) && written == FLOOR && k70_mc_failures == 1);
     return 0;
 }
 """)
@@ -578,13 +599,17 @@ int main(void) {
         self.execute(r"""
 #include <string.h>
 typedef unsigned long long u64;
+#define ktime_get_boottime_ns() 123ULL
 #define BIT_ULL(i) (1ULL << (i))
 #define WRITE_ONCE(x,v) ((x)=(v))
 #define QCOM_ICC_TAG_SLEEP 4
+#define QCOM_ICC_TAG_WAKE 2
+#define QCOM_ICC_BUCKET_AMC 0
+#define QCOM_ICC_BUCKET_WAKE 1
 #define CONFIG_INTERCONNECT_QCOM_RPMH 1
 #define hlist_for_each_entry(r,h,f) for (r = *(h); r; r = r->next)
 struct icc_req { int enabled, avg_bw, peak_bw, tag; struct icc_req *next; char *dev; };
-struct qcom_icc_bcm { char *name; size_t num_nodes; struct qcom_icc_node *nodes[54]; u64 vote_x[3], vote_y[3]; };
+struct qcom_icc_bcm { char *name; size_t num_nodes; struct qcom_icc_node *nodes[54]; u64 vote_x[3], vote_y[3], vote_scale; struct {unsigned width, unit;} aux_data; };
 typedef uint32_t u32;
 #define QCOM_ICC_BUCKET_SLEEP 2
 #define ARRAY_SIZE(x) (sizeof(x)/sizeof((x)[0]))
@@ -595,7 +620,7 @@ typedef uint32_t u32;
 #define strscpy(d,s) strncpy(d,s,sizeof(d)-1)
 #define pr_info(...) do { if (0) printf(__VA_ARGS__); } while (0)
 #include <stdio.h>
-struct qcom_icc_node { size_t num_bcms; struct qcom_icc_bcm *bcms[1]; };
+struct qcom_icc_node { size_t num_bcms; struct qcom_icc_bcm *bcms[1]; unsigned channels, buswidth; u64 max_peak[3]; };
 static void qcom_icc_aggregate(void) {}
 struct provider { void (*aggregate)(void); };
 struct icc_node {
@@ -652,6 +677,27 @@ int main(void) {
     n.req_list = a;
     vermeer_icc_sample(&n, false);
     assert(!prepared[1].count && fabrics[1].count==6);
+    b.name = "MC0"; b.num_nodes = 1; b.nodes[0] = &q;
+    b.aux_data.width = 4; b.aux_data.unit = 1050000; b.vote_scale = 1000;
+    q.channels = q.buswidth = 4; q.max_peak[1] = 2086000; b.vote_y[1] = 1986;
+    a[0].peak_bw = 9000000; /* disabled */
+    a[1].peak_bw = 2086000; a[1].dev = "pmu";
+    a[1].avg_bw = 7000;
+    a[3].peak_bw = 9000000; /* sleep only */
+    vermeer_icc_sample(&n, false);
+    record_mc_vote(&b);
+    fabric_s2idle(true);
+    assert(mc_entry.ties == 1 && mc_entry.owner.tag == 3);
+    assert(mc_entry.sample_ns == 123 && mc_entry.largest_avg.avg == 7000);
+    assert(mc_entry.avg_sum >= 7000 && !strcmp(mc_entry.largest_avg.device, "pmu"));
+    assert(!strcmp(mc_entry.owner.device, "pmu") && mc_entry.owner.peak == 2086000);
+    assert(mc_entry.wake_y == 1986 && mc_entry.voted == mc_entry.updates);
+    a[2].peak_bw = 2086000; /* untagged includes wake */
+    vermeer_icc_sample(&n, false);
+    assert(mc_entry.ties == 1 && mc_latest.ties == 2);
+    assert(mc_latest.voted != mc_latest.updates);
+    vermeer_icc_sample(&n, true);
+    assert(!mc_latest.ties);
     fabric_s2idle(false);
     return 0;
 }
@@ -777,6 +823,85 @@ ddr_mhz=200 cp=1 count=1 ticks=100
                 self.assertEqual('ACK snapshot' in r.stdout, available)
                 self.assertEqual('ddr_stats rc=0' in r.stdout, available)
 
+    def test_drv_votes(self):
+        src = (ROOT / 'drivers/platform/xiaomi/vermeer/sleep-stats.c').read_text()
+        self.execute(r"""
+#include <stdio.h>
+#include <string.h>
+#define __iomem
+typedef uint32_t u32;
+struct seq_file { void *private; };
+struct mutex { int dummy; };
+#define guard(type) (void)
+#define arch_timer_read_counter() 1ULL
+static char output[2048];
+#define seq_printf(s, ...) ((void)snprintf(output + strlen(output), sizeof(output) - strlen(output), __VA_ARGS__))
+#define seq_puts(s, text) strcat(output, text)
+#define BIT(i) (1u << (i))
+#define pr_info(...) seq_printf(NULL, __VA_ARGS__)
+static u32 mem[256];
+static int calls, error, change, words;
+static u32 readl(void *p) {
+    assert((uintptr_t)p - (uintptr_t)mem <= sizeof(mem)-4);
+    if ((u32 *)p >= mem + 0x1f0/4)
+        ++words;
+    return *(u32 *)p;
+}
+static int qmp_send(void *qmp, const char *msg) {
+    assert(!strcmp(msg, "{class: ddr, res: drvs_ddr_votes}"));
+    calls++;
+    mem[0xbc/4] += change;
+    if (calls == 4) mem[0x1f8/4] = 0x200007c2;
+    return error;
+}
+""" + src[src.index('#define MSG_BASE'):src.index('static void show_records')] + \
+            src[src.index('static u32 msg_offset'):src.index('static int vermeer_sleep_show')] + \
+            src[src.index('#define DRV_COUNT'):src.index('DEFINE_SHOW_ATTRIBUTE(vermeer_votes)')] + r"""
+typedef unsigned long long u64;
+""" + src[src.index('void vermeer_snapshot_votes'):src.index('struct vermeer_votes *\nvermeer_sleep_debugfs')] + r"""
+int main(void) {
+    struct vermeer_votes v = {.base = mem};
+    struct seq_file s = {&v};
+    mem[7] = ~0U;
+    assert(vermeer_votes_show(&s, NULL) == -EINVAL);
+    mem[7] = 0xf00b8;
+    assert(vermeer_votes_show(&s, NULL) == -EINVAL);
+    mem[0xb8/4] = 0xa1157a75;
+    assert(vermeer_votes_show(&s, NULL) == -EINVAL);
+    mem[0xbc/4] = 21;
+    assert(vermeer_votes_show(&s, NULL) == -EINVAL && !calls);
+    mem[0xbc/4] = 19;
+    error = -ETIMEDOUT;
+    assert(vermeer_votes_show(&s, NULL) == error);
+    error = 0; change = 1;
+    assert(vermeer_votes_show(&s, NULL) == -EAGAIN && !words && !output[0]);
+    change = 0; mem[0xbc/4] = 19;
+    mem[0x1f0/4] = 0xdeaddead;
+    mem[0x1f4/4] = 0xffffdead;
+    mem[0x23c/4] = 0xf0008003;
+    assert(!vermeer_votes_show(&s, NULL) && words == 20 && calls == 3);
+    assert(strstr(output, "offset=0x1f0 slots=20"));
+    assert(strstr(output, "drv=0 raw=0xdeaddead sentinel"));
+    assert(strstr(output, "drv=1 raw=0xffffdead sentinel"));
+    assert(strstr(output, "drv=19 raw=0xf0008003 high14=2 low14=3"));
+    output[0] = 0;
+    vermeer_snapshot_votes(&v, true);
+    assert(calls == 3);
+    vermeer_snapshot_votes(&v, false);
+    assert(v.pending && calls == 4 && strstr(output, "seq=1 phase=late"));
+    assert(strstr(output, "changed=0x4 drv2=0/0x200007c2"));
+    assert(strstr(output, "words=deaddeadffffdead") && strstr(output, "f0008003"));
+    output[0] = 0;
+    error = -ETIMEDOUT;
+    vermeer_snapshot_votes(&v, true);
+    assert(!v.pending && calls == 5 && strstr(output, "seq=1 phase=early"));
+    assert(strstr(output, "err=-110") && !strstr(output, "words="));
+    vermeer_snapshot_votes(&v, true);
+    assert(calls == 5);
+    return 0;
+}
+""")
+
     def test_soc_directory(self):
         src = (ROOT / 'drivers/platform/xiaomi/vermeer/sleep-stats.c').read_text()
         self.execute(r"""
@@ -851,7 +976,10 @@ int main(void) {
         self.execute(r"""
 #include <string.h>
 static int seen, proto, svc, icmp_type, bits, bytes;
-#define pr_info_ratelimited(fmt, type, proto, group, service, icmp, len, f, b) (bits = (f), bytes = (b), icmp_type = (icmp), svc = (service))
+#define NSEC_PER_MSEC 1000000ULL
+#define ktime_get_boottime_ns() 123456789ULL
+#define div_u64(n, d) ((n) / (d))
+#define pr_info_ratelimited(fmt, type, proto, group, service, icmp, len, f, b, ms) (assert((ms) == 123), bits = (f), bytes = (b), icmp_type = (icmp), svc = (service))
 static const char *kind;
 static void vermeer_wow_stage(const char *name, unsigned type, int value, unsigned len) {
     kind = name; proto = value; ++seen;

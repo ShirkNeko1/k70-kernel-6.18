@@ -19,6 +19,7 @@
 #include <linux/sched/signal.h>
 #include <linux/sched/debug.h>
 #include <linux/alarmtimer.h>
+#include <linux/vermeer_diag.h>
 #include <linux/mutex.h>
 #include <linux/platform_device.h>
 #include <linux/posix-timers.h>
@@ -224,6 +225,12 @@ static int alarmtimer_suspend(struct device *dev)
 	struct rtc_device *rtc;
 	struct rtc_time tm;
 	int i, ret, type;
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	u64 cookie = 0;
+	int setter = -1;
+	u32 uid = U32_MAX;
+	const char *source = "freezer";
+#endif
 
 	scoped_guard(spinlock_irqsave, &freezer_delta_lock) {
 		min = freezer_delta;
@@ -243,13 +250,38 @@ static int alarmtimer_suspend(struct device *dev)
 		struct timerqueue_node *next;
 		ktime_t delta;
 
-		scoped_guard(spinlock_irqsave, &base->lock)
+		ktime_t expiry;
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_TIMERFD)
+		int pid = -1;
+		u32 owner = U32_MAX;
+		u64 id;
+#endif
+
+		scoped_guard(spinlock_irqsave, &base->lock) {
 			next = timerqueue_getnext(&base->timerqueue);
+			if (next) {
+				expiry = next->expires;
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_TIMERFD)
+				id = vermeer_alarm_owner(container_of(next, struct alarm, node),
+							 &pid, &owner);
+#endif
+			}
+		}
 		if (!next)
 			continue;
-		delta = ktime_sub(next->expires, base->get_ktime());
+		delta = ktime_sub(expiry, base->get_ktime());
 		if (!min || (delta < min)) {
-			expires = next->expires;
+			expires = expiry;
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+			source = "alarm";
+#ifdef CONFIG_TIMERFD
+			cookie = id;
+			setter = pid;
+			uid = owner;
+			if (id)
+				source = "timerfd";
+#endif
+#endif
 			min = delta;
 			type = i;
 		}
@@ -257,6 +289,12 @@ static int alarmtimer_suspend(struct device *dev)
 	if (min == 0)
 		return 0;
 
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	pr_info("K70Alarm: ms=%lld delta_us=%lld type=%d source=%s cookie=%llu setter=%d uid=%u reject=%d expires_ns=%lld\n",
+		ktime_to_ms(ktime_get_boottime()), ktime_to_us(min), type, source,
+		cookie, setter, uid, ktime_to_ns(min) < 2 * NSEC_PER_SEC,
+		ktime_to_ns(expires));
+#endif
 	if (ktime_to_ns(min) < 2 * NSEC_PER_SEC) {
 		pm_wakeup_event(dev, 2 * MSEC_PER_SEC);
 		return -EBUSY;

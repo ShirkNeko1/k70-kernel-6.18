@@ -105,6 +105,10 @@ struct ddr_stats_entry {
 };
 
 struct stats_data {
+	struct dentry *root;
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_STATS)
+	struct vermeer_votes *votes;
+#endif
 	bool appended_stats_avail;
 	void __iomem *base;
 };
@@ -233,11 +237,23 @@ static int qcom_ddr_stats_show(struct seq_file *s, void *d)
 	void __iomem *reg = (void __iomem *)s->private;
 	u32 entry_count;
 	int i, ret;
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_STATS)
+	struct ddr_stats_entry prior[DDR_STATS_MAX_NUM_MODES];
+	bool observe = of_machine_is_compatible("xiaomi,vermeer");
+	u64 start = 0;
+#endif
 
 	entry_count = readl_relaxed(reg + DDR_STATS_NUM_MODES_ADDR);
 	if (entry_count > DDR_STATS_MAX_NUM_MODES)
 		return -EINVAL;
 
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_STATS)
+	/* Observe only the existing debugfs sync. Never send one from suspend. */
+	if (observe) {
+		memcpy_fromio(prior, reg + DDR_STATS_ENTRY_START_ADDR, sizeof(*prior) * entry_count);
+		start = arch_timer_read_counter();
+	}
+#endif
 	if (qcom_stats_qmp) {
 		/*
 		 * Recent SoCs (SM8450 onwards) do not have duration field
@@ -250,13 +266,45 @@ static int qcom_ddr_stats_show(struct seq_file *s, void *d)
 		 * Sent every time to read latest data.
 		 */
 		ret = qmp_send(qcom_stats_qmp, "{class: ddr, action: freqsync}");
-		if (ret)
+		if (ret) {
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_STATS)
+			if (observe)
+				pr_info("K70FreqSync: err=%d start=%llu\n", ret, start);
+#endif
 			return ret;
+		}
 	}
 
 	reg += DDR_STATS_ENTRY_START_ADDR;
 	memcpy_fromio(data, reg, sizeof(struct ddr_stats_entry) * entry_count);
 
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_STATS)
+	if (observe) {
+		u32 counts = 0, durations = 0, names = 0;
+		u64 low = 0, freq = 0;
+
+		for (i = 0; i < entry_count; i++) {
+			if (!(data[i].name & 0xff00))
+				pr_info("K70LPM: sync=%llu row=%d name=%#x/%#x count=%u/%u ticks=%llu/%llu\n",
+					start, i, prior[i].name, data[i].name,
+					prior[i].count, data[i].count,
+					prior[i].duration, data[i].duration);
+			if (prior[i].name != data[i].name)
+				names |= BIT(i);
+			if (prior[i].count != data[i].count)
+				counts |= BIT(i);
+			if (prior[i].duration != data[i].duration)
+				durations |= BIT(i);
+			if (!(data[i].name & 0xff00))
+				low += data[i].duration;
+			else if ((data[i].name & 0xff00) == 0x100)
+				freq += data[i].duration;
+		}
+		pr_info("K70FreqSync: qmp=%d modes=%u names=%#x counts=%#x durations=%#x lpm=%llu freq=%llu start=%llu end=%llu\n",
+			!!qcom_stats_qmp, entry_count, names, counts, durations,
+			low, freq, start, arch_timer_read_counter());
+	}
+#endif
 	for (i = 0; i < entry_count; i++)
 		qcom_ddr_stats_print(s, &data[i]);
 
@@ -497,12 +545,13 @@ static int qcom_stats_probe(struct platform_device *pdev)
 	qcom_create_ddr_stat_files(root, reg, config);
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_STATS)
 	/* Share the mapped MSG RAM and the lifetime of the stats directory. */
-	vermeer_sleep_debugfs(root, reg, res);
+	d->votes = vermeer_sleep_debugfs(&pdev->dev, root, reg, res, qcom_stats_qmp);
+	if (!d->votes)
 #endif
+		device_set_pm_not_required(&pdev->dev);
 
-	platform_set_drvdata(pdev, root);
-
-	device_set_pm_not_required(&pdev->dev);
+	d->root = root;
+	platform_set_drvdata(pdev, d);
 	k70_soc_stats = d;
 	k70_soc_records = config->num_records;
 	k70_subsys_in_smem = config->subsystem_stats_in_smem;
@@ -520,11 +569,11 @@ static int qcom_stats_probe(struct platform_device *pdev)
 
 static void qcom_stats_remove(struct platform_device *pdev)
 {
-	struct dentry *root = platform_get_drvdata(pdev);
+	struct stats_data *d = platform_get_drvdata(pdev);
 
 	unregister_pm_notifier(&k70_stats_pm_nb);
 	unregister_syscore_ops(&k70_pm_syscore_ops);
-	k70_stats_release(root);
+	k70_stats_release(d->root);
 }
 
 static const struct stats_config rpm_data = {
@@ -573,11 +622,59 @@ static const struct of_device_id qcom_stats_table[] = {
 };
 MODULE_DEVICE_TABLE(of, qcom_stats_table);
 
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_STATS)
+/* QMP waits for an interrupt. Keep both reads outside the noirq interval. */
+static int k70_votes_pm(struct device *dev, bool resume)
+{
+	struct stats_data *d = dev_get_drvdata(dev);
+
+	if (d->votes && pm_suspend_target_state == PM_SUSPEND_TO_IDLE) {
+		const char *phase = resume ? "early" : "late";
+		size_t i;
+
+		/* Read before the QMP transaction, including on suspend unwind. */
+		for (i = 0; k70_soc_stats && i < k70_soc_records; i++) {
+			struct sleep_stats st;
+
+			memcpy_fromio(&st, k70_soc_stats[i].base, sizeof(st));
+			pr_info("K70Boundary: phase=%s type=%#x count=%u ticks=%llu entered=%llu exited=%llu now=%llu\n",
+				phase, st.stat_type, st.count, st.accumulated,
+				st.last_entered_at, st.last_exited_at, arch_timer_read_counter());
+			if (k70_soc_stats[i].appended_stats_avail)
+				pr_info("K70AOSSClients: phase=%s type=%#x votes=%#x\n", phase,
+					st.stat_type, readl_relaxed(k70_soc_stats[i].base + sizeof(st)));
+		}
+		vermeer_ddr_boundary(d->votes, phase);
+		vermeer_pd_boundary(phase);
+		vermeer_snapshot_votes(d->votes, resume);
+	}
+	return 0;
+}
+
+static int k70_votes_suspend_late(struct device *dev)
+{
+	return k70_votes_pm(dev, false);
+}
+
+static int k70_votes_resume_early(struct device *dev)
+{
+	return k70_votes_pm(dev, true);
+}
+
+static const struct dev_pm_ops k70_votes_ops = {
+	.suspend_late = k70_votes_suspend_late,
+	.resume_early = k70_votes_resume_early,
+};
+#endif
+
 static struct platform_driver qcom_stats = {
 	.probe = qcom_stats_probe,
 	.remove = qcom_stats_remove,
 	.driver = {
 		.name = "qcom_stats",
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_STATS)
+		.pm = &k70_votes_ops,
+#endif
 		.of_match_table = qcom_stats_table,
 	},
 };

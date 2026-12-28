@@ -1,12 +1,52 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Compare the firmware directory with ACK without changing the live reader. */
 #include <linux/debugfs.h>
+#include <linux/device.h>
 #include <linux/io.h>
+#include <linux/mutex.h>
+#include <linux/slab.h>
+#include <linux/soc/qcom/qcom_aoss.h>
 #include <linux/ioport.h>
 #include <linux/of.h>
 #include <linux/seq_file.h>
 #include <linux/soc/qcom/vermeer.h>
 #include <clocksource/arm_arch_timer.h>
+
+#if defined(CONFIG_INET) && defined(CONFIG_TRACEPOINTS)
+#include <trace/events/tcp.h>
+
+/* Built-in tracepoint, independent of the lifetime of the stats device. */
+static unsigned long tcp_until;
+static u32 tcp_seq;
+static atomic_t https_budget = ATOMIC_INIT(0);
+static atomic_t tcp_budget = ATOMIC_INIT(0);
+
+static void vermeer_tcp_rx(void *unused, struct sock *sk, const struct sk_buff *skb)
+{
+	const struct tcphdr *th = (const struct tcphdr *)skb->data;
+
+	unsigned int port = ntohs(sk->sk_dport);
+
+	if ((port != 8080 && port != 443) || !atomic_read(&tcp_budget) ||
+	    !time_before(jiffies, READ_ONCE(tcp_until)) ||
+	    skb_headlen(skb) < sizeof(*th) || th->doff < 5 || skb->len < th->doff * 4 ||
+	    (port == 443 && atomic_dec_if_positive(&https_budget) < 0) ||
+	    atomic_dec_if_positive(&tcp_budget) < 0)
+		return;
+	pr_info("K70TCP: uid=%u flags=%u payload=%u port=%u seq=%u boot_ms=%llu state=%u queued=%d\n",
+		__kuid_val(sk_uid(sk)), skb->data[13], skb->len - th->doff * 4,
+		port, READ_ONCE(tcp_seq), div_u64(ktime_get_boottime_ns(), NSEC_PER_MSEC),
+		READ_ONCE(sk->sk_state), atomic_read(&sk->sk_rmem_alloc));
+}
+
+static int __init vermeer_tcp_init(void)
+{
+	if (!of_machine_is_compatible("xiaomi,vermeer"))
+		return 0;
+	return register_trace_tcp_probe(vermeer_tcp_rx, NULL);
+}
+late_initcall(vermeer_tcp_init);
+#endif
 
 #define MSG_BASE 0x0c3f0000U
 #define MSG_SIZE 0x400
@@ -107,10 +147,225 @@ static int vermeer_sleep_show(struct seq_file *s, void *unused)
 }
 DEFINE_SHOW_ATTRIBUTE(vermeer_sleep);
 
-void vermeer_sleep_debugfs(struct dentry *root, void __iomem *base,
-			   const struct resource *res)
+#define DRV_COUNT 20
+
+struct vermeer_votes {
+	void __iomem *base;
+	struct qmp *qmp;
+	struct mutex lock;
+	u32 seq;
+	bool pending;
+	u32 records[3 * RECORD_SIZE / 4], rows[20][4];
+	int saved_off;
+	u32 saved_seq;
+};
+
+/* Only the stock Vermeer layout has a known 20-word tail. */
+static int vote_offset(void __iomem *base)
 {
-	if (!IS_ERR_OR_NULL(root) && of_machine_is_compatible("xiaomi,vermeer") &&
-	    res->start == MSG_BASE && resource_size(res) >= MSG_SIZE)
-		debugfs_create_file("vermeer_sleep", 0400, root, base, &vermeer_sleep_fops);
+	u32 off = msg_offset(readl(base + 0x1c));
+	u32 modes;
+
+	if (off != 0xb8 || readl(base + off) != 0xa1157a75)
+		return -EINVAL;
+	modes = readl(base + off + 4);
+	if (!modes || modes > 20)
+		return -EINVAL;
+	off += 8 + modes * 16;
+	if (off > MSG_SIZE - DRV_COUNT * sizeof(u32))
+		return -EINVAL;
+	return off;
+}
+
+static int read_votes(struct vermeer_votes *v, u32 *words, const char *phase)
+{
+	int off, ret, i;
+	u32 prior[DRV_COUNT], changed = 0;
+
+	/* Keep the response and snapshot together across concurrent readers. */
+	guard(mutex)(&v->lock);
+	off = vote_offset(v->base);
+	if (off < 0)
+		return off;
+	if (phase)
+		for (i = 0; i < DRV_COUNT; i++)
+			prior[i] = readl(v->base + off + i * sizeof(u32));
+	ret = qmp_send(v->qmp, "{class: ddr, res: drvs_ddr_votes}");
+	if (ret < 0)
+		return ret;
+	if (vote_offset(v->base) != off)
+		return -EAGAIN;
+	for (i = 0; i < DRV_COUNT; i++)
+		words[i] = readl(v->base + off + i * sizeof(u32));
+
+	if (phase) {
+		for (i = 0; i < DRV_COUNT; i++)
+			if (prior[i] != words[i])
+				changed |= BIT(i);
+		pr_info("K70VoteRefresh: seq=%u phase=%s changed=%#x drv2=%#x/%#x\n",
+			v->seq, phase, changed, prior[2], words[2]);
+	}
+	return off;
+}
+
+static int vermeer_votes_show(struct seq_file *s, void *unused)
+{
+	u32 words[DRV_COUNT];
+	int off = read_votes(s->private, words, NULL);
+	int i;
+
+	if (off < 0)
+		return off;
+	seq_printf(s, "counter=%llu offset=%#x slots=%u\n",
+		   arch_timer_read_counter(), off, DRV_COUNT);
+	for (i = 0; i < DRV_COUNT; i++) {
+		u32 word = words[i];
+
+		seq_printf(s, "drv=%d raw=0x%08x", i, word);
+		if (word == 0xdeaddead || word == 0xffffdead)
+			seq_puts(s, " sentinel\n");
+		else
+			seq_printf(s, " high14=%u low14=%u\n",
+				   (word >> 14) & 0x3fff, word & 0x3fff);
+	}
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(vermeer_votes);
+
+/* DPM serializes the two callbacks per device, including suspend unwind. */
+void vermeer_snapshot_votes(struct vermeer_votes *v, bool resume)
+{
+	const char *phase = resume ? "early" : "late";
+	u32 words[DRV_COUNT];
+	u64 start, end;
+	char raw[DRV_COUNT * 8 + 1];
+	int off, i;
+
+	if (resume && !v->pending)
+		return;
+	if (!resume)
+		v->seq++;
+	v->pending = !resume;
+#if defined(CONFIG_INET) && defined(CONFIG_TRACEPOINTS)
+	/* jiffies excludes suspended time. Bound both the window and log volume. */
+	WRITE_ONCE(tcp_seq, v->seq);
+	atomic_set(&https_budget, resume ? 4 : 0);
+	WRITE_ONCE(tcp_until, jiffies + HZ);
+	atomic_set(&tcp_budget, resume ? 8 : 0);
+#endif
+	start = arch_timer_read_counter();
+	off = read_votes(v, words, phase);
+	end = arch_timer_read_counter();
+	if (off < 0) {
+		pr_info("K70DRV: seq=%u phase=%s counter=%llu ticks=%llu err=%d\n",
+			v->seq, phase, end, end - start, off);
+		return;
+	}
+	/* A single line keeps all slots together even on a failed suspend. */
+	for (i = 0; i < DRV_COUNT; i++)
+		snprintf(raw + i * 8, 9, "%08x", words[i]);
+	pr_info("K70DRV: seq=%u phase=%s counter=%llu ticks=%llu off=%#x words=%s\n",
+		v->seq, phase, end, end - start, off, raw);
+}
+
+struct vermeer_votes *
+vermeer_sleep_debugfs(struct device *dev, struct dentry *root, void __iomem *base,
+		      const struct resource *res, struct qmp *qmp)
+{
+	struct vermeer_votes *v;
+
+	if (IS_ERR_OR_NULL(root) || !of_machine_is_compatible("xiaomi,vermeer") ||
+	    res->start != MSG_BASE || resource_size(res) < MSG_SIZE)
+		return NULL;
+	debugfs_create_file("vermeer_sleep", 0400, root, base, &vermeer_sleep_fops);
+	if (IS_ERR_OR_NULL(qmp))
+		return NULL;
+	v = devm_kzalloc(dev, sizeof(*v), GFP_KERNEL);
+	if (!v)
+		return NULL;
+	v->base = base;
+	v->qmp = qmp;
+	mutex_init(&v->lock);
+	debugfs_create_file("drvs_ddr_votes", 0400, root, v, &vermeer_votes_fops);
+	return v;
+}
+
+/* Compare raw firmware words, including timestamps and non-frequency rows.
+ * These reads are not an atomic firmware snapshot. Check the directory again.
+ */
+static void vermeer_changes(struct vermeer_votes *v, const char *phase, int off,
+			    unsigned int modes)
+{
+	bool late = !strcmp(phase, "late");
+	bool pair = !late && v->saved_off == off && v->saved_seq == v->seq;
+	u32 records = 0, rows = 0, i, j;
+
+	for (i = 0; i < ARRAY_SIZE(v->records); i++) {
+		u32 val = readl(v->base + 0x48 + i * 4);
+
+		if (pair && v->records[i] != val)
+			records |= BIT(i);
+		if (late)
+			v->records[i] = val;
+	}
+	for (i = 0; i < modes; i++) {
+		for (j = 0; j < 4; j++) {
+			u32 val = readl(v->base + 0xc0 + 16 * i + 4 * j);
+
+			if (pair && v->rows[i][j] != val)
+				rows |= BIT(i);
+			if (late)
+				v->rows[i][j] = val;
+		}
+	}
+	if (vote_offset(v->base) != off || msg_offset(readl(v->base + 4)) != 0x48) {
+		v->saved_off = 0;
+		return;
+	}
+	v->saved_off = late ? off : 0;
+	v->saved_seq = v->seq + late;
+	pr_info("K70AOSSDelta: phase=%s seq=%u paired=%d records=%#x rows=%#x off=%#x tick=%llu\n",
+		phase, v->saved_seq, pair, records, rows, off, arch_timer_read_counter());
+}
+
+/* Observe the validated firmware table before QMP. Never force freqsync here. */
+void vermeer_ddr_boundary(struct vermeer_votes *v, const char *phase)
+{
+	u32 soc, ddr, modes, i, freq_count = 0, lpm_count = 0;
+	u64 freq_ticks = 0, lpm_ticks = 0;
+	int off;
+
+	if (!v)
+		return;
+	guard(mutex)(&v->lock);
+	soc = msg_offset(readl(v->base + 4));
+	ddr = msg_offset(readl(v->base + 0x1c));
+	off = vote_offset(v->base);
+	if (soc != 0x48 || ddr != 0xb8 || off < 0) {
+		pr_info("K70DDRTable: phase=%s soc=%#x ddr=%#x invalid\n", phase, soc, ddr);
+		return;
+	}
+	modes = (off - ddr - 8) / 16;
+	vermeer_changes(v, phase, off, modes);
+	for (i = 0; i < modes; i++) {
+		void __iomem *p = v->base + ddr + 8 + i * 16;
+		u32 name = readl(p);
+
+		if (!(name & 0xff00)) {
+			u32 count = readl(p + 4);
+			u64 ticks = readq(p + 8);
+
+			lpm_count += count;
+			lpm_ticks += ticks;
+			pr_info("K70LPMEdge: phase=%s seq=%u row=%u name=%#x count=%u ticks=%llu\n",
+				phase, v->saved_seq, i, name, count, ticks);
+		} else if ((name & 0xff00) == 0x100) {
+			freq_count += readl(p + 4);
+			freq_ticks += readq(p + 8);
+		}
+	}
+	pr_info("K70DDRTable: phase=%s soc=%#x ddr=%#x modes=%u stable=%d lpm=%u/%llu freq=%u/%llu counter=%llu\n",
+		phase, soc, ddr, modes, vote_offset(v->base) == off &&
+		msg_offset(readl(v->base + 4)) == soc, lpm_count, lpm_ticks,
+		freq_count, freq_ticks, arch_timer_read_counter());
 }

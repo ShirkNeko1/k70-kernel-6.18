@@ -89,6 +89,89 @@ struct fabric_sample {
 static struct fabric_sample fabrics[2], prepared[2];
 static DEFINE_RAW_SPINLOCK(fabric_lock);
 
+/* The APPS MC0 on SM8550 has one EBI node. Copy the WAKE peak
+ * owner under icc_bw_lock and correlate it with the next voter update.
+ * A max tie is not evidence of a unique owner.
+ */
+struct mc_source {
+	struct fabric_request owner, largest_avg;
+	u64 avg_sum, sample_ns;
+	u32 ties, init_peak, updates, voted, votes;
+	u32 width, unit, buswidth, channels;
+	u64 scale, peak, amc_x, amc_y, wake_x, wake_y, sleep_x, sleep_y;
+};
+static struct mc_source mc_latest, mc_entry;
+
+static void sample_mc(struct icc_node *node, bool initial)
+{
+	struct fabric_request owner = {}, largest = {};
+	u64 sum = 0;
+	unsigned long flags;
+	struct icc_req *r;
+	u32 ties = 0;
+
+	if (!initial) {
+		hlist_for_each_entry(r, &node->req_list, req_node) {
+			if (!r->enabled || (r->tag && !(r->tag & QCOM_ICC_TAG_WAKE)))
+				continue;
+			sum += r->avg_bw;
+			if (r->avg_bw > largest.avg) {
+				strscpy(largest.device, r->dev ? dev_name(r->dev) : "unknown");
+				largest.avg = r->avg_bw;
+				largest.peak = r->peak_bw;
+				largest.tag = r->tag;
+			}
+			if (!r->peak_bw || r->peak_bw < owner.peak)
+				continue;
+			if (r->peak_bw == owner.peak) {
+				ties++;
+				continue;
+			}
+			ties = 1;
+			strscpy(owner.device, r->dev ? dev_name(r->dev) : "unknown");
+			owner.tag = r->tag;
+			owner.avg = r->avg_bw;
+			owner.peak = r->peak_bw;
+		}
+	}
+	raw_spin_lock_irqsave(&fabric_lock, flags);
+	mc_latest.owner = owner;
+	mc_latest.largest_avg = largest;
+	mc_latest.avg_sum = sum;
+	mc_latest.sample_ns = ktime_get_boottime_ns();
+	mc_latest.ties = ties;
+	mc_latest.init_peak = node->init_peak;
+	mc_latest.updates++;
+	raw_spin_unlock_irqrestore(&fabric_lock, flags);
+}
+
+static void record_mc_vote(const struct qcom_icc_bcm *bcm)
+{
+	struct mc_source *m = &mc_latest;
+	const struct qcom_icc_node *n;
+	unsigned long flags;
+
+	if (bcm->num_nodes != 1)
+		return;
+	n = bcm->nodes[0];
+	raw_spin_lock_irqsave(&fabric_lock, flags);
+	m->voted = m->updates;
+	m->votes++;
+	m->width = bcm->aux_data.width;
+	m->unit = bcm->aux_data.unit;
+	m->buswidth = n->buswidth;
+	m->channels = n->channels;
+	m->scale = bcm->vote_scale;
+	m->peak = n->max_peak[QCOM_ICC_BUCKET_WAKE];
+	m->amc_x = bcm->vote_x[QCOM_ICC_BUCKET_AMC];
+	m->amc_y = bcm->vote_y[QCOM_ICC_BUCKET_AMC];
+	m->wake_x = bcm->vote_x[QCOM_ICC_BUCKET_WAKE];
+	m->wake_y = bcm->vote_y[QCOM_ICC_BUCKET_WAKE];
+	m->sleep_x = bcm->vote_x[QCOM_ICC_BUCKET_SLEEP];
+	m->sleep_y = bcm->vote_y[QCOM_ICC_BUCKET_SLEEP];
+	raw_spin_unlock_irqrestore(&fabric_lock, flags);
+}
+
 static void sample_fabric(struct icc_node *node, bool initial, int id)
 {
 	struct fabric_sample *dst = &fabrics[id];
@@ -148,9 +231,22 @@ static void fabric_s2idle(bool entering)
 	if (entering) {
 		raw_spin_lock_irqsave(&fabric_lock, flags);
 		memcpy(prepared, fabrics, sizeof(prepared));
+		mc_entry = mc_latest;
 		raw_spin_unlock_irqrestore(&fabric_lock, flags);
 		return;
 	}
+	pr_info("K70MCAvg: sample_ns=%llu updates=%u sum=%llu dev=%s tag=%#x avg=%u peak=%u\n",
+		mc_entry.sample_ns, mc_entry.updates, mc_entry.avg_sum,
+		mc_entry.avg_sum ? mc_entry.largest_avg.device : "none",
+		mc_entry.largest_avg.tag, mc_entry.largest_avg.avg, mc_entry.largest_avg.peak);
+	pr_info("K70MCSource: dev=%s tag=%#x avg=%u peak=%u ties=%u init=%u updates=%u voted=%u votes=%u\n",
+		mc_entry.ties ? mc_entry.owner.device : "none", mc_entry.owner.tag,
+		mc_entry.owner.avg, mc_entry.owner.peak, mc_entry.ties, mc_entry.init_peak,
+		mc_entry.updates, mc_entry.voted, mc_entry.votes);
+	pr_info("K70MCScale: peak=%llu width=%u bus=%u channels=%u scale=%llu unit=%u amc=%llu/%llu wake=%llu/%llu sleep_raw=%llu/%llu\n",
+		mc_entry.peak, mc_entry.width, mc_entry.buswidth, mc_entry.channels,
+		mc_entry.scale, mc_entry.unit, mc_entry.amc_x, mc_entry.amc_y,
+		mc_entry.wake_x, mc_entry.wake_y, mc_entry.sleep_x, mc_entry.sleep_y);
 	for (i = 0; i < ARRAY_SIZE(prepared); i++) {
 		const struct fabric_sample *s = &prepared[i];
 		const char *name = i ? "SN0" : "SH0";
@@ -188,6 +284,10 @@ void vermeer_icc_sample(struct icc_node *node, bool initial)
 	for (i = 0; i < qn->num_bcms; i++) {
 		struct qcom_icc_bcm *bcm = qn->bcms[i];
 
+		if (!strcmp(bcm->name, "MC0")) {
+			sample_mc(node, initial);
+			continue;
+		}
 		if (!strcmp(bcm->name, "SH0") || !strcmp(bcm->name, "SN0")) {
 			sample_fabric(node, initial, !strcmp(bcm->name, "SN0"));
 			continue;
@@ -265,6 +365,9 @@ static void vermeer_adjust_sleep(struct bcm_voter *voter, struct qcom_icc_bcm *b
 		/* A real DDR request must never be tagged as a synthetic floor. */
 		bool floor = idle && !vermeer_allow_mc0_idle;
 
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_INTERCONNECT_QCOM_BCM_VOTER_VERMEER)
+		record_mc_vote(bcm);
+#endif
 		WRITE_ONCE(mc_floor_voter, floor ? voter : NULL);
 		if (floor)
 			bcm->vote_y[sleep] = 1;

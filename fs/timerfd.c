@@ -34,6 +34,8 @@
 #define CREATE_TRACE_POINTS
 #include <trace/events/vermeer_timerfd.h>
 #undef CREATE_TRACE_POINTS
+#include <linux/vermeer_diag.h>
+#include <linux/suspend.h>
 
 static atomic64_t vermeer_timerfd_seq = ATOMIC64_INIT(0);
 #endif
@@ -60,6 +62,10 @@ struct timerfd_ctx {
 	pid_t creator;
 	pid_t setter;
 	int setter_fd;
+	u32 setter_uid;
+	u32 arm_seq;
+	s64 armed_ms;
+	s64 delay_ms;
 #endif
 };
 
@@ -79,12 +85,27 @@ static inline bool isalarm(struct timerfd_ctx *ctx)
  */
 static void timerfd_triggered(struct timerfd_ctx *ctx)
 {
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	bool sample = pm_suspend_target_state == PM_SUSPEND_TO_IDLE;
+	u64 cookie = ctx->cookie;
+	s64 armed, delay, interval;
+	u32 seq;
+	int setter, fd, clock = ctx->clockid, creator = ctx->creator;
+	u32 uid;
+#endif
 	unsigned long flags;
 
 	spin_lock_irqsave(&ctx->wqh.lock, flags);
 	ctx->expired = 1;
 	ctx->ticks++;
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	armed = ctx->armed_ms;
+	delay = ctx->delay_ms;
+	interval = ktime_to_ms(ctx->tintv);
+	seq = ctx->arm_seq;
+	setter = ctx->setter;
+	fd = ctx->setter_fd;
+	uid = ctx->setter_uid;
 	trace_vermeer_timerfd("fire", ctx->cookie, ctx->clockid, ctx->creator,
 			      ctx->setter, ctx->setter_fd, ctx->ticks, ctx->tintv);
 #endif
@@ -95,6 +116,12 @@ static void timerfd_triggered(struct timerfd_ctx *ctx)
 			      ctx->setter, ctx->setter_fd, ctx->ticks, ctx->tintv);
 #endif
 	spin_unlock_irqrestore(&ctx->wqh.lock, flags);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	if (sample)
+		pr_info_ratelimited("K70Timer: ms=%lld cookie=%llu clock=%d creator=%d setter=%d uid=%u fd=%d arm=%u armed_ms=%lld delay_ms=%lld interval_ms=%lld\n",
+				    ktime_to_ms(ktime_get_boottime()), cookie, clock,
+				    creator, setter, uid, fd, seq, armed, delay, interval);
+#endif
 }
 
 static enum hrtimer_restart timerfd_tmrproc(struct hrtimer *htmr)
@@ -111,6 +138,21 @@ static void timerfd_alarmproc(struct alarm *alarm, ktime_t now)
 					       t.alarm);
 	timerfd_triggered(ctx);
 }
+
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+/* Caller holds the alarm base lock. Never take the timerfd waitqueue lock. */
+u64 vermeer_alarm_owner(struct alarm *alarm, int *setter, u32 *uid)
+{
+	struct timerfd_ctx *ctx;
+
+	if (alarm->function != timerfd_alarmproc)
+		return 0;
+	ctx = container_of(alarm, struct timerfd_ctx, t.alarm);
+	*setter = READ_ONCE(ctx->setter);
+	*uid = READ_ONCE(ctx->setter_uid);
+	return ctx->cookie;
+}
+#endif
 
 /*
  * Called when the clock was set to cancel the timers in the cancel
@@ -571,8 +613,14 @@ static int do_timerfd_settime(int ufd, int flags,
 	 */
 	ret = timerfd_setup(ctx, flags, new);
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
-	ctx->setter = current->tgid;
+	WRITE_ONCE(ctx->setter, current->tgid);
+	WRITE_ONCE(ctx->setter_uid, __kuid_val(current_uid()));
 	ctx->setter_fd = ufd;
+	if (!ret) {
+		ctx->arm_seq++;
+		ctx->armed_ms = ktime_to_ms(ktime_get_boottime());
+		ctx->delay_ms = ktime_to_ms(timerfd_get_remaining(ctx));
+	}
 	trace_vermeer_timerfd(ret ? "cancel" :
 			      flags & TFD_TIMER_ABSTIME ? "absolute" : "relative",
 			      ctx->cookie, ctx->clockid, ctx->creator, ctx->setter,

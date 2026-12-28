@@ -216,6 +216,28 @@ static u32 read_tcs_reg(const struct rsc_drv *drv, int reg, int tcs_id)
 	return readl_relaxed(tcs_reg_addr(drv, reg, tcs_id));
 }
 
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
+/* APPS cache lock held. Read only the known sleep/wake command slots. */
+void vermeer_read_slot(struct rsc_drv *drv, bool wake, int tcs, int slot,
+		       struct vermeer_slot *out)
+{
+	const struct tcs_group *g = &drv->tcs[wake ? WAKE_TCS : SLEEP_TCS];
+
+	if (tcs < 0 || tcs < g->offset || tcs >= g->offset + g->num_tcs ||
+	    slot < 0 || slot >= g->ncpt || slot >= 32)
+		return;
+	out->control = read_tcs_reg(drv, drv->regs[RSC_DRV_CONTROL], tcs);
+	out->wait_mask = read_tcs_reg(drv, drv->regs[RSC_DRV_CMD_WAIT_FOR_CMPL], tcs);
+	out->msgid = read_tcs_cmd(drv, drv->regs[RSC_DRV_CMD_MSGID], tcs, slot);
+	out->rsc = read_tcs_reg(drv, drv->regs[RSC_DRV_STATUS], tcs);
+	out->enabled = !!(read_tcs_reg(drv, drv->regs[RSC_DRV_CMD_ENABLE], tcs) & BIT(slot));
+	out->addr = read_tcs_cmd(drv, drv->regs[RSC_DRV_CMD_ADDR], tcs, slot);
+	out->data = read_tcs_cmd(drv, drv->regs[RSC_DRV_CMD_DATA], tcs, slot);
+	out->status = read_tcs_cmd(drv, drv->regs[RSC_DRV_CMD_STATUS], tcs, slot);
+	out->sampled = true;
+}
+#endif
+
 static void write_tcs_cmd(const struct rsc_drv *drv, int reg, int tcs_id,
 			  int cmd_id, u32 data)
 {
@@ -907,7 +929,7 @@ static int rpmh_rsc_cpu_pm_callback(struct notifier_block *nfb,
 	 * CPU.
 	 */
 	if (spin_trylock(&drv->lock)) {
-		if (rpmh_rsc_ctrlr_is_busy(drv) || rpmh_flush(&drv->client))
+		if (rpmh_rsc_ctrlr_is_busy(drv) || rpmh_flush(&drv->client, false))
 			ret = NOTIFY_BAD;
 		spin_unlock(&drv->lock);
 	} else {
@@ -952,7 +974,7 @@ static int rpmh_rsc_pd_callback(struct notifier_block *nfb,
 
 	/* We don't need to lock as genpd on/off are serialized */
 	if ((action == GENPD_NOTIFY_PRE_OFF) &&
-	    (rpmh_rsc_ctrlr_is_busy(drv) || rpmh_flush(&drv->client)))
+	    (rpmh_rsc_ctrlr_is_busy(drv) || rpmh_flush(&drv->client, true)))
 		return NOTIFY_BAD;
 
 	return NOTIFY_OK;
@@ -976,6 +998,11 @@ static int rpmh_rsc_pd_attach(struct rsc_drv *drv, struct device *dev)
 	if (ret)
 		return ret;
 
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	if (of_machine_is_compatible("xiaomi,vermeer"))
+		dev_info(dev, "K70RSCBind: drv=%u domain=%s\n", drv->id,
+			 pd_to_genpd(dev->pm_domain)->name);
+#endif
 	return devm_add_action_or_reset(dev, rpmh_rsc_pd_detach, dev);
 }
 

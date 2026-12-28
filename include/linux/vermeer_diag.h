@@ -5,6 +5,11 @@
 #include <linux/compiler.h>
 #include <linux/types.h>
 
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_TIMERFD)
+struct alarm;
+u64 vermeer_alarm_owner(struct alarm *alarm, int *setter, u32 *uid);
+#endif
+
 #if defined(CONFIG_PCIE_QCOM_VERMEER_DRV) && defined(CONFIG_XIAOMI_VERMEER_DEBUG)
 bool vermeer_fast_handoff(void);
 #else

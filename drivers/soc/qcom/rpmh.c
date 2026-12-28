@@ -17,6 +17,9 @@
 #include <linux/spinlock.h>
 #include <linux/types.h>
 #include <linux/vermeer_diag.h>
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
+#include <clocksource/arm_arch_timer.h>
+#endif
 #include <linux/wait.h>
 
 #include <soc/qcom/cmd-db.h>
@@ -42,6 +45,14 @@
 
 #define ctrlr_to_drv(ctrlr) container_of(ctrlr, struct rsc_drv, client)
 
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
+struct vermeer_arc_source {
+	char sleep[24], wake[24];
+	u32 sleep_updates, wake_updates;
+	bool active;
+};
+#endif
+
 /**
  * struct cache_req: the request object for caching
  *
@@ -54,6 +65,9 @@ struct cache_req {
 	u32 addr;
 	u32 sleep_val;
 	u32 wake_val;
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
+	struct vermeer_arc_source source;
+#endif
 	struct list_head list;
 };
 
@@ -80,6 +94,8 @@ static int is_req_valid(struct cache_req *req)
 		req->sleep_val != req->wake_val);
 }
 
+extern void k70_cmd_db_addr_to_name(u32 addr, char out[9]);
+
 static u32 k70_xo_addr;
 static u32 vermeer_mc_addr;
 static bool mc_auto = true;
@@ -100,7 +116,15 @@ struct fabric_vote {
 	u32 data, count, order;
 	int tcs, slot;
 };
+/* Keep raw commands until resume. Duplicate addresses need separate slots. */
+struct extra_cmd {
+	u32 addr, data, order;
+	int tcs, slot;
+};
+
 struct fabric_snapshot {
+	struct extra_cmd sleep[12], wake[12];
+	u32 wake_count, sleep_count;
 	u32 writes, sleep_writes, other_nonzero;
 	struct fabric_vote votes[ARRAY_SIZE(fabric_names)][2];
 };
@@ -132,9 +156,28 @@ void vermeer_record_tcs(struct rsc_drv *drv, const struct tcs_request *msg,
 			v->slot = slot + i;
 			break;
 		}
-		if (j == ARRAY_SIZE(fabric_names) && msg->state == RPMH_SLEEP_STATE &&
-		    msg->cmds[i].data)
-			programmed_votes.other_nonzero++;
+		if (j != ARRAY_SIZE(fabric_names))
+			continue;
+		if (msg->state == RPMH_SLEEP_STATE) {
+			unsigned int n = programmed_votes.sleep_count++;
+
+			if (msg->cmds[i].data)
+				programmed_votes.other_nonzero++;
+
+			if (n < ARRAY_SIZE(programmed_votes.sleep))
+				programmed_votes.sleep[n] = (struct extra_cmd) {
+					msg->cmds[i].addr, msg->cmds[i].data,
+					programmed_votes.writes, tcs, slot + i
+				};
+		} else if (msg->state == RPMH_WAKE_ONLY_STATE) {
+			unsigned int n = programmed_votes.wake_count++;
+
+			if (n < ARRAY_SIZE(programmed_votes.wake))
+				programmed_votes.wake[n] = (struct extra_cmd) {
+					msg->cmds[i].addr, msg->cmds[i].data,
+					programmed_votes.writes, tcs, slot + i
+				};
+		}
 	}
 }
 
@@ -143,12 +186,155 @@ static struct vermeer_tcs_status {
 	struct {
 		u32 sleep, wake;
 		bool seen, valid;
+		struct vermeer_arc_source source;
 	} arc[ARC_COUNT];
 	int result;
 	bool dirty, drop, rewritten, fault;
 	bool addr, automatic, m3, window, programmed, handoff, fast_idle;
 	unsigned int tagged;
 } last_tcs;
+
+struct vermeer_slot_set {
+	struct vermeer_slot values[ARRAY_SIZE(fabric_names)][2];
+};
+static struct vermeer_slot_set sleep_entry, machine_exit;
+static u64 entry_tick, flush_tick, exit_tick;
+static int entry_seq, exit_seq;
+static bool machine_open;
+
+/* cache_lock protects the retry history. Drain only from the PM reporter. */
+struct vermeer_flush {
+	u64 tick, done;
+	int seq, base, result;
+	u32 status;
+	bool dirty, open, from_pd;
+	unsigned int cpu;
+};
+static struct vermeer_flush retries[8];
+static unsigned int retry_head, retry_count;
+
+static void vermeer_sample_set(struct rpmh_ctrlr *ctrlr, struct vermeer_slot_set *set)
+{
+	unsigned int i, j;
+
+	memset(set, 0, sizeof(*set));
+	if (last_tcs.result || !vermeer_mc_addr)
+		return;
+	for (i = 0; i < ARRAY_SIZE(fabric_names); i++) {
+		for (j = 0; j < 2; j++) {
+			const struct fabric_vote *vote = &last_tcs.fabric.votes[i][j];
+
+			if (vote->count == 1)
+				vermeer_read_slot(ctrlr_to_drv(ctrlr), j, vote->tcs, vote->slot,
+						  &set->values[i][j]);
+		}
+	}
+}
+
+/* Snapshot before logging. A reused status bit cannot date a transaction. */
+static noinline void vermeer_report_slots(struct rpmh_ctrlr *ctrlr, int seq)
+{
+	struct vermeer_slot_set before, after, edge;
+	struct vermeer_flush log[ARRAY_SIZE(retries)];
+	unsigned int count, lost;
+	u64 start, flush, end, post;
+	bool paired;
+	unsigned long flags;
+	unsigned int i, j;
+
+	spin_lock_irqsave(&ctrlr->cache_lock, flags);
+	if (seq != atomic_read(&k70_susp_flush_cnt)) {
+		spin_unlock_irqrestore(&ctrlr->cache_lock, flags);
+		return;
+	}
+	before = sleep_entry;
+	edge = machine_exit;
+	start = entry_tick;
+	flush = flush_tick;
+	end = exit_tick;
+	paired = seq == exit_seq && end >= flush && flush >= start && start;
+	vermeer_sample_set(ctrlr, &after);
+	post = arch_timer_read_counter();
+	count = min_t(unsigned int, retry_count, ARRAY_SIZE(log));
+	lost = retry_count - count;
+	for (i = 0; i < count; i++)
+		log[i] = retries[(retry_head - count + i) % ARRAY_SIZE(log)];
+	retry_count = 0;
+	spin_unlock_irqrestore(&ctrlr->cache_lock, flags);
+	for (i = 0; i < count; i++)
+		pr_info("K70Retry: report=%d seq=%d base=%d open=%d dirty=%d ret=%d tick=%llu done=%llu status=%#x lost=%u source=%s cpu=%u dev=%s\n",
+			seq, log[i].seq, log[i].base, log[i].open, log[i].dirty,
+			log[i].result, log[i].tick, log[i].done, log[i].status, i ? 0 : lost,
+			log[i].from_pd ? "genpd" : "cpu_pm", log[i].cpu,
+			dev_name(ctrlr_to_drv(ctrlr)->dev));
+	pr_info("K70TCSClock: seq=%d paired=%d entry=%llu flush=%llu exit=%llu post=%llu\n",
+		seq, paired, start, flush, end, post);
+	for (i = 0; i < ARRAY_SIZE(fabric_names); i++) {
+		for (j = 0; j < 2; j++) {
+			const struct vermeer_slot *a = &before.values[i][j];
+			const struct vermeer_slot *b = &after.values[i][j];
+			const struct vermeer_slot *e = &edge.values[i][j];
+
+			if (!a->sampled || !b->sampled)
+				continue;
+			if (paired && e->sampled && !strcmp(fabric_names[i], "MC0"))
+				pr_info("K70RSCExec: seq=%d wake=%u ctl=%#x/%#x/%#x wait=%#x/%#x/%#x msg=%#x/%#x/%#x\n",
+					seq, j, a->control, e->control, b->control,
+					a->wait_mask, e->wait_mask, b->wait_mask,
+					a->msgid, e->msgid, b->msgid);
+			if (paired && e->sampled)
+				pr_info("K70RSCState: seq=%d bcm=%s wake=%u raw=%#x/%#x/%#x cmd=%#x/%#x/%#x\n",
+					seq, fabric_names[i], j, a->rsc, e->rsc, b->rsc,
+					a->status, e->status, b->status);
+			if (paired && e->sampled)
+				pr_info("K70SlotExit: seq=%d bcm=%s wake=%u enabled=%d addr=%#x data=%#x status=%#x\n",
+					seq, fabric_names[i], j, e->enabled, e->addr, e->data, e->status);
+			pr_info("K70Slot: seq=%d bcm=%s wake=%u enabled=%d/%d expected=%#x addr=%#x/%#x data=%#x/%#x status=%#x/%#x\n",
+				seq, fabric_names[i], j, a->enabled, b->enabled, fabric_addr[i],
+				a->addr, b->addr, a->data, b->data, a->status, b->status);
+		}
+	}
+}
+
+static void vermeer_dump_extra(const struct fabric_snapshot *f, int seq)
+{
+	unsigned int i, j;
+
+	if (f->sleep_count > ARRAY_SIZE(f->sleep) || f->wake_count > ARRAY_SIZE(f->wake))
+		pr_info("K70ExtraOverflow: seq=%d sleep=%u wake=%u\n",
+			seq, f->sleep_count, f->wake_count);
+	for (i = 0; i < min_t(u32, f->sleep_count, ARRAY_SIZE(f->sleep)); i++) {
+		const struct extra_cmd *s = &f->sleep[i];
+		struct extra_cmd w = {};
+		unsigned int matches = 0;
+		char name[9];
+		const char *kind;
+
+		for (j = 0; j < min_t(u32, f->wake_count, ARRAY_SIZE(f->wake)); j++) {
+			if (f->wake[j].addr == s->addr) {
+				w = f->wake[j];
+				matches++;
+			}
+		}
+		k70_cmd_db_addr_to_name(s->addr, name);
+		switch ((s->addr >> 16) & 7) {
+		case CMD_DB_HW_BCM:
+			kind = "BCM";
+			break;
+		case CMD_DB_HW_ARC:
+			kind = "ARC";
+			break;
+		case CMD_DB_HW_VRM:
+			kind = "VRM";
+			break;
+		default:
+			kind = "unknown";
+		}
+		pr_info("K70Extra: seq=%d name=%s addr=%#x kind=%s sleep=%#x order=%u at=%d/%d wake=%#x order=%u at=%d/%d matches=%u\n",
+			seq, name, s->addr, kind, s->data, s->order, s->tcs, s->slot,
+			w.data, w.order, w.tcs, w.slot, matches);
+	}
+}
 #endif
 /* Protected by the apps controller cache_lock. Count completed flushes only. */
 static unsigned int k70_mc_drops;
@@ -231,6 +417,26 @@ void vermeer_mc_window(bool entering)
 		return;
 
 	spin_lock_irqsave(&ctrlr->cache_lock, flags);
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
+	/* No QMP or printing here. Pair only a fresh flush within this retry. */
+	if (entering) {
+		entry_tick = arch_timer_read_counter();
+		entry_seq = atomic_read(&k70_susp_flush_cnt);
+		exit_seq = -1;
+		exit_tick = 0;
+		machine_open = true;
+	} else if (machine_open) {
+		int seq = atomic_read(&k70_susp_flush_cnt);
+
+		machine_open = false;
+		if (entry_seq != seq && !last_tcs.result) {
+			exit_tick = arch_timer_read_counter();
+			vermeer_sample_set(ctrlr, &machine_exit);
+			exit_seq = seq;
+			retries[(retry_head - 1) % ARRAY_SIZE(retries)].done = exit_tick;
+		}
+	}
+#endif
 	/* Limit the fast report to this machine_suspend iteration. */
 	mc_fast_window = entering && vermeer_fast_mc_idle(ctrlr);
 	mc_window = mc_fast_window || (entering && READ_ONCE(mc_auto) &&
@@ -265,7 +471,6 @@ void k70_rpmh_register_ctrlr(struct rpmh_ctrlr *ctrlr)
 
 static void k70_format_rpmh_locked(struct rpmh_ctrlr *ctrlr, char *buf, size_t sz)
 {
-	extern void k70_cmd_db_addr_to_name(u32 addr, char out[9]);
 	struct cache_req *p;
 	struct batch_cache_req *req;
 	int pos = 0, i, j;
@@ -283,6 +488,7 @@ static void k70_format_rpmh_locked(struct rpmh_ctrlr *ctrlr, char *buf, size_t s
 				if (!arc_addr[i] || p->addr != arc_addr[i])
 					continue;
 				last_tcs.arc[i].seen = true;
+				last_tcs.arc[i].source = p->source;
 				last_tcs.arc[i].sleep = p->sleep_val;
 				last_tcs.arc[i].wake = p->wake_val;
 				last_tcs.arc[i].valid = is_req_valid(p);
@@ -359,10 +565,34 @@ void k70_dump_rpmh_sleep_votes(void)
 	if (fresh) {
 		pr_info("K70RPMH(in_susp#%d): %s\n", scnt, snapshot);
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
+		vermeer_report_slots(ctrlr, scnt);
 		pr_info("K70TCS: seq=%d dirty=%d ret=%d mc_drop=%d mc_rewritten=%d mc_fault=%d\n",
 			scnt, tcs.dirty, tcs.result, tcs.drop, tcs.rewritten, tcs.fault);
+		pr_info("K70RSC: seq=%d id=%d dev=%s mc_addr=%#x\n",
+			scnt, ctrlr_to_drv(ctrlr)->id, dev_name(ctrlr_to_drv(ctrlr)->dev),
+			vermeer_mc_addr);
 		for (int i = 0; i < ARC_COUNT; i++) {
 			static const char * const names[] = { "cx", "mx", "ebi" };
+
+			const struct vermeer_arc_source *src = &tcs.arc[i].source;
+			const struct fabric_snapshot *f = &tcs.fabric;
+			unsigned int ns = 0, nw = 0, j;
+			const char *pair;
+
+			if (!tcs.arc[i].seen)
+				pair = "absent";
+			else if (tcs.arc[i].sleep == UINT_MAX || tcs.arc[i].wake == UINT_MAX)
+				pair = "partial";
+			else
+				pair = tcs.arc[i].valid ? "transition" : "equal";
+			for (j = 0; j < min_t(u32, f->sleep_count, ARRAY_SIZE(f->sleep)); j++)
+				ns += f->sleep[j].addr == arc_addr[i];
+			for (j = 0; j < min_t(u32, f->wake_count, ARRAY_SIZE(f->wake)); j++)
+				nw += f->wake[j].addr == arc_addr[i];
+			pr_info("K70ARCSource: seq=%d rail=%s addr=%#x pair=%s sleep=%s/%u wake=%s/%u active=%d slots=%u/%u overflow=%d\n",
+				scnt, names[i], arc_addr[i], pair, src->sleep, src->sleep_updates,
+				src->wake, src->wake_updates, src->active, ns, nw,
+				f->sleep_count > ARRAY_SIZE(f->sleep) || f->wake_count > ARRAY_SIZE(f->wake));
 
 			pr_info("K70ARC: seq=%d rail=%s addr=%d seen=%d sleep=%#x wake=%#x valid=%d\n",
 				scnt, names[i], !!arc_addr[i], tcs.arc[i].seen,
@@ -376,13 +606,14 @@ void k70_dump_rpmh_sleep_votes(void)
 				v[0].data, v[0].count, v[0].tcs, v[0].slot,
 				v[1].data, v[1].count, v[1].tcs, v[1].slot, tcs.result);
 		}
-		pr_info("K70Order: seq=%d rewrite=%d writes=%u sleep=%u other_nonzero=%u CN=%u/%u SH=%u/%u SN=%u/%u MC=%u/%u\n",
+		pr_info("K70Order: seq=%d rewrite=%d writes=%u sleep=%u other_nonzero=%u extra_total=%u CN=%u/%u SH=%u/%u SN=%u/%u MC=%u/%u\n",
 			scnt, tcs.rewritten, tcs.fabric.writes, tcs.fabric.sleep_writes,
-			tcs.fabric.other_nonzero,
+			tcs.fabric.other_nonzero, tcs.fabric.sleep_count,
 			tcs.fabric.votes[0][0].order, tcs.fabric.votes[0][1].order,
 			tcs.fabric.votes[1][0].order, tcs.fabric.votes[1][1].order,
 			tcs.fabric.votes[2][0].order, tcs.fabric.votes[2][1].order,
 			tcs.fabric.votes[3][0].order, tcs.fabric.votes[3][1].order);
+		vermeer_dump_extra(&tcs.fabric, scnt);
 		pr_info("K70FastMC: seq=%d handoff=%d idle=%d\n",
 			scnt, tcs.handoff, tcs.fast_idle);
 		pr_info("K70MC0: seq=%d addr=%d auto=%d idle_m3=%d window=%d programmed=%d tagged=%u\n",
@@ -433,7 +664,7 @@ static struct cache_req *__find_req(struct rpmh_ctrlr *ctrlr, u32 addr)
 	return req;
 }
 
-static struct cache_req *cache_rpm_request(struct rpmh_ctrlr *ctrlr,
+static struct cache_req *cache_rpm_request(struct rpmh_ctrlr *ctrlr, const struct device *dev,
 					   enum rpmh_state state,
 					   struct tcs_cmd *cmd)
 {
@@ -457,6 +688,19 @@ static struct cache_req *cache_rpm_request(struct rpmh_ctrlr *ctrlr,
 	list_add_tail(&req->list, &ctrlr->cache);
 
 existing:
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
+	/* Track the cache writer, including active writes that replace wake. */
+	if (((cmd->addr >> 16) & 7) == CMD_DB_HW_ARC) {
+		if (state == RPMH_SLEEP_STATE) {
+			strscpy(req->source.sleep, dev_name(dev));
+			req->source.sleep_updates++;
+		} else {
+			strscpy(req->source.wake, dev_name(dev));
+			req->source.wake_updates++;
+			req->source.active = state == RPMH_ACTIVE_ONLY_STATE;
+		}
+	}
+#endif
 	old_sleep_val = req->sleep_val;
 	old_wake_val = req->wake_val;
 
@@ -502,7 +746,7 @@ static int __rpmh_write(const struct device *dev, enum rpmh_state state,
 
 	/* Cache the request in our store and link the payload */
 	for (i = 0; i < rpm_msg->msg.num_cmds; i++) {
-		req = cache_rpm_request(ctrlr, state, &rpm_msg->msg.cmds[i]);
+		req = cache_rpm_request(ctrlr, dev, state, &rpm_msg->msg.cmds[i]);
 		if (IS_ERR(req))
 			return PTR_ERR(req);
 	}
@@ -782,12 +1026,13 @@ static int send_single(struct rpmh_ctrlr *ctrlr, enum rpmh_state state,
  * rpmh_flush() - Flushes the buffered sleep and wake sets to TCSes
  *
  * @ctrlr: Controller making request to flush cached data
+ * @from_pd: True for the genpd notifier, false for CPU PM
  *
  * Return:
  * * 0          - Success
  * * Error code - Otherwise
  */
-int rpmh_flush(struct rpmh_ctrlr *ctrlr)
+int rpmh_flush(struct rpmh_ctrlr *ctrlr, bool from_pd)
 {
 	bool drop_floor = false, rewritten = false;
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
@@ -890,6 +1135,22 @@ exit:
 			.window = mc_window,
 			.programmed = mc_programmed,
 		};
+		vermeer_sample_set(ctrlr, &sleep_entry);
+		flush_tick = arch_timer_read_counter();
+		{
+			struct vermeer_flush *f = &retries[retry_head++ % ARRAY_SIZE(retries)];
+			unsigned int n;
+
+			*f = (struct vermeer_flush) {
+				.tick = flush_tick, .seq = atomic_read(&k70_susp_flush_cnt),
+				.base = entry_seq, .open = machine_open,
+				.from_pd = from_pd, .cpu = raw_smp_processor_id(),
+				.dirty = dirty, .result = ret,
+			};
+			for (n = 0; n < ARRAY_SIZE(fabric_names); n++)
+				f->status |= sleep_entry.values[n][0].status;
+			retry_count++;
+		}
 #endif
 		k70_format_rpmh_locked(ctrlr, k70_susp_rpmh_buf, sizeof(k70_susp_rpmh_buf));
 	}

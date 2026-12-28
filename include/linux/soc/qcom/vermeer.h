@@ -9,8 +9,14 @@ struct device;
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
 struct dentry;
 struct resource;
-void vermeer_sleep_debugfs(struct dentry *root, void __iomem *base,
-			   const struct resource *res);
+struct qmp;
+struct vermeer_votes;
+void vermeer_pd_boundary(const char *phase);
+void vermeer_ddr_boundary(struct vermeer_votes *v, const char *phase);
+void vermeer_snapshot_votes(struct vermeer_votes *v, bool resume);
+struct vermeer_votes *
+vermeer_sleep_debugfs(struct device *dev, struct dentry *root, void __iomem *base,
+		      const struct resource *res, struct qmp *qmp);
 #endif
 
 #if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_BT)

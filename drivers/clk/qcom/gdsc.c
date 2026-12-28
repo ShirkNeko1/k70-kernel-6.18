@@ -15,6 +15,7 @@
 #include <linux/regulator/consumer.h>
 #include <linux/reset-controller.h>
 #include <linux/slab.h>
+#include <linux/suspend.h>
 #include "gdsc.h"
 
 #define PWR_ON_MASK		BIT(31)
@@ -71,6 +72,18 @@ static int gdsc_check_status(struct gdsc *sc, enum gdsc_status status)
 		reg = sc->gdscr;
 
 	ret = regmap_read(sc->regmap, reg, &val);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	/* Reuse only the driver's own completion reads. Never touch a gated bus. */
+	if ((sc->flags & POLL_CFG_GDSCR) && sc->pd.name &&
+	    pm_suspend_target_state == PM_SUSPEND_TO_IDLE &&
+	    !strcmp(sc->pd.name, "mdss_gdsc") &&
+	    (ret || (val & (status == GDSC_ON ? GDSC_POWER_UP_COMPLETE :
+						 GDSC_POWER_DOWN_COMPLETE))))
+		pr_info("K70GDSC: target=%s ret=%d cfg=%#x up=%d down=%d\n",
+			status == GDSC_ON ? "on" : "off", ret, ret ? 0 : val,
+			!ret && !!(val & GDSC_POWER_UP_COMPLETE),
+			!ret && !!(val & GDSC_POWER_DOWN_COMPLETE));
+#endif
 	if (ret)
 		return ret;
 

@@ -1393,6 +1393,21 @@ late_initcall_sync(genpd_power_off_unused);
 
 #ifdef CONFIG_PM_SLEEP
 
+/* Called with the existing domain serialization. No child locks or MMIO. */
+static inline void vermeer_sync_trace(struct generic_pm_domain *pd,
+				      const char *step, int result)
+{
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	if (pm_suspend_target_state != PM_SUSPEND_TO_IDLE || !pd->name ||
+	    (strcmp(pd->name, "mdss_gdsc") && strcmp(pd->name, "mmcx") &&
+	     strcmp(pd->name, "cx")))
+		return;
+	pr_info("K70SyncPD: domain=%s step=%s on=%d refs=%d suspended=%u devices=%u always=%d ret=%d\n",
+		pd->name, step, genpd_status_on(pd), atomic_read(&pd->sd_count),
+		pd->suspended_count, pd->device_count, !!genpd_is_always_on(pd), result);
+#endif
+}
+
 /**
  * genpd_sync_power_off - Synchronously power off a PM domain and its parents.
  * @genpd: PM domain to power off, if possible.
@@ -1410,7 +1425,9 @@ static void genpd_sync_power_off(struct generic_pm_domain *genpd, bool use_lock,
 				 unsigned int depth)
 {
 	struct gpd_link *link;
+	int ret;
 
+	vermeer_sync_trace(genpd, "check", 0);
 	if (!genpd_status_on(genpd) || genpd_is_always_on(genpd))
 		return;
 
@@ -1427,7 +1444,9 @@ static void genpd_sync_power_off(struct generic_pm_domain *genpd, bool use_lock,
 
 	/* Choose the deepest state when suspending */
 	genpd->state_idx = genpd->state_count - 1;
-	if (_genpd_power_off(genpd, false)) {
+	ret = _genpd_power_off(genpd, false);
+	if (ret) {
+		vermeer_sync_trace(genpd, "reject", ret);
 		genpd->states[genpd->state_idx].rejected++;
 		return;
 	} else {
@@ -1435,6 +1454,7 @@ static void genpd_sync_power_off(struct generic_pm_domain *genpd, bool use_lock,
 	}
 
 	genpd->status = GENPD_STATE_OFF;
+	vermeer_sync_trace(genpd, "off", 0);
 
 	list_for_each_entry(link, &genpd->child_links, child_node) {
 		genpd_sd_counter_dec(link->parent);
@@ -1464,6 +1484,7 @@ static void genpd_sync_power_on(struct generic_pm_domain *genpd, bool use_lock,
 {
 	struct gpd_link *link;
 
+	vermeer_sync_trace(genpd, "resume", 0);
 	if (genpd_status_on(genpd))
 		return;
 
@@ -1542,6 +1563,14 @@ static int genpd_finish_suspend(struct device *dev,
 		return -EINVAL;
 
 	ret = suspend_noirq(dev);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	if (pm_suspend_target_state == PM_SUSPEND_TO_IDLE && genpd->name &&
+	    !strcmp(genpd->name, "mdss_gdsc"))
+		pr_info("K70MDSS: dev=%s rpm=%d use=%d wake_path=%d active_wakeup=%d ret=%d\n",
+			dev_name(dev), READ_ONCE(dev->power.runtime_status),
+			atomic_read(&dev->power.usage_count), !!device_awake_path(dev),
+			!!genpd_is_active_wakeup(genpd), ret);
+#endif
 	if (ret)
 		return ret;
 

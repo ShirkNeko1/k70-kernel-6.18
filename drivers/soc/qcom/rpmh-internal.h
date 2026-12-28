@@ -138,6 +138,12 @@ struct rsc_drv {
 
 int rpmh_rsc_send_data(struct rsc_drv *drv, const struct tcs_request *msg);
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
+struct vermeer_slot {
+	u32 addr, data, status, rsc, control, wait_mask, msgid;
+	bool enabled, sampled;
+};
+void vermeer_read_slot(struct rsc_drv *drv, bool wake, int tcs, int slot,
+		       struct vermeer_slot *out);
 void vermeer_record_tcs(struct rsc_drv *drv, const struct tcs_request *msg,
 			int tcs, int slot);
 #endif
@@ -148,6 +154,6 @@ void rpmh_rsc_invalidate(struct rsc_drv *drv);
 void rpmh_rsc_write_next_wakeup(struct rsc_drv *drv);
 
 void rpmh_tx_done(const struct tcs_request *msg);
-int rpmh_flush(struct rpmh_ctrlr *ctrlr);
+int rpmh_flush(struct rpmh_ctrlr *ctrlr, bool from_pd);
 
 #endif /* __RPM_INTERNAL_H__ */

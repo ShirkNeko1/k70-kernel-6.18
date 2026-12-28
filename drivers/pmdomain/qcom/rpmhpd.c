@@ -2,6 +2,7 @@
 /* Copyright (c) 2018, The Linux Foundation. All rights reserved.*/
 
 #include <linux/cleanup.h>
+#include <linux/soc/qcom/vermeer.h>
 #include <linux/err.h>
 #include <linux/init.h>
 #include <linux/kernel.h>
@@ -66,6 +67,73 @@ struct rpmhpd_desc {
 
 static DEFINE_MUTEX(rpmhpd_lock);
 static const struct rpmhpd_desc *k70_rpmhpd_desc;
+
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_STATS)
+/* Snapshot each parent separately, never under rpmhpd_lock. Child status is
+ * advisory: taking the child lock here would reverse the genpd lock order.
+ */
+static void vermeer_pd_links(struct generic_pm_domain *pd, const char *phase)
+{
+	struct gpd_link *link;
+	struct pm_domain_data *data;
+	char buf[480] = {};
+	unsigned int n = 0, children = 0, devices = 0;
+	int refs;
+
+	if (pd->flags & (GENPD_FLAG_CPU_DOMAIN | GENPD_FLAG_IRQ_SAFE) ||
+	    !mutex_trylock(&pd->mlock)) {
+		pr_info("K70Links: phase=%s parent=%s unavailable\n", phase, pd->name);
+		return;
+	}
+	refs = atomic_read(&pd->sd_count);
+	list_for_each_entry(link, &pd->parent_links, parent_node) {
+		children++;
+		n += scnprintf(buf + n, sizeof(buf) - n, " child=%s/on:%d/refs:%d",
+			       link->child->name, READ_ONCE(link->child->status) == GENPD_STATE_ON,
+			       atomic_read(&link->child->sd_count));
+	}
+	list_for_each_entry(data, &pd->dev_list, list_node) {
+		devices++;
+		n += scnprintf(buf + n, sizeof(buf) - n, " dev=%s/rpm:%d/use:%d",
+			       dev_name(data->dev), READ_ONCE(data->dev->power.runtime_status),
+			       atomic_read(&data->dev->power.usage_count));
+	}
+	mutex_unlock(&pd->mlock);
+	pr_info("K70Links: phase=%s parent=%s refs=%d children=%u devices=%u full=%d%s\n",
+		phase, pd->name, refs, children, devices, n == sizeof(buf) - 1, buf);
+}
+
+void vermeer_pd_boundary(const char *phase)
+{
+	const struct rpmhpd_desc *desc = k70_rpmhpd_desc;
+	char buf[512];
+	int pos = 0;
+	size_t i;
+
+	if (!desc)
+		return;
+	mutex_lock(&rpmhpd_lock);
+	for (i = 0; i < desc->num_pds; i++) {
+		struct rpmhpd *pd = desc->rpmhpds[i];
+
+		if (!pd || (!pd->enabled && strcmp(pd->res_name, "cx.lvl")))
+			continue;
+		pos += scnprintf(buf + pos, sizeof(buf) - pos, " %s=%d/%u/%u/%d",
+				 pd->pd.name, pd->enabled, pd->corner, pd->active_corner,
+				 atomic_read(&pd->pd.sd_count));
+	}
+	mutex_unlock(&rpmhpd_lock);
+	pr_info("K70Domain: phase=%s full=%d%s\n", phase,
+		pos == sizeof(buf) - 1, pos ? buf : " none");
+	for (i = 0; i < desc->num_pds; i++) {
+		struct rpmhpd *pd = desc->rpmhpds[i];
+
+		if (pd && (!strcmp(pd->res_name, "cx.lvl") ||
+			   !strcmp(pd->res_name, "mmcx.lvl")))
+			vermeer_pd_links(&pd->pd, phase);
+	}
+}
+#endif
 
 void k70_rpmhpd_snap_active(char *buf, size_t sz);
 void k70_rpmhpd_snap_active(char *buf, size_t sz)

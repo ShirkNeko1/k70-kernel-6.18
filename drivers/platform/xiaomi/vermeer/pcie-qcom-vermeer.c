@@ -153,6 +153,9 @@ static int drv_send(u32 cmd, bool *submitted)
 	unsigned long flags;
 	int ret, retry;
 	bool sent;
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	u64 begin_ns = ktime_get_boottime_ns();
+#endif
 
 	lockdep_assert_held(&drv_lock);
 	if (!channel)
@@ -188,8 +191,8 @@ static int drv_send(u32 cmd, bool *submitted)
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
 	if (ticket) {
 		trace_vermeer_lpass(ticket, cmd, ret);
-		pr_info("KiwiFast %u LPASS cmd=%#x seq=%u sent=%d retry=%d ret=%d\n",
-			ticket, cmd, expected, sent, retry, ret);
+		pr_info("KiwiFast %u LPASS cmd=%#x seq=%u sent=%d retry=%d ret=%d begin_ns=%llu end_ns=%llu\n",
+			ticket, cmd, expected, sent, retry, ret, begin_ns, ktime_get_boottime_ns());
 	}
 #endif
 	if (ret)
@@ -469,6 +472,8 @@ static bool drv_fast_ready(void __iomem *parf, const char *stage, bool wait,
 	const char *reason = "wake";
 	unsigned int samples = 0;
 	bool ready = false;
+	u64 begin_ns = ktime_get_boottime_ns();
+	u32 changed = 0, prev = 0;
 
 	while (!pm_wakeup_pending()) {
 		ctrl = readl(parf + PARF_PM_CTRL);
@@ -476,6 +481,9 @@ static bool drv_fast_ready(void __iomem *parf, const char *stage, bool wait,
 		req = readl(parf + PARF_CLKREQ_OVERRIDE);
 		if (!samples++)
 			first = stts;
+		else
+			changed |= prev ^ stts;
+		prev = stts;
 		if (ctrl == U32_MAX || stts == U32_MAX || req == U32_MAX) {
 			reason = "invalid";
 			break;
@@ -505,9 +513,18 @@ static bool drv_fast_ready(void __iomem *parf, const char *stage, bool wait,
 		}
 		usleep_range(50, 100);
 	}
+	pr_info("K70LinkEdge: ticket=%u stage=%s begin=%llu end=%llu changes=%#x samples=%u reason=%s ack=%d session=%u gen=%u\n",
+		ticket, stage, begin_ns, ktime_get_boottime_ns(), changed, samples,
+		reason, acknowledged, session, generation);
 	pr_info("KiwiFast %u gate=%s reason=%s ctrl=%#x first=%#x stts=%#x clkreq=%#x samples=%u us=%lld\n",
 		ticket, stage, reason, ctrl, first, stts, req, samples,
 		ktime_us_delta(ktime_get(), start));
+	if (!ready)
+		pr_info("K70LinkFail: ticket=%u stage=%s wait=%d allow_active=%d sampled=%d l1ss=%d inhibit=%d override=%d\n",
+			ticket, stage, wait, allow_active, !!samples,
+			stts == U32_MAX ? -1 : !!(stts & PARF_IN_L1SS),
+			ctrl == U32_MAX ? -1 : !!(ctrl & PARF_REQ_NOT_ENTR_L1),
+			req == U32_MAX ? -1 : !!(req & CLKREQ_ENABLE));
 	return ready;
 }
 
