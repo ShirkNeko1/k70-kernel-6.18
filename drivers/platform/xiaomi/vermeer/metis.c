@@ -6,7 +6,6 @@
 #include <linux/miscdevice.h>
 #include <linux/module.h>
 #include <linux/of.h>
-#include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/pm_qos.h>
 #include <linux/sched/signal.h>
@@ -227,31 +226,54 @@ static struct freq_qos_request floors[NR_CPUS];
 static struct icc_path *ddr;
 static struct pm_qos_request latency;
 static unsigned long vote_end;
-static bool voting, release_pending;
+static bool voting, release_pending, bw_voted;
 static void expire_vote(struct work_struct *work);
 static DECLARE_DELAYED_WORK(vote_work, expire_vote);
 
-static int bandwidth_path(void)
+/* Bind the DT consumer so mc-virt can complete its normal sync_state. */
+static int metis_ddr_probe(struct platform_device *pdev)
 {
-	struct device_node *np __free(device_node) = NULL;
-	struct platform_device *pdev;
 	struct icc_path *path;
 
-	if (ddr)
-		return 0;
-	np = of_find_compatible_node(NULL, NULL, "xiaomi,vermeer-metis");
-	if (!of_device_is_available(np))
+	if (!of_machine_is_compatible("xiaomi,vermeer"))
 		return -ENODEV;
-	pdev = of_find_device_by_node(np);
-	if (!pdev)
-		return -ENODEV;
-	path = of_icc_get(&pdev->dev, NULL);
-	put_device(&pdev->dev);
+
+	path = devm_of_icc_get(&pdev->dev, NULL);
 	if (IS_ERR_OR_NULL(path))
-		return path ? PTR_ERR(path) : -ENODEV;
+		return dev_err_probe(&pdev->dev, path ? PTR_ERR(path) : -ENODEV,
+				     "cannot acquire Metis DDR path\n");
+
+	guard(mutex)(&metis_lock);
+	if (ddr)
+		return -EBUSY;
 	ddr = path;
 	return 0;
 }
+
+static void metis_ddr_remove(struct platform_device *pdev)
+{
+	/* Detach before devres drops the vote. CPU/latency expiry stays armed. */
+	guard(mutex)(&metis_lock);
+	ddr = NULL;
+	WRITE_ONCE(bw_enable, 0);
+	bw_voted = false;
+	release_pending = false;
+}
+
+static const struct of_device_id metis_ddr_match[] = {
+	{ .compatible = "xiaomi,vermeer-metis" },
+	{ }
+};
+
+static struct platform_driver metis_ddr_driver = {
+	.probe = metis_ddr_probe,
+	.remove = metis_ddr_remove,
+	.driver = {
+		.name = "vermeer-metis",
+		.of_match_table = metis_ddr_match,
+	},
+};
+builtin_platform_driver(metis_ddr_driver);
 
 static int update_vote(bool on)
 {
@@ -259,8 +281,12 @@ static int update_vote(bool on)
 	static const unsigned int khz[] = { 1324800, 1785600, 1708800 };
 	int cpu, ret = 0;
 
-	if (ddr)
+	/* A CPU-only boost must not depend on a zero-bandwidth transaction. */
+	if (ddr && (bw_voted || (on && bw_enable))) {
 		ret = icc_set_bw(ddr, 0, on && bw_enable ? 2929000 : 0);
+		if (!ret)
+			bw_voted = on && bw_enable;
+	}
 	if (ret && on)
 		return ret;
 	/* ICC restores the previous vote on error. Retry a failed release
@@ -532,11 +558,8 @@ static ssize_t knob_store(struct kobject *kobj, struct kobj_attribute *attr,
 	if (k->value == &boost_ms ? !val || val > MAX_BOOST_MS : val > 1)
 		return -ERANGE;
 	guard(mutex)(&metis_lock);
-	if (k->value == &bw_enable && val) {
-		ret = bandwidth_path();
-		if (ret)
-			return ret;
-	}
+	if (k->value == &bw_enable && val && !ddr)
+		return -ENODEV;
 	old = *k->value;
 	WRITE_ONCE(*k->value, val);
 	if (k->value == &enabled && !val) {

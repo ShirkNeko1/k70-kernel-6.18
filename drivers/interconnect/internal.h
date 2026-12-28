@@ -41,6 +41,14 @@ struct icc_path {
 	struct icc_req reqs[] __counted_by(num_nodes);
 };
 
+struct icc_node;
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_INTERCONNECT_QCOM_BCM_VOTER_VERMEER) && \
+    defined(CONFIG_INTERCONNECT_QCOM_RPMH)
+void vermeer_icc_sample(struct icc_node *node, bool initial);
+#else
+static inline void vermeer_icc_sample(struct icc_node *node, bool initial) { }
+#endif
+
 struct icc_path *icc_get(struct device *dev, const char *src, const char *dst);
 int icc_debugfs_client_init(struct dentry *icc_dir);
 

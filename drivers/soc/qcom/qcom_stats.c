@@ -379,6 +379,12 @@ static void k70_log_qcom_stats(const char *tag)
 				type >>= 8;
 			}
 			strim(name);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+			/* Raw AOSS values from the same read as the K70PM summary. */
+			pr_info("K70AOSS(%s): index=%zu type=%#x count=%u entered=%llu exited=%llu ticks=%llu\n",
+				tag, i, st.stat_type, st.count, st.last_entered_at,
+				st.last_exited_at, st.accumulated);
+#endif
 			pos += scnprintf(buf + pos, sizeof(buf) - pos,
 					 "%s=%u/%llums ", name, st.count,
 					 div_u64(qcom_sleep_ticks(&st), 19200));

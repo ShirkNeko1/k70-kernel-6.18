@@ -18,6 +18,7 @@ static void vermeer_suspend_resume(void *unused, const char *action,
 /* Clock and SMEM snapshots need process context, outside the tracepoint. */
 static int vermeer_prepare_late(void)
 {
+	vermeer_cn0_s2idle(true);
 	vermeer_xo_s2idle(true);
 	vermeer_dsp_s2idle(true);
 	return 0;
@@ -27,6 +28,7 @@ static void vermeer_restore_early(void)
 {
 	vermeer_dsp_s2idle(false);
 	vermeer_xo_s2idle(false);
+	vermeer_cn0_s2idle(false);
 }
 
 static const struct platform_s2idle_ops vermeer_s2idle_ops = {

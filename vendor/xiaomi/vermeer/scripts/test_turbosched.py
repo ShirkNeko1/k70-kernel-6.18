@@ -342,6 +342,53 @@ int main(void)
 }
 ''')
 
+    def test_metis_ddr_binding(self):
+        code = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <errno.h>
+#include <stddef.h>
+#define EPROBE_DEFER 517
+struct platform_device { int dev; };
+struct icc_path { int id; };
+static struct icc_path path, *ddr, *result;
+static unsigned bw_enable;
+static bool board, bw_voted, release_pending;
+#define guard(x) noop
+#define noop(...) ((void)0)
+#define WRITE_ONCE(x,v) ((x) = (v))
+#define of_machine_is_compatible(name) board
+#define IS_ERR_OR_NULL(p) ((long)(p) <= 0)
+#define PTR_ERR(p) ((int)(long)(p))
+#define dev_err_probe(dev, err, msg) (err)
+static struct icc_path *devm_of_icc_get(int *dev, const char *name)
+{
+    assert(*dev == 7 && !name);
+    return result;
+}
+''' + extract('metis.c', 'static int metis_ddr_probe(', 'static const struct of_device_id metis_ddr_match')
+        run_c(code + r'''
+int main(void)
+{
+    struct platform_device p = {7};
+    result = &path;
+    assert(metis_ddr_probe(&p) == -ENODEV && !ddr);
+    board = true;
+    result = (void *)-EPROBE_DEFER;
+    assert(metis_ddr_probe(&p) == -EPROBE_DEFER && !ddr);
+    result = NULL;
+    assert(metis_ddr_probe(&p) == -ENODEV && !ddr);
+    result = &path;
+    assert(!metis_ddr_probe(&p) && ddr == &path && !bw_enable);
+    assert(metis_ddr_probe(&p) == -EBUSY && ddr == &path);
+    bw_enable = 1;
+    bw_voted = release_pending = true;
+    metis_ddr_remove(&p);
+    assert(!ddr && !bw_voted && !release_pending && !bw_enable);
+    assert(!metis_ddr_probe(&p) && ddr == &path && !bw_enable);
+}
+''')
+
     def test_mist_expiry_and_failed_release(self):
         code = r'''
 #include <assert.h>
@@ -351,7 +398,7 @@ int main(void)
 struct work_struct {};
 static unsigned long jiffies, vote_end, delay;
 static unsigned int freq[8], bw, latency, bw_enable = 1, lat_enable = 1;
-static bool voting, release_pending, fail, vermeer_mi_freq_enable = true;
+static bool voting, release_pending, bw_voted, fail, vermeer_mi_freq_enable = true;
 #define ddr 1
 #define READ_ONCE(v) (v)
 #define WRITE_ONCE(v,x) ((v) = (x))
@@ -394,7 +441,9 @@ int main(void)
     fail = false;
     expire_vote(NULL);
     assert(!bw && !release_pending);
+    assert(!bw_voted);
     bw_enable = lat_enable = vermeer_mi_freq_enable = 0;
+    fail = true; /* No DDR transaction for a CPU-only boost. */
     assert(!boost(40) && !latency && !freq[0] && !bw);
 }
 ''')

@@ -380,6 +380,141 @@ class FastPM(unittest.TestCase):
                             '-', '-o', exe], input=COMMON + source, text=True, check=True)
             subprocess.run([exe], cwd=tmp, check=True)
 
+    def test_cn0_decoder(self):
+        script = Path(__file__).with_name('decode_cn0.py')
+        samples = [
+            '0 1 0 0 0', '1 1 0 0 0', '1 0 0 0 0', '1 1 1 0x20000000000001 0',
+            '1 1 1 0 1', '1 1 1 0x40000000000000 0',
+        ]
+        lines = ['K70CN0: seen={} floor={} demand={} nodes={} truncated={}'.format(*x.split())
+                 for x in samples]
+        result = subprocess.run(['python3', script], input='\n'.join(lines), text=True,
+                                capture_output=True, check=True)
+        self.assertEqual(result.stdout.splitlines(), [
+            '1 unobserved', '2 floor-only', '3 idle', '4 demand qsm_cfg,xs_pcie_1',
+            '5 incomplete', '6 incomplete',
+        ])
+
+    def test_icc_sync_identity(self):
+        src = (ROOT / 'drivers/interconnect/core.c').read_text()
+        start = src.index('static struct {', src.index('static int sync_callbacks;'))
+        self.execute(r"""
+#include <stdio.h>
+#include <string.h>
+typedef int atomic_t;
+struct device_node { const char *path; };
+#define snprintf(buf, len, fmt, np) snprintf(buf, len, "%s", (np)->path)
+""" + src[start:src.index('#endif', start)] + r"""
+int main(void) {
+    struct device_node n = {"/soc/a/interconnect"};
+    char overlong[150];
+    memset(overlong, 'x', sizeof(overlong) - 1);
+    overlong[sizeof(overlong) - 1] = 0;
+    strcpy(sync_nodes[0].path, "/soc/b/interconnect");
+    strcpy(sync_nodes[1].path, n.path);
+    sync_expected = 2;
+    assert(sync_index(&n) == 1);
+    assert(sync_index(NULL) < 0);
+    n.path = "/soc/c/interconnect";
+    assert(sync_index(&n) < 0);
+    n.path = overlong;
+    memset(sync_nodes[0].path, 'x', sizeof(sync_nodes[0].path) - 1);
+    assert(sync_index(&n) < 0);
+    return 0;
+}
+""")
+
+    def test_source_decoder(self):
+        script = Path(__file__).with_name('decode_cn0.py')
+        sample = 'K70ICC: votes=11/11 observed=0x3fffffffffffff initial=1 init_bw=7 clients=0xc'
+        result = subprocess.run(['python3', script], text=True, capture_output=True, check=True,
+                                input=sample + '\n' + sample.replace('initial=1', 'initial=4'))
+        self.assertIn('initial[1]=qsm_cfg init-only[1]=qhs_ahb2phy0', result.stdout)
+        self.assertIn('mixed[1]=qhs_ahb2phy1 clients-only[1]=qhs_apss', result.stdout)
+        self.assertIn('2 inconsistent', result.stdout)
+
+    def test_cn0_sources(self):
+        src = (ROOT / 'drivers/interconnect/qcom/bcm-voter-vermeer.c').read_text()
+        self.execute(r"""
+#include <string.h>
+typedef uint64_t u64;
+#define BIT_ULL(i) (1ULL << (i))
+#define WRITE_ONCE(x,v) ((x)=(v))
+#define QCOM_ICC_TAG_SLEEP 4
+#define CONFIG_INTERCONNECT_QCOM_RPMH 1
+#define hlist_for_each_entry(r,h,f) for (r = *(h); r; r = r->next)
+struct icc_req { int enabled, avg_bw, peak_bw, tag; struct icc_req *next; };
+struct qcom_icc_bcm { char *name; size_t num_nodes; struct qcom_icc_node *nodes[54]; };
+struct qcom_icc_node { size_t num_bcms; struct qcom_icc_bcm *bcms[1]; };
+static void qcom_icc_aggregate(void) {}
+struct provider { void (*aggregate)(void); };
+struct icc_node {
+    void *data; struct provider *provider; struct icc_req *req_list;
+    unsigned init_avg, init_peak;
+};
+""" + src[src.index('struct cn0_sources {'):src.index('/* Serialized by platform')] + r"""
+int main(void) {
+    struct qcom_icc_bcm b = {.name = "CN0", .num_nodes = 54};
+    struct qcom_icc_node q = {1, {&b}};
+    struct provider p = {qcom_icc_aggregate};
+    struct icc_req r = {1, 100, 0, 0, NULL};
+    struct icc_node n = {&q, &p, &r, 0, INT32_MAX};
+    u64 bit = BIT_ULL(53);
+    b.nodes[53] = &q;
+    assert(!cn0_votes && !saved_votes && !saved.observed);
+    vermeer_icc_sample(&n, true);
+    assert(!sources.observed);
+    track_cn0 = true;
+    vermeer_icc_sample(&n, true);
+    assert(sources.observed == bit && sources.initial == bit);
+    assert(sources.floor == bit && !sources.clients);
+    vermeer_icc_sample(&n, false);
+    assert(!sources.initial && sources.floor == bit && sources.clients == bit);
+    n.init_peak = 0;
+    r.tag = 3;
+    vermeer_icc_sample(&n, false);
+    assert(!sources.floor && !sources.clients);
+    r.tag = 4; r.peak_bw = 1; r.avg_bw = 0;
+    vermeer_icc_sample(&n, false);
+    assert(sources.clients == bit);
+    r.enabled = 0;
+    vermeer_icc_sample(&n, false);
+    assert(!sources.clients);
+    return 0;
+}
+""")
+
+    def test_cn0_snapshot(self):
+        src = (ROOT / 'drivers/interconnect/qcom/bcm-voter-vermeer.c').read_text()
+        self.execute(r"""
+typedef uint64_t u64;
+#define BIT_ULL(i) (1ULL << (i))
+#define GENMASK_ULL(h,l) ((BIT_ULL((h)+1)-1) & ~(BIT_ULL(l)-1))
+#define WRITE_ONCE(x,v) ((x)=(v))
+#define QCOM_ICC_BUCKET_SLEEP 2
+struct qcom_icc_node { int sum_avg[3], max_peak[3]; };
+struct qcom_icc_bcm {
+    int vote_y[3]; size_t num_nodes; struct qcom_icc_node *nodes[62];
+};
+""" + src[src.index('#define CN0_SEEN'):src.index('/* ICC serializes aggregation')] + r"""
+int main(void) {
+    struct qcom_icc_node n[62] = {0};
+    struct qcom_icc_bcm b = {.num_nodes = 54};
+    for (int i=0; i<62; ++i) b.nodes[i] = &n[i];
+    assert(!cn0_entry && !cn0_latest);
+    vermeer_record_cn0(&b);
+    assert(cn0_latest == CN0_SEEN);
+    b.vote_y[2] = n[53].max_peak[2] = n[3].sum_avg[2] = n[4].sum_avg[1] = 1;
+    vermeer_record_cn0(&b);
+    assert(cn0_latest == (CN0_SEEN | CN0_DEMAND | BIT_ULL(53) | 8));
+    b.num_nodes = 62;
+    n[61].max_peak[2] = 1;
+    vermeer_record_cn0(&b);
+    assert(cn0_latest & CN0_TRUNCATED);
+    return 0;
+}
+""")
+
     def test_soc_directory(self):
         src = (ROOT / 'drivers/platform/xiaomi/vermeer/sleep-stats.c').read_text()
         self.execute(r"""
@@ -402,12 +537,33 @@ static u32 readl(void *p) {
 static unsigned long long readq(void *p) {
     return readl(p) | ((unsigned long long)readl(p+4) << 32);
 }
-""" + src[src.index('#define MSG_SIZE'):src.index('DEFINE_SHOW_ATTRIBUTE')] + r"""
+""" + src[src.index('#define MSG_BASE'):src.index('DEFINE_SHOW_ATTRIBUTE')] + r"""
 int main(void) {
     struct seq_file s = {mem};
     mem[1] = 0x48; mem[7] = 0xb8;
     mem[0x48/4] = 0x64736f61; mem[0x68/4] = 0x64737863;
     mem[0x88/4] = 0x20726464; mem[0xb8/4] = 0xa1157a75;
+    assert(!vermeer_sleep_show(&s, NULL) && reads == 28);
+    reads = 0;
+    mem[0xbc/4] = 2;
+    mem[0xd0/4] = 0x100;
+    show_ddr(&s, mem, 0xb8);
+    assert(reads == 7);
+    reads = 0;
+    mem[0xbc/4] = 21;
+    show_ddr(&s, mem, 0xb8);
+    assert(reads == 2);
+    mem[0xbc/4] = 0;
+    reads = 0;
+    mem[0x3f8/4] = 0xa1157a75;
+    mem[0x3fc/4] = 1;
+    show_ddr(&s, mem, 0x3f8);
+    assert(reads == 2);
+    reads = 0;
+    mem[0x3f8/4] = mem[0x3fc/4] = 0;
+    mem[1] = 0xf0048; mem[7] = 0xf00b8;
+    assert(msg_offset(mem[1]) == 0x48 && msg_offset(mem[7]) == 0xb8);
+    assert(msg_offset(0x400048) == 0x400048);
     assert(!vermeer_sleep_show(&s, NULL) && reads == 28);
     reads = 0;
     mem[1] = 0xfffffff8; mem[7] = 0xfffffffc;

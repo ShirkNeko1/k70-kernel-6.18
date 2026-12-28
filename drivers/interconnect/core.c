@@ -30,6 +30,28 @@ static LIST_HEAD(icc_providers);
 static int providers_count;
 static bool log_sync_state __ro_after_init;
 static bool synced_state;
+/* Retain callback identities even when the boot log has wrapped. */
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+static int sync_callbacks;
+static struct {
+	char path[128];
+	atomic_t calls;
+} sync_nodes[32];
+static unsigned int sync_expected;
+
+static int sync_index(struct device_node *np)
+{
+	char path[sizeof(sync_nodes[0].path)];
+	unsigned int i;
+
+	if (!np || snprintf(path, sizeof(path), "%pOF", np) >= sizeof(path))
+		return -1;
+	for (i = 0; i < sync_expected; i++)
+		if (!strcmp(path, sync_nodes[i].path))
+			return i;
+	return -1;
+}
+#endif
 static DEFINE_MUTEX(icc_lock);
 static DEFINE_MUTEX(icc_bw_lock);
 static struct dentry *icc_debugfs_dir;
@@ -299,6 +321,7 @@ static int aggregate_requests(struct icc_node *node)
 		}
 	}
 
+	vermeer_icc_sample(node, false);
 	return 0;
 }
 
@@ -1075,6 +1098,7 @@ void icc_node_add(struct icc_node *node, struct icc_provider *provider)
 		if (provider->aggregate)
 			provider->aggregate(node, 0, node->init_avg, node->init_peak,
 					    &node->avg_bw, &node->peak_bw);
+		vermeer_icc_sample(node, true);
 		if (provider->set)
 			provider->set(node, node);
 	}
@@ -1188,8 +1212,17 @@ static int of_count_icc_providers(struct device_node *np)
 
 	for_each_available_child_of_node(np, child) {
 		if (of_property_present(child, "#interconnect-cells") &&
-		    likely(!of_match_node(ignore_list, child)))
+		    likely(!of_match_node(ignore_list, child))) {
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+			if (log_sync_state && sync_expected < ARRAY_SIZE(sync_nodes)) {
+				size_t len = sizeof(sync_nodes[0].path);
+
+				if (snprintf(sync_nodes[sync_expected].path, len, "%pOF", child) < len)
+					sync_expected++;
+			}
+#endif
 			count++;
+		}
 		count += of_count_icc_providers(child);
 	}
 
@@ -1203,6 +1236,15 @@ void icc_sync_state(struct device *dev)
 	static int count;
 
 	count++;
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	if (log_sync_state) {
+		int index = sync_index(dev->of_node);
+
+		if (index >= 0)
+			atomic_inc(&sync_nodes[index].calls);
+		WRITE_ONCE(sync_callbacks, count);
+	}
+#endif
 	if (log_sync_state)
 		dev_info(dev, "K70SYNC: icc_sync_state (%d/%d)\n", count, providers_count);
 
@@ -1230,6 +1272,36 @@ void icc_sync_state(struct device *dev)
 }
 EXPORT_SYMBOL_GPL(icc_sync_state);
 
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+/* Same lock order as sync_state. Never traverse providers from noirq. */
+static int vermeer_sync_show(struct seq_file *s, void *unused)
+{
+	struct icc_provider *p;
+	struct icc_node *n;
+	unsigned int i;
+
+	mutex_lock(&icc_lock);
+	mutex_lock(&icc_bw_lock);
+	seq_printf(s, "expected=%d callbacks=%d synced=%d tracked=%u\n",
+		   providers_count, READ_ONCE(sync_callbacks), synced_state, sync_expected);
+	for (i = 0; i < sync_expected; i++)
+		seq_printf(s, "index=%u dt=%s calls=%d\n", i, sync_nodes[i].path,
+			   atomic_read(&sync_nodes[i].calls));
+	list_for_each_entry(p, &icc_providers, provider_list) {
+		seq_printf(s, "provider=%s index=%d dt=%pOF\n", dev_name(p->dev),
+			   sync_index(p->dev->of_node), p->dev->of_node);
+		list_for_each_entry(n, &p->nodes, node_list)
+			if (n->init_avg || n->init_peak)
+				seq_printf(s, "  %s init=%u/%u\n", n->name,
+					   n->init_avg, n->init_peak);
+	}
+	mutex_unlock(&icc_bw_lock);
+	mutex_unlock(&icc_lock);
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(vermeer_sync);
+#endif
+
 static int __init icc_init(void)
 {
 	struct device_node *root;
@@ -1242,14 +1314,22 @@ static int __init icc_init(void)
 
 	root = of_find_node_by_path("/");
 
-	providers_count = of_count_icc_providers(root);
 	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) && root) {
 		log_sync_state = of_property_read_bool(root, "xiaomi,icc-log-sync-state");
 		skip_test_client = of_property_read_bool(root, "xiaomi,icc-disable-test-client");
 	}
+	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER_DEBUG) &&
+	    of_machine_is_compatible("xiaomi,vermeer"))
+		log_sync_state = true;
+	providers_count = of_count_icc_providers(root);
 	of_node_put(root);
 
 	icc_debugfs_dir = debugfs_create_dir("interconnect", NULL);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	if (log_sync_state)
+		debugfs_create_file("vermeer_sync", 0400, icc_debugfs_dir, NULL,
+				    &vermeer_sync_fops);
+#endif
 	debugfs_create_file("interconnect_summary", 0444,
 			    icc_debugfs_dir, NULL, &icc_summary_fops);
 	debugfs_create_file("interconnect_graph", 0444,

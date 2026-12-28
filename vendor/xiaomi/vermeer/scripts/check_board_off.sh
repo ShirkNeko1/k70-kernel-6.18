@@ -26,8 +26,8 @@ objects=(
     drivers/soc/qcom/rpmh.o drivers/soc/qcom/qcom_stats.o
     drivers/soc/qcom/smp2p.o
     drivers/thermal/thermal_core.o drivers/firmware/qcom/qcom_scm.o
-    drivers/interconnect/debugfs-client.o
-    drivers/clk/qcom/{dispcc,gpucc}-sm8550.o
+    drivers/interconnect/debugfs-client.o drivers/interconnect/core.o
+    drivers/clk/qcom/{gcc,dispcc,gpucc}-sm8550.o
     drivers/cpufreq/freq_table.o
     drivers/gpu/drm/msm/{msm_kms,msm_gpu,msm_gpu_devfreq,msm_ringbuffer,msm_gem_submit,msm_gem_vma}.o
     drivers/gpu/drm/msm/adreno/a6xx_gpu.o

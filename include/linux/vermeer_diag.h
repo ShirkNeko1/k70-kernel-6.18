@@ -44,6 +44,11 @@ void vermeer_dsp_s2idle(bool entering);
 #else
 static inline void vermeer_dsp_s2idle(bool entering) { }
 #endif
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_INTERCONNECT_QCOM_BCM_VOTER_VERMEER)
+void vermeer_cn0_s2idle(bool entering);
+#else
+static inline void vermeer_cn0_s2idle(bool entering) { }
+#endif
 #ifdef CONFIG_COMMON_CLK
 void vermeer_xo_s2idle(bool entering);
 #else

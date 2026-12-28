@@ -91,6 +91,14 @@ static atomic_t k70_rpmh_flush_err = ATOMIC_INIT(0);
 static atomic_t k70_susp_flush_cnt = ATOMIC_INIT(0);
 static int k70_susp_flush_seen;
 static char k70_susp_rpmh_buf[448];
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
+static struct vermeer_tcs_status {
+	int result;
+	bool dirty, drop, rewritten, fault;
+	bool addr, automatic, m3, window, programmed;
+	unsigned int tagged;
+} last_tcs;
+#endif
 /* Protected by the apps controller cache_lock. Count completed flushes only. */
 static unsigned int k70_mc_drops;
 static unsigned int k70_mc_failures;
@@ -179,6 +187,10 @@ static void k70_format_rpmh_locked(struct rpmh_ctrlr *ctrlr, char *buf, size_t s
 			struct tcs_request *m = &req->rpm_msgs[i].msg;
 			if (m->state != RPMH_SLEEP_STATE)
 				continue;
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
+			if (buf == k70_susp_rpmh_buf && req->mc_floor)
+				last_tcs.tagged++;
+#endif
 			for (j = 0; j < m->num_cmds; j++) {
 				char name[9];
 				if ((m->cmds[j].data & 0x3fffffff) == 0)
@@ -199,24 +211,42 @@ void k70_dump_rpmh_sleep_votes(void)
 	unsigned long flags;
 	char buf[448];
 	unsigned int drops, failures;
+	bool fresh;
+	char snapshot[sizeof(k70_susp_rpmh_buf)];
 	int scnt;
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
+	struct vermeer_tcs_status tcs;
+#endif
 
 	if (!ctrlr) {
 		pr_info("K70RPMH: no ctrlr\n");
 		return;
 	}
-	scnt = atomic_read(&k70_susp_flush_cnt);
-	if (scnt != k70_susp_flush_seen) {
-		k70_susp_flush_seen = scnt;
-		pr_info("K70RPMH(in_susp#%d): %s\n", scnt, k70_susp_rpmh_buf);
-	}
 	spin_lock_irqsave(&ctrlr->cache_lock, flags);
+	scnt = atomic_read(&k70_susp_flush_cnt);
+	fresh = scnt != k70_susp_flush_seen;
+	k70_susp_flush_seen = scnt;
+	if (fresh)
+		strscpy(snapshot, k70_susp_rpmh_buf);
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
+	tcs = last_tcs;
+#endif
 	drops = k70_mc_drops;
 	failures = k70_mc_failures;
 	k70_mc_drops = 0;
 	k70_mc_failures = 0;
 	k70_format_rpmh_locked(ctrlr, buf, sizeof(buf));
 	spin_unlock_irqrestore(&ctrlr->cache_lock, flags);
+	if (fresh) {
+		pr_info("K70RPMH(in_susp#%d): %s\n", scnt, snapshot);
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
+		pr_info("K70TCS: seq=%d dirty=%d ret=%d mc_drop=%d mc_rewritten=%d mc_fault=%d\n",
+			scnt, tcs.dirty, tcs.result, tcs.drop, tcs.rewritten, tcs.fault);
+		pr_info("K70MC0: seq=%d addr=%d auto=%d idle_m3=%d window=%d programmed=%d tagged=%u\n",
+			scnt, tcs.addr, tcs.automatic, tcs.m3, tcs.window,
+			tcs.programmed, tcs.tagged);
+#endif
+	}
 	pr_info("K70RPMH(post): mc0_idle_writes=%u mc0_idle_errors=%u %s\n",
 		drops, failures, buf);
 }
@@ -617,6 +647,9 @@ static int send_single(struct rpmh_ctrlr *ctrlr, enum rpmh_state state,
 int rpmh_flush(struct rpmh_ctrlr *ctrlr)
 {
 	bool drop_floor = false, rewritten = false;
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
+	bool dirty;
+#endif
 	struct cache_req *p;
 	int ret = 0;
 
@@ -636,6 +669,9 @@ int rpmh_flush(struct rpmh_ctrlr *ctrlr)
 		if (drop_floor != mc_programmed)
 			ctrlr->dirty = true;
 	}
+#endif
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
+	dirty = ctrlr->dirty;
 #endif
 	if (!ctrlr->dirty) {
 		pr_debug("Skipping flush, TCS has latest data.\n");
@@ -692,6 +728,15 @@ exit:
 		atomic_inc(&k70_rpmh_flush_ok);
 	if (ctrlr == k70_apps_ctrlr && system_state == SYSTEM_SUSPEND) {
 		atomic_inc(&k70_susp_flush_cnt);
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
+		last_tcs = (struct vermeer_tcs_status) {
+			.result = ret, .dirty = dirty, .drop = drop_floor,
+			.rewritten = rewritten, .fault = mc_fault,
+			.addr = !!vermeer_mc_addr, .automatic = READ_ONCE(mc_auto),
+			.m3 = READ_ONCE(mc_idle_m3), .window = mc_window,
+			.programmed = mc_programmed,
+		};
+#endif
 		k70_format_rpmh_locked(ctrlr, k70_susp_rpmh_buf, sizeof(k70_susp_rpmh_buf));
 	}
 	spin_unlock(&ctrlr->cache_lock);

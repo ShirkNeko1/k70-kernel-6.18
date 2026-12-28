@@ -4,12 +4,26 @@
 
 |vermeer_wow_m3|vermeer_wow_fast|RC0 系统挂起|
 |---|---|---|
-|N|N|默认跳过系统 M3|
+|N|N|跳过系统 M3（常规构建）|
 |Y|N|原有普通 M3 实验|
 |N|Y|主机侧 M3_FAST 与 LPASS 交接|
 |Y|Y|拒绝实验，返回 -EBUSY|
 
 快速路径要求板级 auto_handoff 开启且 once 为零，不改变运行时 PM、共享供电或蓝牙配置。没有强制设置全局 drv_connected。快速恢复跳过普通 M3 的延时和寄存器探测实验。若通道缺失、设备未就绪或唤醒正在发生，可能反复拒绝系统休眠。
+
+## 快速挂起预设
+
+`VERMEER_KIWI_FAST_PM` 默认 0，仅调试版允许设为 1。它独立于固件诊断开关 `VERMEER_KIWI_MODE1`。使用独立目录，内核、CNSS 和覆盖层必须来自同一轮构建。例如在仓库根目录执行以下命令，ROM 指向官方全量 OTA。
+
+```bash
+args=(ROM_ZIP="$ROM" OUT_DIR=out/fast-v16 KBUILD_BUILD_VERSION=v16 VERMEER_KIWI_MODE1=1 VERMEER_KIWI_FAST_PM=1)
+./build.sh --debug --sukisu "${args[@]}"
+./build.sh --debug --sukisu verify-boot verify-modules "${args[@]}"
+```
+
+预设将 `vermeer_l1ss` 和 `vermeer_wow_fast` 设为 Y，`keep_clocks=N`、`keep_mask=0x8`，只保留 PIPE。普通 `vermeer_wow_m3` 和 `enable_first` 必须保持 N。逐路试验前先在清醒状态关闭 keep_clocks。参数仍可通过原有授权接口调整。预设不启用 ftrace 或延时、探测、强制投票实验。
+
+开机后核对内核版本、两端 KiwiL1 状态和实际参数。L1SS 请求失败时沿用原回滚逻辑。拔线休眠时按同一轮的 KiwiFast prepare、clocks、finish 和挂起成功增量确认是否走完 M3_FAST。对比 USB 时钟或功耗时应保持相同的 Wi-Fi 开关，单看参数初值不能确认进入深睡。
 
 ## 按 KiwiFast 的轮次读日志
 
@@ -56,7 +70,7 @@
 
 ## v7 的独立 ASPM L1SS 实验
 
-调试版 CNSS 参数 `/sys/module/cnss2/parameters/vermeer_l1ss` 为 0600，默认 N。它独立于普通 M3、快速挂起和 ENABLE 优先握手。首次验证建议将这三项都保持 N。开启后会影响日常运行时链路节能，熄屏前也可能进入 L1 子状态。关闭时同步撤销本实验增加的两项请求。读回参数只表示软件请求，实际链路状态需结合寄存器和 PARF 判断。
+调试版 CNSS 参数 `/sys/module/cnss2/parameters/vermeer_l1ss` 为 0600，常规构建默认 N。它独立于普通 M3、快速挂起和 ENABLE 优先握手。首次验证建议将这三项都保持 N。开启后会影响日常运行时链路节能，熄屏前也可能进入 L1 子状态。关闭时同步撤销本实验增加的两项请求。读回参数只表示软件请求，实际链路状态需结合寄存器和 PARF 判断。
 
 - 仅接受 Vermeer 的 RC0 Kiwi 端点。运行时写入查找 0000:01:00.0，持有设备引用、设备锁和运行时电源引用，串行检查 CNSS 总线及恢复状态。设备忙、正在挂起、链路不可访问时拒绝请求。模组加载参数在枚举后处理，先保留关 DMA 的原始 PERST 恢复镜像，再尝试变更当前链路。设备复位前撤销实验，避免恢复混合配置。
 - 要求两端 D0、LTR 路径和 LTR 使能、ASPM L1、原有 L1SS 低四位均为零，PCI 策略为 default，已启用状态与默认掩码一致，两项 ASPM 子状态均可用且未被禁用。仅请求 ASPM L1.1 和 L1.2。保持 CLKPM、PCI-PM、LTR 门限、全局策略和其他设备不变。
@@ -85,19 +99,38 @@ LINK_DOWN 与固件错误共用一次性恢复额度。只有已注册、已启�
 
 ## v11 逐路时钟与深睡诊断
 
-调试版在 `/sys/module/pcie_qcom_vermeer/parameters/` 下增加 `keep_mask`。写入 0 到 15，接受十六进制，读回十进制。位 0 到 3 依次保留 RC AUX、PHY AUX、RCHNG、PIPE。默认 0。旧开关 `keep_clocks=Y` 且掩码为 0 时等效于 0xf。两项同时非零，或保留投票与 `enable_first` 同开，prepare 返回 -EINVAL。系统 Fast WoW 在 prepare 锁存选择，以 `KiwiFast clocks` 的 mask 确认本轮值。逆序撤票，恢复和失败回滚只补回撤掉的引用。
+调试版在 `/sys/module/pcie_qcom_vermeer/parameters/` 下增加 `keep_mask`。写入 0 到 15，接受十六进制，读回十进制。位 0 到 3 依次保留 RC AUX、PHY AUX、RCHNG、PIPE。常规构建默认 0。旧开关 `keep_clocks=Y` 且掩码为 0 时等效于 0xf。两项同时非零，或保留投票与 `enable_first` 同开，prepare 返回 -EINVAL。系统 Fast WoW 在 prepare 锁存选择，以 `KiwiFast clocks` 的 mask 确认本轮值。逆序撤票，恢复和失败回滚只补回撤掉的引用。
 
 对照时保持旧开关 N、普通 M3 和 enable_first 关闭。先验证 0xf，再分别与 0xe、0xd、0xb、0x7 比较，每次只撤一路。确认单项稳定后再组合，每次只改一位。出现失联、链路超时或交接失败立即停止，保留首错。不要同时改变 ICC 下限、USB 引用、L1SS 或网络条件。保留引用不能证明物理时钟运转，也不能保证组合稳定。
 
-在同次启动的拔线窗口前后各读取一次 `/sys/kernel/debug/qcom_stats/vermeer_sleep`。该 0400 文件只在 Vermeer 调试版内建 QCOM_STATS 时提供。第一行给出 19.2 MHz 计数器、固件目录和 ACK 固定偏移。两表地址相同时只列一次。type 的 0x64736f61、0x64737863、低 24 位 0x726464 分别为 aosd、cxsd、ddr。entered、exited、accumulated 保留原始 tick，未补算尚未退出的区间。跨复位、读取时发生切换或计数倒退的样本应丢弃。DDR 频率表只检查 magic 和模式数，不发 QMP 同步请求。地址异常或名称未知时不采用该表，不改 ACK 取值。
+在同次启动的拔线窗口前后各读取一次 `/sys/kernel/debug/qcom_stats/vermeer_sleep`。该 0400 文件只在 Vermeer 调试版内建 QCOM_STATS 时提供。第一行给出 19.2 MHz 计数器、窗口内偏移和 ACK 固定偏移。raw_soc、raw_ddr 保留固件原值。按原厂的按位或寻址方式，用 `(0x0c3f0000 | raw) - 0x0c3f0000` 求窗口内偏移，随后检查对齐和 0x400 字节边界。两表地址相同时只列一次。type 的 0x64736f61、0x64737863、低 24 位 0x726464 分别为 aosd、cxsd、ddr。entered、exited、accumulated 保留原始 tick，未补算尚未退出的区间。跨复位、读取时发生切换或计数倒退的样本应丢弃。DDR 表通过 magic、对齐、模式数和长度检查后，仅输出低功耗模式的 ddr_lpm、count 和 ticks。跳过频率项，不发 QMP 同步请求，固件数据可能滞后。地址异常或名称未知时不采用该表，不改 ACK 取值。
+
+### 判断休眠请求来自哪里
+
+1. `K70CN0` 在 prepare_late 保存最近一次 ICC 聚合结果，恢复时输出。seen=0 表示还没有样本。floor=1 表示保护策略开启。demand=1 表示加下限前已有休眠请求。用同一源码树运行 `python3 vendor/xiaomi/vermeer/scripts/decode_cn0.py < dmesg.txt`，按日志行号查看 SM8550 节点名。floor-only 只描述本地聚合，节点名无法直接定位进程。
+2. 按 seq 匹配 `K70TCS` 和 `K70RPMH(in_susp#序号)`。只报告挂起期间最后一次取得缓存锁的 flush。dirty=0 表示复用缓存，dirty=1 表示尝试更新，ret 非零表示失败。mc_drop、mc_rewritten、mc_fault 分别记录 MC0 临时撤票意图、改写和故障标志。缺行时不能认定提交成功。
+3. 对照前后两份 vermeer_sleep、K70PM 和 K70XO。缓存中有 CN0 投票不能证明它阻塞了 AOSS，也无法排除其他处理器投票。
 
 用 `K70RPMH(in_susp)` 看休眠投票，`K70XO` 看进入 s2idle 的直接引用，另用 K70PM 配对计算驻留。相等的 XO 缓存值不表示写入了切换命令。全零记录不能单独证明未深睡。比较功耗还需同条件等时长的拔线电量计差值，排除接线充电段。
 
 模式 1 沿用默认关闭的 `vermeer_wow_wmi` 和 `wlan:vermeer_wmi`。BPF_ALLOW 附带有效以太网头时，`decode_kiwi_pm.py` 输出 bpf_unicast 或 bpf_group、EtherType、IPv4 协议或 IPv6 首个 Next Header、捕获字节数。-1 表示未解析。按时间和 wake_reason 对齐 IRQ 274，区分运行期事件。没有报文头时不能推断来源。该事件不记录地址、端口或载荷，也不改变过滤规则。
 
+### ICC 同步和深睡诊断
+
+先核对 `/sys/bus/platform/devices/metis/driver` 指向 `vermeer-metis`，再读取 `/sys/bus/platform/devices/interconnect-1/consumer:platform:metis/status`。正常绑定时应为 active。若仍是 available，检查 Metis DDR 路径的探测错误和延迟探测列表。不要手动解绑、强制同步或放开 ICC 下限。
+
+Vermeer 当前设备树预期 14 个 provider。启动稳定后确认 14 条路径各回调一次、synced=1、无残留 init 行。拔线后再查 K70ICC 的 init_bw 是否为 0。即使初始化值已清除，真实消费者和板级安全下限仍可能维持投票。
+
+在同次启动、拔线前和接回后分别保存只读的 `/sys/kernel/debug/interconnect/vermeer_sync`、`interconnect_summary` 和 `/sys/kernel/debug/qcom_stats/vermeer_sleep`。同时保存含完整挂起窗口的内核日志。按以下顺序核对。
+
+1. 比较 expected、tracked、callbacks 和 synced。tracked 最多 32 个路径，每个最多 127 字节。tracked 与 expected 不同表示清单不完整。按 index 对照设备树与注册列表。缺少 provider 行表示读取时未注册，calls=0 表示尚未观察到该路径回调，重复回调会增加总数。index=-1 表示未匹配。init 为框架保留的初始带宽。启动过程中重读一次确认结果。
+2. 用前述 decode_cn0.py 同时解码 `K70ICC` 和 `K70CN0`。initial 表示最后一次聚合来自节点注册，init_bw 表示当时仍有初始化下限，clients 只统计已启用且具有非零休眠带宽的请求，含默认 tag。mixed 表示二者并存。init-only 表示仍有初值且未见休眠消费者，不能单凭此项认定硬件投票。unobserved 是未采样。votes 是进入与恢复时的 CN0 聚合次数，持续相同可能在复用旧结果。各位图独立读取，跨更新出现不一致时重测。亮屏后的通用带宽值不能替代休眠桶。
+3. 按 seq 联查 `K70MC0` 和 `K70TCS`。addr 表示找到 MC0 地址，auto、idle_m3、window、programmed 是 flush 结束时的状态。tagged 是缓存中标记为合成下限的休眠消息数。M3_FAST 交接成功不能推出 idle_m3=1。只有 mc_drop、mc_rewritten 和 ret 一起才能判断是否成功改写。
+4. `K70AOSS(pre_suspend)` 与 `K70AOSS(post_suspend)` 和对应 K70PM 共用采样。按 index 和 type 配对 count、entered、exited 和 ticks。ticks 是固件原始累计值，不补算当前驻留。全零时再查 DDR LPM 和 APSS 的变化，不能据此认定单个阻塞源。
+
 ## v10 时钟对照与恢复诊断
 
-仅调试版提供 `/sys/module/pcie_qcom_vermeer/parameters/keep_clocks`，默认 N。只在系统 Fast WoW 时生效，在 prepare 锁存。与 enable_first 同开会返回 -EINVAL。对照组保持 N，实验组设 Y，普通 M3 关闭，两组保持相同 L1SS、蓝牙和跟踪条件。Y 保留 RC AUX、PHY AUX、RCHNG、PIPE 的本地时钟引用，仍执行 ENABLE、SLEEP、WAKE、DISABLE。恢复或 SLEEP 失败回滚不会重复增加引用。保留投票可能改变功耗或阻止深睡。根据 KiwiFast clocks retained/dropped 和实际休眠时间判定是否可比。
+仅调试版提供 `/sys/module/pcie_qcom_vermeer/parameters/keep_clocks`，常规构建默认 N。只在系统 Fast WoW 时生效，在 prepare 锁存。与 enable_first 同开会返回 -EINVAL。对照组保持 N，实验组设 Y，普通 M3 关闭，两组保持相同 L1SS、蓝牙和跟踪条件。Y 保留 RC AUX、PHY AUX、RCHNG、PIPE 的本地时钟引用，仍执行 ENABLE、SLEEP、WAKE、DISABLE。恢复或 SLEEP 失败回滚不会重复增加引用。保留投票可能改变功耗或阻止深睡。根据 KiwiFast clocks retained/dropped 和实际休眠时间判定是否可比。
 
 KiwiPHY 在 enabled、wake、reclaim 记录时钟框架计数，包含设备提供的 ref、cfg_ahb 和 PIPE。KiwiSupply shared 记录 WCN 的可选 XO 时钟和 GPIO 是否存在。缺少可选资源不代表外部 XO 已关。两类日志都不能测量物理时钟。KiwiRestore 仍需与 LPASS 回执、LNKSTA 和 LTSSM 对照。
 

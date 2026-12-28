@@ -319,7 +319,9 @@ cat /sys/kernel/debug/qcom_stats/vermeer_sleep
 
 若文件不存在，先查版本、调试配置和当前进程的 debugfs 挂载视图。缺失值不能记作零。拔线前后分别保存统计，比较同次启动的计数增量。用 `K70XO` 对照进入 s2idle 时 USB 时钟的 direct、boot_hold 和 incomplete。boot_hold 反映时钟框架的启动引用，不能单凭该标记判定 USB 仍在传输或强制关钟。
 
-DWC3 的 `dr_mode=otg` 支持角色切换，`role-switch-default-mode=peripheral` 只指定初始角色。当前 GCC 交接条件检查的是 `dr_mode`。分析 cfg_noc、core、iface、mock_utmi 时同时核对设备树和驱动条件，保留 OTG、拔线唤醒和重插 ADB 的验证覆盖。
+DWC3 使用 `dr_mode=otg` 和 `usb-role-switch`，默认角色为 peripheral。GCC 在 Vermeer 上核对内建 DWC3、双角色、角色切换、USB 2.0 高速模式和四路时钟映射。全部匹配后，cfg_noc、core、iface、mock_utmi 由 DWC3 的批量时钟接口管理，GCC 不额外保留这四路启动引用。sleep、XO 和 USB 会话唤醒策略沿用原配置。
+
+验证时分别覆盖拔线休眠、已配置的 ADB 会话、OTG 主机和主机切回外设。拔线窗口中若 `K70XO` 为 `incomplete=0`，检查四路是否仍有 `boot_hold=1`。若 `boot_hold=0` 但仍有 direct 引用，按角色、连接状态和 runtime PM 继续查。ADB 连接时允许有活跃引用。确认重插后可枚举、OTG 设备可识别和安全移除，再比较 AOP 计数。
 
 默认 `mem_sleep_default=s2idle`。PSCI `deep` 有卡死重启风险，长时待机功耗需单独测量。用 `/sys/power/mem_sleep` 查看当前模式。DWC3 在已配置的 USB 数据会话中保留连接和唤醒中断。FunctionFS 的 adb 端点完成非空传输后提供 2 秒唤醒保护，每 500 ms 检查一次可续期的子进程和 USB 在线状态。空读和闲置 PTY 不续期。无线 ADB 离线不能单独证明系统卡死。
 
@@ -342,12 +344,12 @@ Vermeer 默认内建 `CONFIG_INTERCONNECT_QCOM_BCM_VOTER_VERMEER=y`。`bcm-voter
 
 | 对照项 | 常规值 | 核对位置 |
 | --- | --- | --- |
-| Kiwi 专用诊断包 | `VERMEER_KIWI_MODE1=0` | 构建参数 |
+| Kiwi 专用诊断包 | `VERMEER_KIWI_MODE1=0`、`VERMEER_KIWI_FAST_PM=0` | 构建参数 |
 | 快速挂起、普通 M3、L1SS 实验 | `vermeer_wow_fast=N`、`vermeer_wow_m3=N`、`vermeer_l1ss=N` | `/sys/module/cnss2/parameters/` |
 | RC0 时钟与握手实验 | `keep_mask=0`、`keep_clocks=N`、`enable_first=N` | `/sys/module/pcie_qcom_vermeer/parameters/` |
 | WMI 诊断 | `vermeer_wow_wmi=N` | `/sys/module/kiwi_v2/parameters/` |
 
-表中为源码初值。普通版可以没有调试节点。实验结束后核对原始值和本轮启用的跟踪项，不能把构建默认值当作实机读数。
+表中为常规构建初值。专用调试包传入 `VERMEER_KIWI_FAST_PM=1` 时，L1SS 和 Fast WoW 初值为 Y，`keep_clocks=N`、`keep_mask=0x8` 只保留 PIPE，普通 M3 仍为 N。详见[快速挂起预设](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#快速挂起预设)。普通版可以没有调试节点。实验结束后核对原始值和本轮启用的跟踪项，不能把构建默认值当作实机读数。
 
 使用默认 DDK 构建。外部 CNSS 和 Kiwi v2 依赖本轮内核，保留内建 cfg80211、mac80211 和 WCN 共享供电，关闭 ath12k。旧覆盖层不含这套模块。默认使用国行固件，其他地区的板文件覆盖方式见[板级说明](vendor/xiaomi/vermeer/README.zh-CN.md)。
 
@@ -377,11 +379,11 @@ Kiwi 自动恢复时，先看 `Kiwi runtime M3 RDDM collection ret=`，返回 0 
 
 调试版通过 [休眠诊断说明](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#v8-休眠诊断) 关联 timerfd 唤醒、WLAN 挂起拒绝、LPASS 命令和固件清醒计数。跟踪事件默认关闭。
 
-RC0 的 LPASS 交接若无法确认远端已退出，即使本地时钟恢复也会保持访问阻断。请保留首个 DRV 报错和回滚结果，不要反复触发休眠。调试版通过 CNSS 参数 `vermeer_wow_fast` 单独选择 [系统 WoW 快速挂起](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md)，默认关闭。它与 `vermeer_wow_m3` 同时开启时拒绝本轮 RC0 系统挂起。按 `KiwiFast` 后的轮次关联各阶段，出现负返回值时核对最早的失败与回滚。 调试参数 `/sys/module/pcie_qcom_vermeer/parameters/enable_first` 默认关闭。与快速挂起同时开启时仅验证 ENABLE/DISABLE，每轮主动中止休眠，详见上述快速挂起说明。
+RC0 的 LPASS 交接若无法确认远端已退出，即使本地时钟恢复也会保持访问阻断。请保留首个 DRV 报错和回滚结果，不要反复触发休眠。调试版通过 CNSS 参数 `vermeer_wow_fast` 单独选择 [系统 WoW 快速挂起](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md)，常规构建默认关闭。它与 `vermeer_wow_m3` 同时开启时拒绝本轮 RC0 系统挂起。按 `KiwiFast` 后的轮次关联各阶段，出现负返回值时核对最早的失败与回滚。 调试参数 `/sys/module/pcie_qcom_vermeer/parameters/enable_first` 默认关闭。与快速挂起同时开启时仅验证 ENABLE/DISABLE，每轮主动中止休眠，详见上述快速挂起说明。
 
-调试版 RC0 的 `keep_mask` 默认 0，兼容开关 `keep_clocks` 默认 N。只供 Fast WoW 对照实验。调试版可读 `/sys/kernel/debug/qcom_stats/vermeer_sleep` 核对 AOP 统计表。参见[逐路时钟与深睡诊断](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#v11-逐路时钟与深睡诊断)。
+常规调试版 RC0 的 `keep_mask` 默认 0，兼容开关 `keep_clocks` 在常规构建默认 N。只供 Fast WoW 对照实验。调试版可读 `/sys/kernel/debug/qcom_stats/vermeer_sleep` 核对 AOP 统计表。参见[逐路时钟与深睡诊断](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#v11-逐路时钟与深睡诊断)。
 
-调试版可通过 `/sys/module/cnss2/parameters/vermeer_l1ss` 独立请求 WLAN ASPM L1.1 和 L1.2，默认关闭。先保持普通 M3、Fast Suspend 和 enable_first 关闭，按 [L1SS 实验说明](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#v7-的独立-aspm-l1ss-实验) 检查 KiwiL1 和两端读回。
+调试版可通过 `/sys/module/cnss2/parameters/vermeer_l1ss` 独立请求 WLAN ASPM L1.1 和 L1.2，常规构建默认关闭。先保持普通 M3、Fast Suspend 和 enable_first 关闭，按 [L1SS 实验说明](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#v7-的独立-aspm-l1ss-实验) 检查 KiwiL1 和两端读回。
 
 RC0 系统 WoW 默认跳过 MHI M3。仅调试版提供 `/sys/module/cnss2/parameters/` 下默认关闭的 root 实验开关。`vermeer_wow_m3=Y` 允许系统挂起尝试 M3，仍尊重驱动的禁止省电投票。`vermeer_wow_delay=Y` 在成功退出 M3 后、恢复 WLAN 主机驱动前等待 450 ms，会增加唤醒延迟。实验存在固件崩溃和 Wi-Fi 失联风险。拔线熄屏前记录启动 ID、挂起统计和 dmesg，恢复后立即采集并将两项写回 N。按日志顺序对照 `WoW M3 resumed`、`WoW host resume`、主机唤醒指示与 RDDM。没有第一条标记时不能认定延迟实验已执行。
 
