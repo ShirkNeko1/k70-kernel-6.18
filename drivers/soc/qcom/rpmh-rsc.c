@@ -749,8 +749,12 @@ int rpmh_rsc_write_ctrl_data(struct rsc_drv *drv, const struct tcs_request *msg)
 
 	/* find the TCS id and the command in the TCS to write to */
 	ret = find_slots(tcs, msg, &tcs_id, &cmd_id);
-	if (!ret)
+	if (!ret) {
 		__tcs_buffer_write(drv, tcs_id, cmd_id, msg);
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
+		vermeer_record_tcs(drv, msg, tcs_id, cmd_id);
+#endif
+	}
 
 	return ret;
 }

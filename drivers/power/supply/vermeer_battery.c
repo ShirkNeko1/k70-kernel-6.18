@@ -914,8 +914,14 @@ static void vermeer_refresh_cache(struct vermeer_batt_dev *bc, bool allow_before
 	if (!vermeer_read_prop_u32_probe(bc, BC_BATTERY_STATUS_GET, BATT_POWER_AVG, &raw, allow_before_ready))
 		c.power_avg = (s32)raw;
 
-	if (!vermeer_read_prop_u32_probe(bc, BC_USB_STATUS_GET, USB_ONLINE, &raw, allow_before_ready))
+	if (!vermeer_read_prop_u32_probe(bc, BC_USB_STATUS_GET, USB_ONLINE, &raw, allow_before_ready)) {
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+		if (c.usb_online != (int)raw)
+			pr_info("K70Time: ms=%lld usb_online=%u\n",
+				ktime_to_ms(ktime_get_boottime()), raw);
+#endif
 		c.usb_online = (int)raw;
+	}
 	if (!vermeer_read_prop_u32_probe(bc, BC_USB_STATUS_GET, USB_VOLT_NOW, &raw, allow_before_ready))
 		c.usb_volt_now = (int)raw;
 	if (!vermeer_read_prop_u32_probe(bc, BC_USB_STATUS_GET, USB_VOLT_MAX, &raw, allow_before_ready))

@@ -6,6 +6,7 @@
 #include <linux/of.h>
 #include <linux/power_supply.h>
 #include <linux/vermeer_thermal.h>
+#include "sleep-timeline.h"
 
 static struct device *message_dev;
 static atomic_t screen_on;
@@ -85,6 +86,8 @@ void vermeer_thermal_screen(bool on)
 	bool changed = atomic_xchg(&screen_on, on) != on;
 
 	smp_store_release(&screen_known, true);
+	if (changed)
+		vermeer_screen_transition(on);
 	if (changed && dev)
 		sysfs_notify(&dev->kobj, NULL, "screen_state");
 }

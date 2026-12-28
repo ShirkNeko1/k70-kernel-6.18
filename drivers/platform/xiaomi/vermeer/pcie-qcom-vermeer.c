@@ -80,6 +80,7 @@ static bool verified;
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
 static u32 generation, session, serial, ticket;
 static bool acknowledged, armed;
+static bool fast_asleep;
 static bool enable_first, probe_only;
 static bool keep_clocks;
 /* The fast PM package keeps only PIPE across LPASS handoff. */
@@ -220,6 +221,9 @@ static int drv_probe(struct rpmsg_device *rpdev)
 static void drv_remove(struct rpmsg_device *rpdev)
 {
 	guard(mutex)(&drv_lock);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	WRITE_ONCE(fast_asleep, false);
+#endif
 	if (owner)
 		fault = true;
 	verified = false;
@@ -343,12 +347,19 @@ void vermeer_drv_finish(u32 id)
 {
 	guard(mutex)(&drv_lock);
 	if (ticket == id) {
+		WRITE_ONCE(fast_asleep, false);
 		WRITE_ONCE(armed, false);
 		ticket = 0;
 		acknowledged = false;
 	}
 }
 EXPORT_SYMBOL_GPL(vermeer_drv_finish);
+
+/* Lockless RPMh reader. Armed alone never proves LPASS accepted SLEEP. */
+bool vermeer_fast_handoff(void)
+{
+	return READ_ONCE(fast_asleep);
+}
 
 bool vermeer_drv_armed(void)
 {
@@ -362,6 +373,9 @@ static int drv_reclaim(struct device *dev, void __iomem *parf)
 	u32 val;
 
 	lockdep_assert_held(&drv_lock);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	WRITE_ONCE(fast_asleep, false);
+#endif
 	vermeer_pm_mark(VERMEER_PM_RC_WAKE);
 	err = fault ? -ENOTCONN : drv_send(DRV_WAKE, NULL);
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
@@ -655,6 +669,12 @@ enable:
 		dev_err(dev, "DRV sleep failed: %d, rollback: %d\n", ret, undo);
 		return ret;
 	}
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	/* Child noirq checked MHI idle. Both L1SS gates and LPASS ACKs passed. */
+	if (fast && ticket && acknowledged && session == generation &&
+	    !pm_wakeup_pending())
+		WRITE_ONCE(fast_asleep, true);
+#endif
 	dev_dbg(dev, "DRV RC0 handed to LPASS\n");
 	return 0;
 }

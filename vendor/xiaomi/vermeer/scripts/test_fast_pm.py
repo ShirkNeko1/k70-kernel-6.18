@@ -45,7 +45,7 @@ enum { DRV_ENABLE, DRV_SLEEP, DRV_WAKE, DRV_DISABLE };
 static char logline[512];
 #define pr_info(...) snprintf(logline, sizeof(logline), __VA_ARGS__)
 static u32 generation, session, serial, ticket;
-static bool acknowledged, armed, enable_first, probe_only;
+static bool acknowledged, armed, enable_first, probe_only, fast_asleep;
 static bool keep_clocks;
 static unsigned int keep_mask, keep_requested, votes_kept;
 #define BIT(i) (1u << (i))
@@ -149,7 +149,7 @@ int main(void) {
     vermeer_drv_ack(id, 0x70);
     assert(!vermeer_drv_validate(id, true));
     assert(!vermeer_pcie_suspend(&dev, &reg, NULL, &aux));
-    assert(owner == &dev && calls[DRV_SLEEP] == 1);
+    assert(owner == &dev && calls[DRV_SLEEP] == 1 && vermeer_fast_handoff());
     reg = 0x10;
     ktime_t begin = now;
     assert(!vermeer_pcie_resume(&dev, &reg));
@@ -185,6 +185,7 @@ int main(void) {
         responses[DRV_SLEEP] = i == 1 ? -ETIMEDOUT : 0;
         responses[DRV_WAKE] = i == 2 ? -ETIMEDOUT : 0;
         int ret = vermeer_pcie_suspend(&dev, &reg, NULL, &aux);
+        assert(vermeer_fast_handoff() == (i != 1));
         assert(votes_kept == expected && dropped == (15 ^ expected));
         assert(refs == (i == 1 ? 0 : __builtin_popcount(expected) - 4));
         if (i == 1) assert(ret == -ETIMEDOUT && !owner);
@@ -192,6 +193,7 @@ int main(void) {
             assert(!ret && owner);
             assert(vermeer_pcie_resume(&dev, &reg) == responses[DRV_WAKE]);
         }
+        assert(!vermeer_fast_handoff());
         assert(restored == dropped);
         assert(!refs && !owner && access_blocked == (i == 2));
         vermeer_drv_finish(id);
@@ -380,6 +382,144 @@ class FastPM(unittest.TestCase):
                             '-', '-o', exe], input=COMMON + source, text=True, check=True)
             subprocess.run([exe], cwd=tmp, check=True)
 
+    def test_tcs_votes(self):
+        src = (ROOT / 'drivers/soc/qcom/rpmh.c').read_text()
+        self.execute(r"""
+typedef uint32_t u32;
+#define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
+#define RPMH_WAKE_ONLY_STATE 1
+#define RPMH_SLEEP_STATE 0
+struct rsc_drv { int client; };
+static int *k70_apps_ctrlr;
+struct tcs_request { unsigned num_cmds, state; struct {u32 addr, data;} cmds[3]; };
+""" + src[src.index('static const char * const fabric_names'):src.index('static struct vermeer_tcs_status')] + r"""
+int main(void) {
+    struct rsc_drv a, b;
+    struct tcs_request m = {3, 0, {{0,42}, {2,0}, {2,17}}};
+    k70_apps_ctrlr = &a.client;
+    fabric_addr[1] = 2;
+    vermeer_record_tcs(&b, &m, 5, 3);
+    vermeer_record_tcs(&a, &m, 5, 3);
+    assert(!programmed_votes.votes[0][0].count);
+    struct fabric_vote *v = programmed_votes.votes[1];
+    assert(v[0].count == 2 && v[0].data == 17 && v[0].slot == 5);
+    m.state = 1; m.num_cmds = 2;
+    vermeer_record_tcs(&a, &m, 6, 1);
+    assert(v[0].order == 3 && v[1].order == 5);
+    assert(programmed_votes.writes == 5 && programmed_votes.sleep_writes == 3);
+    assert(programmed_votes.other_nonzero == 1);
+    assert(v[1].count == 1 && !v[1].data && v[1].tcs == 6 && v[0].data == 17);
+}
+""")
+
+    def test_fast_mc_window(self):
+        src = (ROOT / 'drivers/soc/qcom/rpmh.c').read_text()
+        gates = src[src.index('static bool vermeer_mc_floor_only'):src.index('void k70_rpmh_register_ctrlr')]
+        gates = gates[:gates.rindex('#endif')]
+        batch = src[src.index('static int vermeer_write_idle'):src.index('static int rpmh_do_batch')]
+        flush = src[src.index('int rpmh_flush('):src.index(' * rpmh_invalidate:')]
+        self.execute(r"""
+#include <limits.h>
+#include <string.h>
+#define CONFIG_QCOM_RPMH 1
+#define CONFIG_XIAOMI_VERMEER 1
+#define IS_BUILTIN(c) 1
+#define IS_ENABLED(c) 1
+#define RPMH_SLEEP_STATE 1
+#define RPMH_WAKE_ONLY_STATE 2
+#define MAX_RPMH_PAYLOAD 16
+#define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
+#define BCM_TCS_CMD(c,v,x,y) (((c)<<30)|((v)<<29)|((x)<<14)|(y))
+#define FLOOR BCM_TCS_CMD(true,true,0,1)
+#define EMPTY BCM_TCS_CMD(true,false,0,0)
+struct tcs_cmd { unsigned addr, data; };
+struct tcs_request { int state; unsigned num_cmds; struct tcs_cmd *cmds; };
+struct rpmh_request { struct tcs_request msg; };
+struct list { void *first; };
+struct batch_cache_req {
+    struct batch_cache_req *next;
+    int count;
+    bool mc_floor;
+    struct rpmh_request rpm_msgs[1];
+};
+struct cache_req { struct cache_req *next; unsigned addr, sleep_val, wake_val; };
+struct rpmh_ctrlr { struct list cache, batch_cache; bool dirty; };
+struct rsc_drv {};
+static struct rpmh_ctrlr apps, *k70_apps_ctrlr = &apps;
+static unsigned vermeer_mc_addr = 42, k70_mc_drops, k70_mc_failures, written;
+static bool handoff, entering, mc_fault, mc_auto, mc_idle_m3, mc_programmed;
+static bool mc_fast_window, mc_window, fail;
+#define list_for_each_entry(p,h,l) for(p=(h)->first; p; p=p->next)
+#define spin_lock_irqsave(l,f) ((f)=0)
+#define spin_unlock_irqrestore(l,f) ((void)(f))
+#define vermeer_fast_handoff() handoff
+#define vermeer_s2idle_entering() entering
+#define lockdep_assert_irqs_disabled()
+#define spin_trylock(l) true
+#define spin_unlock(l)
+#define ctrlr_to_drv(c) NULL
+#define rpmh_rsc_invalidate(d)
+#define rpmh_rsc_write_next_wakeup(d)
+#define is_req_valid(r) false
+#define send_single(...) 0
+#define pr_debug(...)
+#define system_state 0
+#define SYSTEM_SUSPEND 1
+#define atomic_inc(p) ((void)0)
+#define k70_format_rpmh_locked(...)
+static int rpmh_rsc_write_ctrl_data(struct rsc_drv *d, const struct tcs_request *m)
+{
+    written = m->cmds[0].data;
+    assert(m->cmds[1].data == FLOOR);
+    return fail ? -EIO : 0;
+}
+""" + gates + batch + flush.split('/**')[0] + r"""
+int main(void)
+{
+    struct tcs_cmd cmd[] = {{42,FLOOR},{43,FLOOR}};
+    struct batch_cache_req b = {.count=1,.mc_floor=true};
+    struct cache_req real = {.addr=42,.sleep_val=1};
+    b.rpm_msgs[0].msg = (struct tcs_request){RPMH_SLEEP_STATE,2,cmd};
+    apps.batch_cache.first = &b;
+    for (int i=0;i<9;i++) {
+        handoff = i != 0;
+        mc_auto = i != 1;
+        mc_fault = i == 2;
+        b.mc_floor = i != 3;
+        cmd[0].data = i == 4 ? FLOOR+1 : FLOOR;
+        cmd[1].addr = i == 5 ? 42 : 43;
+        apps.cache.first = i == 6 ? &real : NULL;
+        b.rpm_msgs[0].msg.state = i == 7 ? RPMH_WAKE_ONLY_STATE : RPMH_SLEEP_STATE;
+        vermeer_mc_window(true);
+        assert(mc_fast_window == (i == 8) && mc_window == mc_fast_window);
+    }
+    assert(!rpmh_flush(&apps) && !mc_programmed);
+    entering = true;
+    assert(!rpmh_flush(&apps) && mc_programmed && written == EMPTY);
+    assert(cmd[0].data == FLOOR && k70_mc_drops == 1);
+    assert(!rpmh_flush(&apps) && k70_mc_drops == 1);
+    b.mc_floor = false;
+    assert(!rpmh_flush(&apps) && !mc_window && !mc_programmed && written == FLOOR);
+    b.mc_floor = true;
+    vermeer_mc_window(true);
+    handoff = false;
+    assert(!rpmh_flush(&apps) && !mc_window && !mc_programmed);
+    handoff = true;
+    vermeer_mc_window(true);
+    assert(!rpmh_flush(&apps) && mc_programmed);
+    vermeer_mc_window(false);
+    assert(!mc_fast_window && apps.dirty);
+    assert(!rpmh_flush(&apps) && written == FLOOR);
+    vermeer_mc_window(true);
+    fail = true;
+    assert(rpmh_flush(&apps) == -EIO && mc_fault && !mc_window && !mc_fast_window);
+    fail = false;
+    vermeer_mc_window(true);
+    assert(!mc_window && !rpmh_flush(&apps) && written == FLOOR && k70_mc_failures == 1);
+    return 0;
+}
+""")
+
     def test_cn0_decoder(self):
         script = Path(__file__).with_name('decode_cn0.py')
         samples = [
@@ -437,14 +577,24 @@ int main(void) {
         src = (ROOT / 'drivers/interconnect/qcom/bcm-voter-vermeer.c').read_text()
         self.execute(r"""
 #include <string.h>
-typedef uint64_t u64;
+typedef unsigned long long u64;
 #define BIT_ULL(i) (1ULL << (i))
 #define WRITE_ONCE(x,v) ((x)=(v))
 #define QCOM_ICC_TAG_SLEEP 4
 #define CONFIG_INTERCONNECT_QCOM_RPMH 1
 #define hlist_for_each_entry(r,h,f) for (r = *(h); r; r = r->next)
-struct icc_req { int enabled, avg_bw, peak_bw, tag; struct icc_req *next; };
-struct qcom_icc_bcm { char *name; size_t num_nodes; struct qcom_icc_node *nodes[54]; };
+struct icc_req { int enabled, avg_bw, peak_bw, tag; struct icc_req *next; char *dev; };
+struct qcom_icc_bcm { char *name; size_t num_nodes; struct qcom_icc_node *nodes[54]; u64 vote_x[3], vote_y[3]; };
+typedef uint32_t u32;
+#define QCOM_ICC_BUCKET_SLEEP 2
+#define ARRAY_SIZE(x) (sizeof(x)/sizeof((x)[0]))
+#define DEFINE_RAW_SPINLOCK(x) int x
+#define raw_spin_lock_irqsave(l,f) ((f) = *(l))
+#define raw_spin_unlock_irqrestore(l,f) ((void)(f))
+#define dev_name(x) (x)
+#define strscpy(d,s) strncpy(d,s,sizeof(d)-1)
+#define pr_info(...) do { if (0) printf(__VA_ARGS__); } while (0)
+#include <stdio.h>
 struct qcom_icc_node { size_t num_bcms; struct qcom_icc_bcm *bcms[1]; };
 static void qcom_icc_aggregate(void) {}
 struct provider { void (*aggregate)(void); };
@@ -452,7 +602,7 @@ struct icc_node {
     void *data; struct provider *provider; struct icc_req *req_list;
     unsigned init_avg, init_peak;
 };
-""" + src[src.index('struct cn0_sources {'):src.index('/* Serialized by platform')] + r"""
+""" + src[src.index('struct fabric_request {'):src.index('/* Serialized by platform')] + r"""
 int main(void) {
     struct qcom_icc_bcm b = {.name = "CN0", .num_nodes = 54};
     struct qcom_icc_node q = {1, {&b}};
@@ -480,6 +630,29 @@ int main(void) {
     r.enabled = 0;
     vermeer_icc_sample(&n, false);
     assert(!sources.clients);
+    b.name = "SH0";
+    struct icc_req a[8] = {0};
+    for(int i=0;i<8;i++)
+        a[i] = (struct icc_req){i!=0, 11, 22, i==1 ? 3 : i==2 ? 0 : 4,
+                                i==7 ? NULL : &a[i+1], "device"};
+    n.req_list = a;
+    vermeer_icc_sample(&n, false);
+    b.vote_x[2] = 7;
+    record_fabric_vote(&b, false);
+    b.name = "SN0";
+    b.vote_x[2] = 0;
+    n.req_list = NULL;
+    vermeer_icc_sample(&n, false);
+    record_fabric_vote(&b, true);
+    fabric_s2idle(true);
+    assert(prepared[0].count==6 && prepared[0].x==7 && !prepared[0].floor);
+    assert(!strcmp(prepared[0].requests[3].device,"device"));
+    assert(!prepared[0].requests[0].tag && prepared[0].requests[1].tag==4);
+    assert(prepared[1].floor && !prepared[1].count && !prepared[1].y);
+    n.req_list = a;
+    vermeer_icc_sample(&n, false);
+    assert(!prepared[1].count && fabrics[1].count==6);
+    fabric_s2idle(false);
     return 0;
 }
 """)
@@ -515,6 +688,95 @@ int main(void) {
 }
 """)
 
+    def test_first_attempt(self):
+        import runpy
+        summarize = runpy.run_path(str(Path(__file__).with_name('screen_delay.py')))['summarize']
+        lines = ['K70Time: ms=' + x for x in (
+            '90 usb_online=0', '100 screen=0', '220 attempt=1 off=1 first=110 last=160',
+            '300 attempt=1 off=1', '310 screen=1', '400 screen=0', '410 screen=1',
+            '500 screen=0', '20 attempt=1 off=1')]
+        reports = list(summarize(lines))
+        self.assertEqual(len(reports), 3)
+        self.assertIn('delay_ms=120 usb_offline_to_attempt_ms=130', reports[0])
+        self.assertIn('last_zero_to_attempt_ms=60', reports[0])
+        self.assertIn('no observed attempt', reports[1])
+        self.assertIn('regression', reports[2])
+
+    def test_quiet_period(self):
+        src = (ROOT / 'drivers/platform/xiaomi/vermeer/suspend.c').read_text()
+        self.execute(r"""
+#include <stdio.h>
+#include <string.h>
+typedef unsigned long long u64;
+static long long fake_ms;
+static bool off;
+static char line[256];
+#define DEFINE_RAW_SPINLOCK(x) int x
+#define raw_spin_lock_irqsave(l,f) ((f)=*(l))
+#define raw_spin_unlock_irqrestore(l,f) ((void)(f))
+#define strscpy(d,s) strncpy(d,s,sizeof(d)-1)
+#define pr_info(...) snprintf(line,sizeof(line),__VA_ARGS__)
+#define ktime_to_ms(x) (x)
+#define ktime_get_boottime() fake_ms
+#define vermeer_screen_off() off
+""" + src[src.index('struct quiet_period {'):src.index('#endif')] + r"""
+int main(void) {
+    vermeer_quiet(NULL,"screen-on",0);
+    assert(!quiet.count);
+    off=true;
+    vermeer_screen_transition(false);
+    vermeer_quiet(NULL,"still-active",0x10001);
+    assert(!quiet.count);
+    fake_ms=12;
+    vermeer_quiet(NULL,"a",0x10000);
+    fake_ms=17;
+    vermeer_quiet(NULL,"b",0x20000);
+    fake_ms=42;
+    vermeer_attempt();
+    assert(strstr(line,"zeros=2 first=12 last=17 first_ws=a last_ws=b"));
+    assert(!quiet.count);
+    vermeer_quiet(NULL,"c",0);
+    vermeer_screen_transition(true);
+    assert(!quiet.count);
+    return 0;
+}
+""")
+
+    def test_ddr_comparison(self):
+        import runpy
+        compare = runpy.run_path(str(Path(__file__).with_name('compare_ddr_sync.py')))['compare']
+        before = """--- ACK ddr_stats ---
+--- raw after (ddr_stats rc=0) ---
+counter=1 soc=0x48
+off=0x48 type=0x64736f61 count=0 entered=0 exited=0 accumulated=0
+off=0x68 type=0x64737863 count=0 entered=0 exited=0 accumulated=0
+off=0x88 type=0x20726464 count=0 entered=0 exited=0 accumulated=0
+ddr=0xb8 magic=ok modes=2
+ddr_lpm=0xd4 count=0 ticks=0
+ddr_mhz=200 cp=1 count=1 ticks=100
+"""
+        after = before.replace('counter=1 ', 'counter=19200001 ').replace('ticks=100', 'ticks=19200100')
+        self.assertIn('freq_s=1.000000', compare(before, after))
+        raw = 'ddr_unknown index=1 type=0x2 name=0x200 raw4=0 raw8=0x2\n'
+        self.assertIn('raw8=0x2->0x1', compare(before + raw, after + raw.replace('raw8=0x2', 'raw8=0x1')))
+        for bad in [before, after.replace('rc=0', 'rc=1'), after.replace('cp=1', 'cp=2'),
+                    after.replace('ticks=19200100', 'ticks=0'), after.replace('entered=0', 'entered=1')]:
+            with self.assertRaises(ValueError):
+                compare(before, bad)
+
+    def test_ddr_sync_capture(self):
+        script = Path(__file__).with_name('capture_ddr_sync.sh')
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / 'vermeer_sleep').write_text('raw snapshot\n')
+            for available in (False, True):
+                if available:
+                    (Path(tmp) / 'ddr_stats').write_text('ACK snapshot\n')
+                r = subprocess.run(['sh', script, tmp], text=True, capture_output=True)
+                self.assertEqual(r.returncode == 0, available)
+                self.assertEqual(r.stdout.count('raw snapshot'), 2)
+                self.assertEqual('ACK snapshot' in r.stdout, available)
+                self.assertEqual('ddr_stats rc=0' in r.stdout, available)
+
     def test_soc_directory(self):
         src = (ROOT / 'drivers/platform/xiaomi/vermeer/sleep-stats.c').read_text()
         self.execute(r"""
@@ -548,6 +810,14 @@ int main(void) {
     mem[0xbc/4] = 2;
     mem[0xd0/4] = 0x100;
     show_ddr(&s, mem, 0xb8);
+    assert(reads == 10);
+    reads = 0;
+    mem[0xd0/4] = 0x200;
+    show_ddr(&s, mem, 0xb8);
+    assert(reads == 10);
+    reads = 0;
+    mem[0xd0/4] = 0x300;
+    show_ddr(&s, mem, 0xb8);
     assert(reads == 7);
     reads = 0;
     mem[0xbc/4] = 21;
@@ -580,20 +850,39 @@ int main(void) {
         i = src.index('static void vermeer_bpf_packet(')
         self.execute(r"""
 #include <string.h>
-static int seen, proto;
+static int seen, proto, svc, icmp_type, bits, bytes;
+#define pr_info_ratelimited(fmt, type, proto, group, service, icmp, len, f, b) (bits = (f), bytes = (b), icmp_type = (icmp), svc = (service))
 static const char *kind;
 static void vermeer_wow_stage(const char *name, unsigned type, int value, unsigned len) {
     kind = name; proto = value; ++seen;
 }
 """ + src[i:src.index('\n}', i)+2] + r"""
 int main(void) {
-    uint8_t p[54] = { [12]=8, [14]=0x45, [23]=17 };
+    uint8_t p[74] = { [12]=8, [14]=0x45, [23]=17 };
     vermeer_bpf_packet(p, 13); assert(!seen);
     vermeer_bpf_packet(p, 33); assert(proto == -1);
     vermeer_bpf_packet(p, 34); assert(proto == 17 && !strcmp(kind,"bpf_unicast"));
+    p[34]=1; p[35]=187;
+    vermeer_bpf_packet(p, 37); assert(!svc);
+    vermeer_bpf_packet(p, 38); assert(svc == 443);
+    p[34]=0x36; p[35]=0xb0;
+    vermeer_bpf_packet(p, 38); assert(svc == 14000);
+    p[34]=1; p[35]=187;
+    p[20]=0x20; vermeer_bpf_packet(p, 38); assert(!svc);
+    p[20]=0; p[35]=188; vermeer_bpf_packet(p, 38); assert(!svc);
+    p[23]=6; p[17]=40; p[46]=0x50; p[47]=16;
+    vermeer_bpf_packet(p, 54); assert(bits == 16 && bytes == 0);
+    p[17]=72; vermeer_bpf_packet(p, 54); assert(bytes == 32);
+    vermeer_bpf_packet(p, 53); assert(bytes == -1);
+    p[20]=0x20; vermeer_bpf_packet(p, 54); assert(bytes == -1);
+    p[20]=0; p[46]=0xf0; vermeer_bpf_packet(p, 54); assert(bytes == -1);
     p[14] = 0x4f; vermeer_bpf_packet(p, 34); assert(proto == -1);
     p[0]=1; p[12]=0x86; p[13]=0xdd; p[14]=0x60; p[20]=58;
     vermeer_bpf_packet(p, 54); assert(proto == 58 && !strcmp(kind,"bpf_group"));
+    assert(icmp_type == -1);
+    p[54]=134; vermeer_bpf_packet(p, 55); assert(icmp_type == 134);
+    p[20]=6; p[19]=24; p[66]=0x50; p[67]=24;
+    vermeer_bpf_packet(p, 74); assert(bits == 24 && bytes == 4);
 }
 """)
 

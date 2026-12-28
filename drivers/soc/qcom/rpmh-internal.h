@@ -137,6 +137,10 @@ struct rsc_drv {
 };
 
 int rpmh_rsc_send_data(struct rsc_drv *drv, const struct tcs_request *msg);
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
+void vermeer_record_tcs(struct rsc_drv *drv, const struct tcs_request *msg,
+			int tcs, int slot);
+#endif
 int rpmh_rsc_write_ctrl_data(struct rsc_drv *drv,
 			     const struct tcs_request *msg);
 bool vermeer_s2idle_entering(void);

@@ -5,6 +5,12 @@
 #include <linux/compiler.h>
 #include <linux/types.h>
 
+#if defined(CONFIG_PCIE_QCOM_VERMEER_DRV) && defined(CONFIG_XIAOMI_VERMEER_DEBUG)
+bool vermeer_fast_handoff(void);
+#else
+static inline bool vermeer_fast_handoff(void) { return false; }
+#endif
+
 #ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
 struct clk;
 struct phy;

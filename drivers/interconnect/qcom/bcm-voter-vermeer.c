@@ -3,6 +3,7 @@
  * Copyright (c) 2020-2021, The Linux Foundation. All rights reserved.
  */
 
+#include <linux/device.h>
 #include <linux/interconnect-provider.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -71,6 +72,101 @@ static void vermeer_record_cn0(const struct qcom_icc_bcm *bcm)
 }
 
 /* ICC serializes aggregation with icc_bw_lock. Keep no pointers into paths. */
+/* SH0 and SN0 each aggregate a single SM8550 node. Copy device names
+ * under icc_bw_lock, never retain a request or dereference it in noirq.
+ */
+struct fabric_request {
+	char device[48];
+	u32 tag, avg, peak;
+};
+
+struct fabric_sample {
+	struct fabric_request requests[4];
+	unsigned int count, updates, votes;
+	bool initial, init_bw, floor;
+	u64 x, y;
+};
+static struct fabric_sample fabrics[2], prepared[2];
+static DEFINE_RAW_SPINLOCK(fabric_lock);
+
+static void sample_fabric(struct icc_node *node, bool initial, int id)
+{
+	struct fabric_sample *dst = &fabrics[id];
+	struct fabric_request entries[4] = {};
+	struct icc_req *r;
+	unsigned int count = 0;
+	unsigned long flags;
+
+	hlist_for_each_entry(r, &node->req_list, req_node) {
+		struct fabric_request *entry;
+
+		if (initial || !r->enabled || !(r->avg_bw || r->peak_bw) ||
+		    (r->tag && !(r->tag & QCOM_ICC_TAG_SLEEP)))
+			continue;
+		if (count++ >= ARRAY_SIZE(entries))
+			continue;
+		entry = &entries[count - 1];
+		strscpy(entry->device, r->dev ? dev_name(r->dev) : "unknown");
+		entry->tag = r->tag;
+		entry->avg = r->avg_bw;
+		entry->peak = r->peak_bw;
+	}
+
+	raw_spin_lock_irqsave(&fabric_lock, flags);
+	memcpy(dst->requests, entries, sizeof(entries));
+	dst->count = count;
+	dst->initial = initial;
+	dst->init_bw = node->init_avg || node->init_peak;
+	dst->updates++;
+	raw_spin_unlock_irqrestore(&fabric_lock, flags);
+}
+
+static void record_fabric_vote(struct qcom_icc_bcm *bcm, bool floor)
+{
+	struct fabric_sample *dst;
+	unsigned long flags;
+
+	if (!strcmp(bcm->name, "SH0"))
+		dst = &fabrics[0];
+	else if (!strcmp(bcm->name, "SN0"))
+		dst = &fabrics[1];
+	else
+		return;
+	raw_spin_lock_irqsave(&fabric_lock, flags);
+	dst->x = bcm->vote_x[QCOM_ICC_BUCKET_SLEEP];
+	dst->y = bcm->vote_y[QCOM_ICC_BUCKET_SLEEP];
+	dst->floor = floor;
+	dst->votes++;
+	raw_spin_unlock_irqrestore(&fabric_lock, flags);
+}
+
+static void fabric_s2idle(bool entering)
+{
+	unsigned long flags;
+	unsigned int i, j;
+
+	if (entering) {
+		raw_spin_lock_irqsave(&fabric_lock, flags);
+		memcpy(prepared, fabrics, sizeof(prepared));
+		raw_spin_unlock_irqrestore(&fabric_lock, flags);
+		return;
+	}
+	for (i = 0; i < ARRAY_SIZE(prepared); i++) {
+		const struct fabric_sample *s = &prepared[i];
+		const char *name = i ? "SN0" : "SH0";
+
+		pr_info("K70Fabric: bcm=%s updates=%u votes=%u initial=%d init_bw=%d clients=%u x=%llu y=%llu floor=%d\n",
+			name, s->updates, s->votes, s->initial, s->init_bw,
+			s->count, s->x, s->y, s->floor);
+		for (j = 0; j < s->count && j < ARRAY_SIZE(s->requests); j++) {
+			const struct fabric_request *r = &s->requests[j];
+
+			pr_info("K70Client: bcm=%s dev=%s tag=%#x avg=%u peak=%u\n",
+				name, r->device, r->tag, r->avg, r->peak);
+		}
+	}
+}
+
 struct cn0_sources {
 	u64 observed, initial, floor, clients;
 };
@@ -92,6 +188,10 @@ void vermeer_icc_sample(struct icc_node *node, bool initial)
 	for (i = 0; i < qn->num_bcms; i++) {
 		struct qcom_icc_bcm *bcm = qn->bcms[i];
 
+		if (!strcmp(bcm->name, "SH0") || !strcmp(bcm->name, "SN0")) {
+			sample_fabric(node, initial, !strcmp(bcm->name, "SN0"));
+			continue;
+		}
 		if (strcmp(bcm->name, "CN0"))
 			continue;
 		for (j = 0; j < bcm->num_nodes && j < 61; j++)
@@ -121,6 +221,7 @@ found:
 /* Serialized by platform s2idle. Do not acquire a voter lock in noirq. */
 void vermeer_cn0_s2idle(bool entering)
 {
+	fabric_s2idle(entering);
 	if (entering) {
 		cn0_entry = READ_ONCE(cn0_latest);
 		saved_votes = READ_ONCE(cn0_votes);
@@ -144,7 +245,7 @@ void vermeer_cn0_s2idle(bool entering)
 static void vermeer_adjust_sleep(struct bcm_voter *voter, struct qcom_icc_bcm *bcm)
 {
 	const int sleep = QCOM_ICC_BUCKET_SLEEP;
-	bool idle;
+	bool idle, floor;
 
 	if (bcm->enable_mask) {
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_INTERCONNECT_QCOM_BCM_VOTER_VERMEER)
@@ -171,9 +272,13 @@ static void vermeer_adjust_sleep(struct bcm_voter *voter, struct qcom_icc_bcm *b
 	}
 
 	/* SN0 may idle only while the MC0 floor policy is enabled. */
-	if (idle && ((!vermeer_allow_sh0_idle && !strcmp(bcm->name, "SH0")) ||
-		     ((!vermeer_allow_sn0_idle || vermeer_allow_mc0_idle) &&
-		      !strcmp(bcm->name, "SN0"))))
+	floor = idle && ((!vermeer_allow_sh0_idle && !strcmp(bcm->name, "SH0")) ||
+			 ((!vermeer_allow_sn0_idle || vermeer_allow_mc0_idle) &&
+			  !strcmp(bcm->name, "SN0")));
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_INTERCONNECT_QCOM_BCM_VOTER_VERMEER)
+	record_fabric_vote(bcm, floor);
+#endif
+	if (floor)
 		bcm->vote_y[sleep] = 1;
 }
 

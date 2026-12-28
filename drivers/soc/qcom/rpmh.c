@@ -92,10 +92,61 @@ static atomic_t k70_susp_flush_cnt = ATOMIC_INIT(0);
 static int k70_susp_flush_seen;
 static char k70_susp_rpmh_buf[448];
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
+enum { ARC_CX, ARC_MX, ARC_EBI, ARC_COUNT };
+static u32 arc_addr[ARC_COUNT];
+static const char * const fabric_names[] = { "CN0", "SH0", "SN0", "MC0" };
+static u32 fabric_addr[ARRAY_SIZE(fabric_names)];
+struct fabric_vote {
+	u32 data, count, order;
+	int tcs, slot;
+};
+struct fabric_snapshot {
+	u32 writes, sleep_writes, other_nonzero;
+	struct fabric_vote votes[ARRAY_SIZE(fabric_names)][2];
+};
+static struct fabric_snapshot programmed_votes;
+
+/* Apps cache_lock serializes invalidate, slot writes and suspend snapshot. */
+void vermeer_record_tcs(struct rsc_drv *drv, const struct tcs_request *msg,
+			int tcs, int slot)
+{
+	unsigned int i, j;
+
+	if (&drv->client != k70_apps_ctrlr)
+		return;
+	for (i = 0; i < msg->num_cmds; i++) {
+		/* Host programming order, independent of firmware execution. */
+		programmed_votes.writes++;
+		if (msg->state == RPMH_SLEEP_STATE)
+			programmed_votes.sleep_writes++;
+		for (j = 0; j < ARRAY_SIZE(fabric_names); j++) {
+			struct fabric_vote *v;
+
+			if (!fabric_addr[j] || fabric_addr[j] != msg->cmds[i].addr)
+				continue;
+			v = &programmed_votes.votes[j][msg->state == RPMH_WAKE_ONLY_STATE];
+			v->order = programmed_votes.writes;
+			v->count++;
+			v->data = msg->cmds[i].data;
+			v->tcs = tcs;
+			v->slot = slot + i;
+			break;
+		}
+		if (j == ARRAY_SIZE(fabric_names) && msg->state == RPMH_SLEEP_STATE &&
+		    msg->cmds[i].data)
+			programmed_votes.other_nonzero++;
+	}
+}
+
 static struct vermeer_tcs_status {
+	struct fabric_snapshot fabric;
+	struct {
+		u32 sleep, wake;
+		bool seen, valid;
+	} arc[ARC_COUNT];
 	int result;
 	bool dirty, drop, rewritten, fault;
-	bool addr, automatic, m3, window, programmed;
+	bool addr, automatic, m3, window, programmed, handoff, fast_idle;
 	unsigned int tagged;
 } last_tcs;
 #endif
@@ -108,6 +159,7 @@ static unsigned int k70_mc_failures;
 static bool mc_window;
 static bool mc_programmed;
 static bool mc_idle_m3;
+static bool mc_fast_window;
 static bool mc_fault;
 
 #if defined(CONFIG_XIAOMI_VERMEER) && (defined(CONFIG_ATH12K) || defined(CONFIG_PCIE_QCOM_VERMEER_DRV))
@@ -128,6 +180,48 @@ bool vermeer_mc_in_m3(void)
 }
 #endif
 
+/* Called with the apps cache locked. Only a unique synthetic MC0 command
+ * may be suppressed. A real vote can have exactly the same numeric value.
+ */
+static bool vermeer_mc_floor_only(struct rpmh_ctrlr *ctrlr)
+{
+	struct batch_cache_req *req;
+	struct cache_req *p;
+	bool found = false;
+	int i;
+
+	list_for_each_entry(p, &ctrlr->cache, list)
+		if (p->addr == vermeer_mc_addr && p->sleep_val != UINT_MAX)
+			return false;
+
+	list_for_each_entry(req, &ctrlr->batch_cache, list) {
+		for (i = 0; i < req->count; i++) {
+			const struct tcs_request *msg = &req->rpm_msgs[i].msg;
+			unsigned int j;
+
+			if (msg->state != RPMH_SLEEP_STATE)
+				continue;
+			for (j = 0; j < msg->num_cmds; j++) {
+				const struct tcs_cmd *cmd = &msg->cmds[j];
+
+				if (cmd->addr != vermeer_mc_addr)
+					continue;
+				if (found || !req->mc_floor ||
+				    cmd->data != BCM_TCS_CMD(true, true, 0, 1))
+					return false;
+				found = true;
+			}
+		}
+	}
+	return found;
+}
+
+static bool vermeer_fast_mc_idle(struct rpmh_ctrlr *ctrlr)
+{
+	return vermeer_fast_handoff() && READ_ONCE(mc_auto) && !mc_fault &&
+	       vermeer_mc_floor_only(ctrlr);
+}
+
 void vermeer_mc_window(bool entering)
 {
 	struct rpmh_ctrlr *ctrlr = k70_apps_ctrlr;
@@ -137,8 +231,10 @@ void vermeer_mc_window(bool entering)
 		return;
 
 	spin_lock_irqsave(&ctrlr->cache_lock, flags);
-	mc_window = entering && READ_ONCE(mc_auto) && !mc_fault &&
-		    READ_ONCE(mc_idle_m3);
+	/* Limit the fast report to this machine_suspend iteration. */
+	mc_fast_window = entering && vermeer_fast_mc_idle(ctrlr);
+	mc_window = mc_fast_window || (entering && READ_ONCE(mc_auto) &&
+				      !mc_fault && READ_ONCE(mc_idle_m3));
 	if (!entering && mc_programmed)
 		ctrlr->dirty = true;
 	spin_unlock_irqrestore(&ctrlr->cache_lock, flags);
@@ -152,6 +248,17 @@ void k70_rpmh_register_ctrlr(struct rpmh_ctrlr *ctrlr)
 		k70_xo_addr = cmd_db_read_addr("xo.lvl");
 		if (of_machine_is_compatible("xiaomi,vermeer"))
 			vermeer_mc_addr = cmd_db_read_addr("MC0");
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
+		if (vermeer_mc_addr) {
+			unsigned int i;
+
+			for (i = 0; i < ARRAY_SIZE(fabric_names); i++)
+				fabric_addr[i] = cmd_db_read_addr(fabric_names[i]);
+			arc_addr[ARC_CX] = cmd_db_read_addr("cx.lvl");
+			arc_addr[ARC_MX] = cmd_db_read_addr("mx.lvl");
+			arc_addr[ARC_EBI] = cmd_db_read_addr("ebi.lvl");
+		}
+#endif
 		k70_apps_ctrlr = ctrlr;
 	}
 }
@@ -170,6 +277,18 @@ static void k70_format_rpmh_locked(struct rpmh_ctrlr *ctrlr, char *buf, size_t s
 			 ctrlr->dirty);
 	list_for_each_entry(p, &ctrlr->cache, list) {
 		char name[9];
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
+		if (buf == k70_susp_rpmh_buf) {
+			for (i = 0; i < ARC_COUNT; i++) {
+				if (!arc_addr[i] || p->addr != arc_addr[i])
+					continue;
+				last_tcs.arc[i].seen = true;
+				last_tcs.arc[i].sleep = p->sleep_val;
+				last_tcs.arc[i].wake = p->wake_val;
+				last_tcs.arc[i].valid = is_req_valid(p);
+			}
+		}
+#endif
 		/* A cached equal pair does not program a sleep/wake transition. */
 		if (k70_xo_addr && p->addr == k70_xo_addr) {
 			pos += scnprintf(buf + pos, sz - pos, "c:xo.lvl=%#x/%#x pair_valid=%d ",
@@ -242,6 +361,30 @@ void k70_dump_rpmh_sleep_votes(void)
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
 		pr_info("K70TCS: seq=%d dirty=%d ret=%d mc_drop=%d mc_rewritten=%d mc_fault=%d\n",
 			scnt, tcs.dirty, tcs.result, tcs.drop, tcs.rewritten, tcs.fault);
+		for (int i = 0; i < ARC_COUNT; i++) {
+			static const char * const names[] = { "cx", "mx", "ebi" };
+
+			pr_info("K70ARC: seq=%d rail=%s addr=%d seen=%d sleep=%#x wake=%#x valid=%d\n",
+				scnt, names[i], !!arc_addr[i], tcs.arc[i].seen,
+				tcs.arc[i].sleep, tcs.arc[i].wake, tcs.arc[i].valid);
+		}
+		for (unsigned int n = 0; n < ARRAY_SIZE(fabric_names); n++) {
+			const struct fabric_vote *v = tcs.fabric.votes[n];
+
+			pr_info("K70Vote: seq=%d bcm=%s addr=%d sleep=%#x n=%u at=%d/%d wake=%#x n=%u at=%d/%d ret=%d\n",
+				scnt, fabric_names[n], !!fabric_addr[n],
+				v[0].data, v[0].count, v[0].tcs, v[0].slot,
+				v[1].data, v[1].count, v[1].tcs, v[1].slot, tcs.result);
+		}
+		pr_info("K70Order: seq=%d rewrite=%d writes=%u sleep=%u other_nonzero=%u CN=%u/%u SH=%u/%u SN=%u/%u MC=%u/%u\n",
+			scnt, tcs.rewritten, tcs.fabric.writes, tcs.fabric.sleep_writes,
+			tcs.fabric.other_nonzero,
+			tcs.fabric.votes[0][0].order, tcs.fabric.votes[0][1].order,
+			tcs.fabric.votes[1][0].order, tcs.fabric.votes[1][1].order,
+			tcs.fabric.votes[2][0].order, tcs.fabric.votes[2][1].order,
+			tcs.fabric.votes[3][0].order, tcs.fabric.votes[3][1].order);
+		pr_info("K70FastMC: seq=%d handoff=%d idle=%d\n",
+			scnt, tcs.handoff, tcs.fast_idle);
 		pr_info("K70MC0: seq=%d addr=%d auto=%d idle_m3=%d window=%d programmed=%d tagged=%u\n",
 			scnt, tcs.addr, tcs.automatic, tcs.m3, tcs.window,
 			tcs.programmed, tcs.tagged);
@@ -665,6 +808,11 @@ int rpmh_flush(struct rpmh_ctrlr *ctrlr)
 
 #if defined(CONFIG_XIAOMI_VERMEER) && IS_BUILTIN(CONFIG_QCOM_RPMH) && IS_ENABLED(CONFIG_SUSPEND)
 	if (ctrlr == k70_apps_ctrlr && vermeer_mc_addr) {
+		/* Recheck after late votes and before reusing a programmed TCS. */
+		if (mc_fast_window && !vermeer_fast_mc_idle(ctrlr)) {
+			mc_fast_window = false;
+			mc_window = false;
+		}
 		drop_floor = mc_window && vermeer_s2idle_entering();
 		if (drop_floor != mc_programmed)
 			ctrlr->dirty = true;
@@ -672,6 +820,8 @@ int rpmh_flush(struct rpmh_ctrlr *ctrlr)
 #endif
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
 	dirty = ctrlr->dirty;
+	if (dirty && ctrlr == k70_apps_ctrlr)
+		memset(&programmed_votes, 0, sizeof(programmed_votes));
 #endif
 	if (!ctrlr->dirty) {
 		pr_debug("Skipping flush, TCS has latest data.\n");
@@ -718,6 +868,7 @@ exit:
 	if (ret && drop_floor) {
 		k70_mc_failures++;
 		mc_fault = true;
+		mc_fast_window = false;
 		mc_window = false;
 		ctrlr->dirty = true;
 	}
@@ -730,10 +881,13 @@ exit:
 		atomic_inc(&k70_susp_flush_cnt);
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
 		last_tcs = (struct vermeer_tcs_status) {
+			.fabric = programmed_votes,
 			.result = ret, .dirty = dirty, .drop = drop_floor,
 			.rewritten = rewritten, .fault = mc_fault,
 			.addr = !!vermeer_mc_addr, .automatic = READ_ONCE(mc_auto),
-			.m3 = READ_ONCE(mc_idle_m3), .window = mc_window,
+			.handoff = vermeer_fast_handoff(), .fast_idle = mc_fast_window,
+			.m3 = READ_ONCE(mc_idle_m3) || mc_fast_window,
+			.window = mc_window,
 			.programmed = mc_programmed,
 		};
 #endif

@@ -3,12 +3,73 @@
 #include <linux/of.h>
 #include <linux/suspend.h>
 #include <linux/vermeer_diag.h>
+#include <linux/vermeer_thermal.h>
+#include "sleep-timeline.h"
 #include <trace/events/power.h>
+
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+/* wakeup.c supplies the in-progress count in the low half of state.
+ * Record only transitions to zero. Never print or sleep under a ws lock.
+ */
+struct quiet_period {
+	u64 first, last;
+	unsigned int count;
+	char first_name[40], last_name[40];
+};
+static DEFINE_RAW_SPINLOCK(quiet_lock);
+static struct quiet_period quiet;
+
+static void vermeer_quiet(void *unused, const char *name, unsigned int state)
+{
+	unsigned long flags;
+	u64 now;
+
+	if ((state & 0xffff) || !vermeer_screen_off())
+		return;
+	raw_spin_lock_irqsave(&quiet_lock, flags);
+	now = ktime_to_ms(ktime_get_boottime());
+	if (!quiet.count++) {
+		quiet.first = now;
+		strscpy(quiet.first_name, name ?: "unknown");
+	}
+	quiet.last = now;
+	strscpy(quiet.last_name, name ?: "unknown");
+	raw_spin_unlock_irqrestore(&quiet_lock, flags);
+}
+
+void vermeer_screen_transition(bool on)
+{
+	unsigned long flags;
+
+	raw_spin_lock_irqsave(&quiet_lock, flags);
+	memset(&quiet, 0, sizeof(quiet));
+	raw_spin_unlock_irqrestore(&quiet_lock, flags);
+	pr_info("K70Time: ms=%lld screen=%d\n", ktime_to_ms(ktime_get_boottime()), on);
+}
+
+static void vermeer_attempt(void)
+{
+	struct quiet_period q;
+	unsigned long flags;
+
+	raw_spin_lock_irqsave(&quiet_lock, flags);
+	q = quiet;
+	memset(&quiet, 0, sizeof(quiet));
+	raw_spin_unlock_irqrestore(&quiet_lock, flags);
+	pr_info("K70Time: ms=%lld attempt=1 off=%d zeros=%u first=%llu last=%llu first_ws=%s last_ws=%s\n",
+		ktime_to_ms(ktime_get_boottime()), vermeer_screen_off(), q.count,
+		q.first, q.last, q.first_name, q.last_name);
+}
+#endif
 
 /* machine_suspend brackets each retry, including a pending wakeup. */
 static void vermeer_suspend_resume(void *unused, const char *action,
 				   int val, bool start)
 {
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	if (start && val == PM_SUSPEND_TO_IDLE && !strcmp(action, "suspend_enter"))
+		vermeer_attempt();
+#endif
 	if (val == PM_SUSPEND_TO_IDLE && !strcmp(action, "machine_suspend"))
 		vermeer_mc_window(start);
 	else if (start && !strcmp(action, "console_resume_all"))
@@ -47,6 +108,11 @@ static int __init vermeer_suspend_init(void)
 	if (ret)
 		return ret;
 
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	ret = register_trace_wakeup_source_deactivate(vermeer_quiet, NULL);
+	if (ret)
+		pr_warn("K70Time: wakeup trace unavailable (%d)\n", ret);
+#endif
 	s2idle_set_ops(&vermeer_s2idle_ops);
 	return 0;
 }

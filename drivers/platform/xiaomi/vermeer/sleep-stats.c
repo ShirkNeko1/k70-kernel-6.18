@@ -57,8 +57,24 @@ static void show_ddr(struct seq_file *s, void __iomem *base, u32 off)
 		u32 name = readl(entry);
 
 		/* Bits 15:8 distinguish LPM records from frequency bins. */
-		if (name & 0xff00)
+		if ((name & 0xff00) == 0x100) {
+			/* Include zero-count bins to compare either side of ACK freqsync. */
+			seq_printf(s, "ddr_mhz=%u cp=%u count=%u ticks=%llu\n",
+				   name >> 16, name & 0x1f, readl(entry + 4),
+				   readq(entry + 8));
 			continue;
+		}
+		/* Stock skips type 2. Preserve raw words without assuming units. */
+		if ((name & 0xff00) == 0x200) {
+			seq_printf(s, "ddr_unknown index=%u type=0x2 name=%#x raw4=%#x raw8=%#llx\n",
+				   i, name, readl(entry + 4), readq(entry + 8));
+			continue;
+		}
+		if (name & 0xff00) {
+			seq_printf(s, "ddr_unknown index=%u type=%#x\n", i,
+				   (name >> 8) & 0xff);
+			continue;
+		}
 		seq_printf(s, "ddr_lpm=%#x count=%u ticks=%llu\n",
 			   name & 0xff, readl(entry + 4), readq(entry + 8));
 	}
