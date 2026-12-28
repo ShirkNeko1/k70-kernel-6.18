@@ -122,6 +122,9 @@ def decode(lines):
             report['gaps'][stage] += 1
             if current:
                 current['gaps'][stage] += 1
+        elif stage in ('bpf_group', 'bpf_unicast'):
+            record(dict(at=ts, stage=stage, ethertype=hex(key),
+                        ip_next_header=result, captured_bytes=base))
         elif stage == 'fw_wow' and key in (0x56d1, 0x56cb):
             if key == 0x56d1:
                 if result in locks:

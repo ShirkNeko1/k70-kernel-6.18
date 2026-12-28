@@ -24,6 +24,13 @@ def lpass(command, rc=0, ticket=12):
 
 
 class KiwiPM(unittest.TestCase):
+    def test_bpf_capture(self):
+        report = decode([wmi('wow_request'), wmi('bpf_group', 0x86dd, 58, 86),
+                         wmi('bpf_unicast', 0x800, -1, 23)])
+        events = report['cycles'][0]['events']
+        self.assertEqual([(e['ethertype'], e['ip_next_header'], e['captured_bytes'])
+                          for e in events], [('0x86dd', 58, 86), ('0x800', -1, 23)])
+
     def test_posix_alarm_distinct_from_timerfd(self):
         def alarm(phase, tgid, when, notify):
             return event(f'vermeer_posix_alarm: {phase} tgid={tgid} id=4 clock=9 '

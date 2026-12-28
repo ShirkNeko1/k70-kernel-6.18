@@ -418,6 +418,29 @@ int main(void) {
 }
 """)
 
+    def test_bpf_header(self):
+        src = (ROOT / 'vendor/xiaomi/vermeer/modules/network/wlan/qcacld-3.0/'
+               'core/wma/src/wma_features.c').read_text()
+        i = src.index('static void vermeer_bpf_packet(')
+        self.execute(r"""
+#include <string.h>
+static int seen, proto;
+static const char *kind;
+static void vermeer_wow_stage(const char *name, unsigned type, int value, unsigned len) {
+    kind = name; proto = value; ++seen;
+}
+""" + src[i:src.index('\n}', i)+2] + r"""
+int main(void) {
+    uint8_t p[54] = { [12]=8, [14]=0x45, [23]=17 };
+    vermeer_bpf_packet(p, 13); assert(!seen);
+    vermeer_bpf_packet(p, 33); assert(proto == -1);
+    vermeer_bpf_packet(p, 34); assert(proto == 17 && !strcmp(kind,"bpf_unicast"));
+    p[14] = 0x4f; vermeer_bpf_packet(p, 34); assert(proto == -1);
+    p[0]=1; p[12]=0x86; p[13]=0xdd; p[14]=0x60; p[20]=58;
+    vermeer_bpf_packet(p, 54); assert(proto == 58 && !strcmp(kind,"bpf_group"));
+}
+""")
+
     def test_rc0(self):
         src = (ROOT / 'drivers/platform/xiaomi/vermeer/pcie-qcom-vermeer.c').read_text()
         self.execute(RC + src[src.index('bool vermeer_pcie_clocks_restored('):

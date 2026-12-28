@@ -3624,6 +3624,26 @@ static const char *wma_vdev_type_str(uint32_t vdev_type)
 	}
 }
 
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI) && \
+	defined(VERMEER_KIWI_MODE1)
+/* Only classify the captured Ethernet header. Never export addresses or payload. */
+static void vermeer_bpf_packet(const uint8_t *p, uint32_t len)
+{
+	unsigned int type;
+	int proto = -1;
+
+	if (len < 14)
+		return;
+	type = (p[12] << 8) | p[13];
+	if (type == 0x0800 && len >= 34 && (p[14] >> 4) == 4 &&
+	    (p[14] & 15) >= 5 && 14 + (p[14] & 15) * 4U <= len)
+		proto = p[23];
+	else if (type == 0x86dd && len >= 54 && (p[14] >> 4) == 6)
+		proto = p[20];
+	vermeer_wow_stage(p[0] & 1 ? "bpf_group" : "bpf_unicast", type, proto, len);
+}
+#endif
+
 static int wma_wake_event_packet(
 	t_wma_handle *wma,
 	WMI_WOW_WAKEUP_HOST_EVENTID_param_tlvs *event_param,
@@ -3657,6 +3677,11 @@ static int wma_wake_event_packet(
 
 	wake_info = event_param->fixed_param;
 
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI) && \
+	defined(VERMEER_KIWI_MODE1)
+	if (wake_info->wake_reason == WOW_REASON_BPF_ALLOW)
+		vermeer_bpf_packet(packet, packet_len);
+#endif
 	wma_debug("Number of delayed packets received = %d",
 		  wake_info->delayed_pkt_count);
 
