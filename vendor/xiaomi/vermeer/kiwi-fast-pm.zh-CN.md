@@ -11,12 +11,18 @@
 
 快速路径要求板级 auto_handoff 开启且 once 为零，不改变运行时 PM、共享供电或蓝牙配置。没有强制设置全局 drv_connected。快速恢复跳过普通 M3 的延时和寄存器探测实验。若通道缺失、设备未就绪或唤醒正在发生，可能反复拒绝系统休眠。
 
+## 收包线程与总线挂起
+
+Kiwi 调试版开启 `VERMEER_KIWI_MODE1=1` 且使用 DP RX 线程时，cfg80211 先暂停 TX 和补包线程，RX 投递线程继续运行。PMO 总线挂起请求成功后，在 HIF 挂起前通过原有事件通知各线程处理队列并等待停止确认。运行时 PM 保持原时序。
+
+复测时保留完整挂起和恢复日志。若出现 `KiwiReject stage=reject_rx_park`，检查线程管理器状态及停止确认超时。若出现 `reject_rx`，检查最终队列检查前是否又有包到达。两种情况都会中止本次挂起。对比同 ROM 下的尝试数、拒绝数、恢复后收包和 Wi-Fi 连接情况，测试时长需覆盖 300 秒后的边界。
+
 ## 快速挂起预设
 
 `VERMEER_KIWI_FAST_PM` 默认 0，仅调试版允许设为 1。它独立于固件诊断开关 `VERMEER_KIWI_MODE1`。使用独立目录，内核、CNSS 和覆盖层必须来自同一轮构建。例如在仓库根目录执行以下命令，ROM 指向官方全量 OTA。
 
 ```bash
-args=(ROM_ZIP="$ROM" OUT_DIR=out/fast-v18 KBUILD_BUILD_VERSION=v18 VERMEER_KIWI_MODE1=1 VERMEER_KIWI_FAST_PM=1)
+args=(ROM_ZIP="$ROM" OUT_DIR=out/fast-v35 KBUILD_BUILD_VERSION=v35 VERMEER_KIWI_MODE1=1 VERMEER_KIWI_FAST_PM=1)
 ./build.sh --debug --sukisu "${args[@]}"
 ./build.sh --debug --sukisu verify-boot verify-modules "${args[@]}"
 ```
@@ -199,3 +205,130 @@ PYTHONPATH=vendor/xiaomi/vermeer/scripts python3 -c 'import sys,wake_sources; [p
 在仓库根执行 `python3 vendor/xiaomi/vermeer/scripts/sleep_overlap.py < window`。保留 PM 进出、K70PM 和 K70TCS 完整行。工具对每个成功 flush 的完整窗口，以 19.2 MHz 计时器计算时长，扣除 APSS、modem、ADSP 和 CDSP 各自未驻留时间之和及每路 2 毫秒估算余量。结果依赖 SMEM 更新及时且时钟一致，不能当作 AOSS 驻留或精确同步测量。缺项、回退、异常增量会跳过，核对覆盖轮数。
 
 K70Wake 的 flags 为 TCP 标志字节十进制值，payload 为 IP 长度推算的 TCP 数据字节数，无法解析为 -1。wake_sources.py 区分 data、ack-only 和 control。无数据 ACK 也可能更新窗口或确认发送，不能直接判为冗余。保持 APF、RA 限速及消息投递路径，运行期挂起不采集额外包头。
+
+### 核对四路以外的 APPS 命令和 QQ 闹钟
+
+保留单次启动、单个测试窗口内的 K70TCS、K70Order、K70Extra 和 K70ExtraOverflow 行。运行 `python3 vendor/xiaomi/vermeer/scripts/rpmh_extra.py < window`。按 seq 和 order 与主表合并，at 为 TCS/槽位。extra_total 计入四路以外的零值 sleep 命令。没有该字段的旧日志用 other_nonzero 核对。CMD-DB 精确查找失败时 name 为地址十六进制，保留 addr 排查。matches 为 0 或大于 1 时不配对。缓存复用标记 reuse。每组最多保存 12 条其他 sleep 和 12 条其他 wake。超限、写入失败、计数不符时标记 incomplete，不能据此判断阻塞。
+
+BCM 的 commit 表示提交边界。仅有 bit 30 的 0x40000000 没有有效带宽，valid 为 1 时再检查 X/Y。ARC、VRM 和未知类型只看原始字。序号仅覆盖 APPS 的 sleep/wake 缓冲编程，不包含其他主设备和 AOP 的执行时序。
+
+从本轮 `dumpsys batterystats --history` 选取包含日期、时间、同 UID 的 MSF 闹钟、临时白名单、锁事件以及重置边界的时间窗，运行 `python3 vendor/xiaomi/vermeer/scripts/msf_locks.py < battery`。工具按 UID 和标签配对，列出持锁时间、获取锁前一秒内最近的 MSF 唤醒闹钟间隔和白名单结束后的持锁时长。只在私有目录保留原始历史。与测试前后 dumpsys alarm、dumpsys power 的 MSF 记录和 K70Wake 对照。历史记录可能合并或丢失锁事件，不能据此判定应用内部使用的超时参数。
+
+### DDR 投票快照
+
+在 Vermeer 调试版上用已有授权单次读取 `cat /sys/kernel/debug/qcom_stats/drvs_ddr_votes`，在同次启动的拔线窗口前后分别保存标准输出为 before.votes 和 after.votes。只在清醒时采样。0400 文件每次完整读取通过 QMP 请求 AOP 更新投票快照，不设置频率，不修改投票。缺少 QMP 时不创建文件，表头异常、请求失败或布局变化时丢弃样本。保留原有 vermeer_sleep 和 freqsync 的独立采集流程。
+
+运行 `python3 vendor/xiaomi/vermeer/scripts/ddr_votes.py before.votes after.votes`。先核对启动标识。工具检查计数器递增、表偏移和 20 个槽位，按原字比较。槽位表起点是 DDR 偏移加 8 加模式数乘 16。19 项时为 0x1f0，末槽在 0x23c。raw 保留全部位，high14 和 low14 分别为位 27 至 14 和位 13 至 0。两个特殊值只标 sentinel。尚未验证槽位归属和单位。清醒快照不能证明挂起期间谁阻止了 DDR 低功耗。
+
+### 对照电源服务与电话日志
+
+若电池历史漏记 MSF 锁，可用 `python3 vendor/xiaomi/vermeer/scripts/msf_locks.py --power after.msf < battery.window`。after.msf 取自同次启动的 dumpsys power，包含 QQ 的 ACQ 和 REL 行。选择时间递增、无重置的同一年电池历史窗口，覆盖完整锁周期。此模式仅用电源历史配对窗口内的锁，用电池历史关联闹钟和临时白名单。分别查看 kernel、Alarm 和 MsgPush。
+
+wake_sources.py 的 QCRIL 输出中，held_s 从首次可见申请起算，last_s 从最后可见申请起算。pending_at_release 是释放时输入日志中尚未配对应答的请求数。since_response_ms 表示最后一次申请后可见的最近配对应答到释放的间隔。请求按日志窗口统计，无法直接对应锁对象或服务内部计数。结合电源历史检查截断，不能仅凭接近 60 秒就确认超时分支。
+
+### 挂起与恢复的 DDR 投票
+
+仅 Vermeer 调试版且内建 QCOM_STATS、映射和 QMP 可用时启用。在同次启动、完整拔线窗口中保留 PM 入口和出口、K70DRV、K70FastMC、K70PM、Abort、KiwiFast、KiwiReject、K70Wake 和 WLAN triggered wakeup。采集时勿过滤掉 PM 边界。在仓库根运行以下命令，原始输入仅保存在私有目录。
+
+```sh
+s=vendor/xiaomi/vermeer/scripts
+python3 "$s/suspend_votes.py" < window
+python3 "$s/qcril_locks.py" after.telephony after.power
+python3 "$s/msf_locks.py" --power after.msf --kernel window < battery.window
+```
+
+K70DRV 的 late 与 early 通过独立 seq 配对。每行 words 包含 20 个连续的八位十六进制原字，从 DRV 0 到 19。脚本固定显示 2、5、8 和所有变化项。括号中为 high14 和 low14，特殊值单列。counter 和 ticks 以 19.2 MHz 计，分别表示读取结束时刻和查询用时。interval_ticks 包含挂起与恢复开销。handoff 只表示本轮有 MC0 交接和 idle 标记。结合 APSS、AOSS、DDR 计数和唤醒原因判断实际驻留。失败回滚、缺行、偏移变化和查询错误不能用于推断睡眠投票。设备在进入 late 前拒绝挂起时可完全没有快照。不要把槽位编号直接映射到某个 RSC 的局部 drv-id。
+
+KiwiFast 的 host_err 是转成 -EAGAIN 前的错误码。gate 区分 disable_pc 和 validate，KiwiReject 记录限速后的拒绝阶段和原始返回值。对照同一轮的 prepare、suspend、finish 及 Abort，避免把未到达总线的失败计入 M3。
+
+after.telephony 使用同次启动的带日期 logcat -v time，保留 invokeOemRilRequestRaw 与 oemHookRawResponse 的序号、槽位、长度和错误码。after.power 使用 dumpsys power 中 QcrilOemhookMsgTunnel 的 ACQ 和 REL 行。选择同年、无时钟跳变的单次启动窗口。脚本输出至少一秒的可配对锁、重叠申请与未配对应答的请求。pending_at_release 按日志全局计算，指向候选请求，无法证明基带丢包或服务内部计数。序号会复用，不要固定筛选 1109。
+
+MSF 的 --kernel 使用同一短时间窗，默认 UTC+8，可用 --offset-minutes 调整。仅将锁前 500 毫秒内同一轮能唯一匹配数据头的 TCP 单播系统唤醒列为候选。归属还需与连接事件和套接字快照交叉验证。
+
+### MC0 峰值来源与换算
+
+在调试版保留连续单次启动的内核窗口，沿用上节命令。增加 K70MCSource、K70MCScale、K70RSC、K70Vote 和 K70TCS。通过 PM 入口和出口划分轮次。K70DRV 的 seq 与 TCS 的 seq 各自递增。不要直接按序号相等关联。wake_match 和 sleep_match 的两个字符依次表示 late 和 early，Y 表示屏蔽 COMMIT 和保留位后 VALID、X、Y 均匹配。回滚中也可采到快照，需另看 APSS 驻留。
+
+K70RSC 提供控制器设备名、局部 DRV 编号和 MC0 地址。与设备树的 apps_rsc 和 hlos 连接一起核对。K70MCSource 给出最近一次 EBI 聚合时包含 WAKE 的最大峰值请求，tag=0 包括所有常规桶，tag=3 包括 AMC 和 WAKE。ties 为并列最大请求数，初始带宽、并列、无票或更新未提交时不能唯一归属。K70MCScale 在保底处理前记录 AMC、WAKE、睡眠的 X/Y 和换算参数。按下式复核峰值，每次除法向下取整，正数小于除数时保留 1。
+
+```text
+aggregate_peak = bcm_div(peak * width, bus)
+wake_y = bcm_div(aggregate_peak * scale, unit)
+```
+
+总线通道数参与平均带宽 X 的换算。峰值 Y 仅除以单通道总线宽度。consistent=1 表示关联的编号、两端样本、有效唤醒命令、峰值来源和换算结果一致。仍需查看设备名和对应 OPP 表。若出现 24091000.pmu 和峰值 2086000，可与 LLCC BWMON 最低档对照。该诊断无法直接测量睡眠期间的总线频率。
+
+### 电话与 QQ 关联回放
+
+同一次启动尽早保存电话日志，避免环形缓冲区覆盖。除原有请求与应答元数据，保留 QcrilOemhookMsgTunnel 的 oemHookRawRequest remote error serial、WAKE_LOCK_TIMEOUT 和 at TIMEOUT, reset! 标记。不要保存 OEM 报文正文。qcril_locks.py 还检查同槽一秒内连续 20、62、38、36、20 字节请求，跟踪末笔直到日志结束。no_response_in_log 只说明本段未配对。超时标记依赖系统 APK 的调试日志开关，未输出时不能判定没有发生超时。
+
+```sh
+python3 vendor/xiaomi/vermeer/scripts/msf_locks.py --power after.msf --kernel window \
+    --network after.network --packages after.packages < battery.window
+```
+
+after.network 取同窗口的 connmetrics WakeupEvent，after.packages 取同次启动的 pm list packages -U。对照 TCP 唤醒前后 500 毫秒的协议、端口、地址族和 UID。qq_single 表示一个匹配事件，qq_multiple 表示多个事件均指向 QQ 独占的 UID。共享 UID、重叠窗口或其他应用标为 ambiguous_or_other。none 表示缺少匹配，不能根据端口推断应用。连接事件关联也不能单独证明应用因该包持锁。
+
+## s2idle 电源域与收包关联
+
+保留完整的 PM 入口和出口，用 suspend_votes.py 回放。K70Boundary 在 QMP 查询前读取 AOSS 的计数和累计 ticks。K70Domain 按 enabled、corner、active_corner、子域计数列出 CX、CX_AO 和启用中的其他域。full=1 表示缓冲区已满。late 和 early 包括回滚路径，不能据此证明驻留。按同一轮的 K70ARC、K70Fabric、K70CN0、K70Vote 和 K70Extra 区分软件请求、下限与实际命令。
+
+KiwiFast 的 noirq=m3_idle 表示 M3 复查未通过，noirq=host 表示主机回调返回错误。KiwiRX 的 thread 是接收队列索引，queued 来自拒绝判断使用的同一次读数。限速可能导致缺行。
+
+调试版在恢复早期开放一秒的 TCP 8080 和 443 观察窗口，每轮最多八条 K70TCP，其中 443 最多四条。记录套接字 UID、标志、负载长度、服务端口、DRV 轮次和启动后毫秒数，不记录通信正文和地址。msf_locks.py 使用 --kernel 和 --packages 按同一轮的端口、标志、长度匹配，不输出 UID。共享 UID、合并收包、日志缺失和相同长度的其他连接都会影响归属判断。QCRIL 报告的 pending20 为槽位和序号，age_ms 从请求算到释放。request_delta_from_60s_ms 是末次请求至释放的间隔减去 60000 毫秒，不能替代超时回调证据。
+
+K70Links 分别读取 CX、CX_AO、MMCX 及对应 AO 域的直接子域和设备。refs 来自 sd_count，on 为瞬时状态，rpm 和 use 分别为设备的 runtime_status 枚举值与 usage_count。逐域尝试加锁，unavailable 表示跳过，full=1 表示可能截断。子域状态与父域计数没有原子一致性保证。
+
+K70ARCSource 按 K70TCS 序号列出最后一次缓存写入设备与累计更新次数。active=1 表示活动请求覆盖了 wake 值。pair 的 absent、partial、equal、transition 分别表示未命中、未初始化完整、两值相等和两值不同。slots 是已记录的睡眠和唤醒命令数。复用、失败和溢出分别核对 dirty、ret 和 overflow。设备名最多显示 23 字节。驱动缓存和 APPS 命令都不能证明物理电压。
+
+suspend_votes.py 对 20 个槽比较有效 MC0 命令的 VALID、X 和 Y 字段，保留所有变化及稳定非零的非哨兵字。候选可能重名，不能只凭数值给远端 DRV 命名。subsystem 取同次 PM 入口和出口，时间范围比 late/early 略长。
+
+qcril_locks.py 的 object 行需要 PowerManagerService 带 lock 编号的申请和释放日志。nearby_slots 是末次申请前 10 毫秒出现的请求槽位，outstanding20 汇总释放时仍缺回复的 20 字节请求。delta60_ms 从同一对象末次申请计算。若电池历史跨启动且无法截取本轮，用同一次启动的 power 记录回放持锁，放弃闹钟和临时白名单关联。
+
+```sh
+python3 "$s/msf_locks.py" --power after.msf --kernel window --packages after.packages </dev/null
+```
+
+### 显示电源域和唤醒时序
+
+调试版在 s2idle 的同步路径输出 K70SyncPD。check 给出关断判断前的子域引用、已挂起设备数、总设备数与常开标志，reject 包含回调错误，off 表示软件状态已更新，resume 表示恢复检查入口。K70MDSS 记录显示设备 noirq 回调返回值及唤醒路径。缺行时检查本轮是否提前中止或绕过该回调。
+
+K70GDSC 复用 mdss_gdsc 原有 CFG_GDSCR 读取。确认关断需 target=off、ret=0、up=0、down=1。读取失败、两位同时置位或没有轮询时不能断言硬件已关断。down_then_up 仅表明看到关断后又看到上电，不能确定关断持续时间。suspend_votes.py 在同轮报告 drv2_boundary 与 DDR 计数、驻留增量和中止标记，两个边界之间没有轮询 DRV。
+
+保留 KiwiRX0 至 KiwiRX5 和 KiwiRXNext，按线程号与 pending_ns 配对。enq_ns 和 deq_ns 是对应线程最近一次入队批次与成功出队的观察时间。next_dequeue_us 是采样到后续出队的间隔，不等于单个包的排队时间。并发、清队列、重复采样或限速都可能影响配对。
+
+K70Wake 和 K70TCP 用同一启动时钟。msf_locks.py 对带时间的记录只接受同轮、同端口、标志和负载长度匹配且相差 0 至 1000 毫秒的收包。preceding_qq_tcp 记录持锁前 15 秒内最近一次 QQ 候选，candidates_15s 为候选数。时间相邻不能证明触发关系。
+
+qcril_locks.py 读取同次启动的电话元数据和锁记录。保留 onHookSend 的 msg_id、phoneId、请求长度、序号、响应和超时标记，勿保存报文正文。request20 追踪所有 20 字节请求，序号可随启动改变。nearby_msg_id 要求同卡槽前 10 毫秒仅一条候选。prior_deadline_delta_ms 等于当前事件距同对象上次申请的间隔减去 60000 毫秒。负值仅表示在假定截止点之前，timeout_marker 表示存在服务日志，不能单凭时间推算内部定时器动作。
+
+### RPMh 命令槽与唤醒归属
+
+调试版在 APPS 控制器刷新成功时及恢复后读取四组 BCM 的睡眠和唤醒槽，K70Slot 用 K70TCS 序号配对。wake=0 表示睡眠命令。两次地址、数据、使能与软件记录一致时，suspend_votes.py 才检查 CMD_STATUS 的 bit 8 和 bit 16。issue_edge 和 completion_edge 表示对应位从 0 变为 1。复用的旧位、被改写的槽、恢复时已清零的状态均不能证明本轮命令是否执行，也不能代表整个驻留期间的 DRV 2 票值。
+
+K70Boundary 记录同一 AOSS 计数快照的进入、退出和当前计时器值。对照 K70XO 和 K70ARCSource 观察软件请求。Vermeer 的 qcom,rpmh-stats 布局没有附加 client_votes，不能从相邻内存推断 AOSS 限制来源。
+
+K70Timer 在 s2idle 期间限速记录 timerfd 触发时的创建进程、设置进程、设置者 UID 和 cookie。K70Alarm 报告本轮最早的闹钟与距触发的微秒数。source=timerfd 时按 cookie 对照，其他来源保留未知。setter 是进程号，重设和日志丢失可能影响匹配。系统服务代应用设置定时器时需进一步对照框架闹钟历史。K70Touch 标记 IRQ、输入同步、锁存手势和按键，不记录坐标。事件编号按本次启动核实。K70LinkFail 仅解码 PCIe 交接已有读数，-1 表示读数不可用。
+
+同一次启动且电话日志有连续重叠时使用下列命令。near_60s_tail 表示五连末笔仍未应答时，存在距末次申请约 60 秒的锁释放。锁与请求的关系仍需服务日志确认。msf_locks.py 单列 unconfirmed_mode 收包，排除在 QQ 持锁前的系统唤醒候选之外。
+
+```sh
+python3 "$s/qcril_locks.py" --before base.telephony after.telephony after.power
+python3 "$s/suspend_votes.py" <window
+```
+
+### 睡眠退出与 DDR 数据核对
+
+K70TCSClock 在同次 machine_suspend 内核对 entry、flush、exit 与恢复后 post，计数频率为 19.2 MHz。paired=0 表示缺少匹配刷新或退出边界。K70SlotExit 在退出时读回，按 seq、BCM、wake 与 K70Slot 对照。new_at_exit 和 new_after_exit 屏蔽其他位后分别给出两个区间的新增发出位和完成位。退出前清零、状态复用或硬件未实现该状态位时都可能始终读零，不能据此判定执行失败。回滚路径也可能有样本。
+
+K70DDRTable 在 late 与 early 的 QMP 请求前核对 MSG RAM 的目录、表头与范围。stable 只校验目录与表长，不能证明所有字段原子更新。lpm 与 freq 为对应类型的计数及原始 ticks 总和，类型 2 不计入。零增量不能排除固件只在显式同步后更新。
+
+KiwiInitial 的 set 和 clear 是标志更新后的限速记录。noirq 的 begin、check 和 ns 分别在主机回调入口、HIF 返回后与目标检查后采集。按启动时钟比较最近标记与检查窗口，缺失标记或不同 CPU 的并发会限制归因。RX 采样可能漏掉入队和采样之间已取走的项。
+
+熄屏前后各取一次同次启动的 ps -A -o PID,UID,NAME，保留熄屏前 dumpsys alarm 的唤醒闹钟行。输入内核日志限定为本轮，确认 event4 对应 Goodix 后再解释输入事件。
+
+```sh
+python3 "$s/vermeer_wakes.py" window base.ps after.ps --alarms base.alarmmeta
+python3 "$s/suspend_votes.py" <window
+```
+
+vermeer_wakes.py 比较两次进程名与 UID。deadline_candidate 只在 system_server 目标时刻与预采集的唤醒闹钟相差不超过 5 毫秒时列候选。后续新建、取消或批处理均会影响匹配。clock=1 的单调时钟不计睡眠，observed_gap_ms 是启动时钟上的可见间隔。K70Timer 的 arm、armed_ms、delay_ms、interval_ms 给出最近成功设置序号、设置时刻、首次剩余时间和周期。QQ 的 qq_to_release_ms 从最近的匹配收包候选对应的唤醒算至释放，不等同于持锁时间。QCRIL 的 first_delta_ms 和 last_delta_ms 分别以同一锁对象在 20 字节请求待应答期间的首次与末次可见申请为基准。两种推算均不等同于服务内部回调证据。

@@ -317,6 +317,32 @@ grep ' debugfs ' /proc/mounts
 cat /sys/kernel/debug/qcom_stats/vermeer_sleep
 ```
 
+需要核对 DDR 投票时，在清醒状态单独读取调试版的 `/sys/kernel/debug/qcom_stats/drvs_ddr_votes`。读取会向 AOP 请求一次快照。不要在挂起过程中轮询。见[20 个 DRV 槽位的采集和比较](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#ddr-投票快照)。
+
+Vermeer 调试版还在 s2idle 的 suspend_late 和 resume_early 各请求一次 DDR 投票，保留完整的 `PM: suspend entry` 到 `PM: suspend exit` 内核日志。用 [suspend_votes.py](vendor/xiaomi/vermeer/scripts/suspend_votes.py) 配对 `K70DRV`。请求可能影响时序，挂起失败回滚也可能产生恢复快照。见[采集和解释方法](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#挂起与恢复的-ddr-投票)。
+
+v34 调试版可在同一启动的清醒测试窗口前后各读取一次 `ddr_stats`，随后保存同目录的 `vermeer_sleep`。保留开机至回插后的完整内核日志。以下命令在仓库根执行，文件名代表同一启动的采集结果。
+
+```bash
+S=vendor/xiaomi/vermeer/scripts
+python3 "$S/vermeer_v34.py" --records before.sleep after.sleep < kernel.log
+python3 "$S/suspend_votes.py" < kernel.log
+python3 "$S/qcril_identity.py" < threadtime.log > request.meta
+python3 "$S/qcril_locks.py" --metadata request.meta radio.log power.log
+```
+
+`K70LPM` 给出 freqsync 前后逐行变化，`K70LPMEdge` 给出未主动同步的边界值。独立 DDR 记录和四行统计都不能单独确认自刷新。USB 状态按最近一次 K70Time 变化归类，缺少初始事件时为 unknown。核对 K70MCAvg、K70MCSource 和 K70MCScale 的更新代次，再比较 MC0 与 DRV 2。K70RSCBind 来自探测期，K70RSCExec 的控制、等待和消息字段只说明配置。issued_complete 的三组发出位与完成位对应进入、退出和恢复后。全零不能排除硬件已清位。KiwiRXPrior 的延迟起点是检测到积压的时刻，前批次执行时间来自调度器累计值。
+
+QCRIL 构造日志使用带日期、PID 和 TID 的 logcat threadtime 格式，保留 MirilMsgTunnelIfaceManager 和 QcrilOemhookMsgTunnel。仅本地处理原日志。`ex_candidate` 按同线程构造、同槽和 100 ms 窗口筛选，依次为 requestId 和 msgId。只有带同一 serial 的明确消息字段才列入 serial_msg_id。deadline_fit_1s 比较释放与首次、末次获取后 60 秒的偏差，需另查超时标记和实际属性值。
+
+分析 RPMh 执行证据时，保留 K70TCSClock、K70SlotExit、K70DDRTable、K70Slot、K70TCS、K70Vote、K70Boundary 和 K70XO。用 suspend_votes.py 核对命令槽状态是否变化。定位熄屏唤醒还需 K70Timer、K70Alarm、K70Touch、K70LinkFail 及完整的 PM 入口和出口。
+
+分析显示域关断时，保留同次挂起的 K70MDSS、K70SyncPD 和 K70GDSC。按[电源域与收包关联](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#s2idle-电源域与收包关联)区分软件状态与硬件完成位。
+
+分析 CX 和 MMCX 引用时请保留 K70Links、K70Domain、K70ARCSource、K70ARC 和 K70Extra。用 [suspend_votes.py](vendor/xiaomi/vermeer/scripts/suspend_votes.py) 读取同轮子域状态、缓存写入者、MC0 命令候选槽和各子系统驻留。
+
+排查 DRV 2 时同时保留 K70RSC、K70MCSource、K70MCScale、K70TCS、K70Vote 和 K70DRV。按[MC0 峰值来源与换算](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#mc0-峰值来源与换算)核对唤醒、睡眠命令以及实际峰值来源。low14 没有直接的 MHz 单位。
+
 若文件不存在，先查版本、调试配置和当前进程的 debugfs 挂载视图。缺失值不能记作零。拔线前后分别保存统计，比较同次启动的计数增量。用 `K70XO` 对照进入 s2idle 时 USB 时钟的 direct、boot_hold 和 incomplete。boot_hold 反映时钟框架的启动引用，不能单凭该标记判定 USB 仍在传输或强制关钟。
 
 DWC3 使用 `dr_mode=otg` 和 `usb-role-switch`，默认角色为 peripheral。GCC 在 Vermeer 上核对内建 DWC3、双角色、角色切换、USB 2.0 高速模式和四路时钟映射。全部匹配后，cfg_noc、core、iface、mock_utmi 由 DWC3 的批量时钟接口管理，GCC 不额外保留这四路启动引用。sleep、XO 和 USB 会话唤醒策略沿用原配置。
@@ -341,6 +367,8 @@ Vermeer 默认内建 `CONFIG_INTERCONNECT_QCOM_BCM_VOTER_VERMEER=y`。`bcm-voter
 在主机上运行 `python3 vendor/xiaomi/vermeer/scripts/suspend_residency.py < dmesg.txt`，输入同一次启动保存的内核日志。脚本配对 `K70PM(pre_suspend)` 和 `K70PM(post_suspend)`，沿用高通统计驱动的 19.2 MHz 计数器换算。各域单独统计有效窗口、进入次数、累计休眠毫秒数和按时长加权的驻留率。计数回退、缺失或超出窗口的异常样本会被排除。窗口含准备、恢复和中止尝试，需结合休眠成功计数和唤醒来源判断。驻留率不能直接换算为耗电量。
 
 ### Wi-Fi 启动与待机
+
+Kiwi 调试版启用 `VERMEER_KIWI_MODE1=1` 时，RX 投递线程在 WoW 握手期间继续收包，在 HIF 挂起前停止。若挂起失败，按[Kiwi 收包时序](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#收包线程与总线挂起)区分线程停止失败和队列仍有数据。
 
 | 对照项 | 常规值 | 核对位置 |
 | --- | --- | --- |
