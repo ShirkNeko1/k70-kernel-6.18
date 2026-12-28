@@ -30,6 +30,14 @@
 
 #include <trace/hooks/fs.h>
 
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+#define CREATE_TRACE_POINTS
+#include <trace/events/vermeer_timerfd.h>
+#undef CREATE_TRACE_POINTS
+
+static atomic64_t vermeer_timerfd_seq = ATOMIC64_INIT(0);
+#endif
+
 struct timerfd_ctx {
 	union {
 		struct hrtimer tmr;
@@ -46,6 +54,13 @@ struct timerfd_ctx {
 	struct list_head clist;
 	spinlock_t cancel_lock;
 	bool might_cancel;
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	/* Keep attribution across fd passing and tracing started after settime. */
+	u64 cookie;
+	pid_t creator;
+	pid_t setter;
+	int setter_fd;
+#endif
 };
 
 static LIST_HEAD(cancel_list);
@@ -69,7 +84,16 @@ static void timerfd_triggered(struct timerfd_ctx *ctx)
 	spin_lock_irqsave(&ctx->wqh.lock, flags);
 	ctx->expired = 1;
 	ctx->ticks++;
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	trace_vermeer_timerfd("fire", ctx->cookie, ctx->clockid, ctx->creator,
+			      ctx->setter, ctx->setter_fd, ctx->ticks, ctx->tintv);
+#endif
 	wake_up_locked_poll(&ctx->wqh, EPOLLIN);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	/* Bracket synchronous epoll wakeup_source_activate on this CPU. */
+	trace_vermeer_timerfd("notified", ctx->cookie, ctx->clockid, ctx->creator,
+			      ctx->setter, ctx->setter_fd, ctx->ticks, ctx->tintv);
+#endif
 	spin_unlock_irqrestore(&ctx->wqh.lock, flags);
 }
 
@@ -108,7 +132,17 @@ void timerfd_clock_was_set(void)
 		if (ctx->moffs != moffs) {
 			ctx->moffs = KTIME_MAX;
 			ctx->ticks++;
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+			trace_vermeer_timerfd("clock_change", ctx->cookie, ctx->clockid,
+					      ctx->creator, ctx->setter, ctx->setter_fd,
+					      ctx->ticks, ctx->tintv);
+#endif
 			wake_up_locked_poll(&ctx->wqh, EPOLLIN);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+			trace_vermeer_timerfd("notified", ctx->cookie, ctx->clockid,
+					      ctx->creator, ctx->setter, ctx->setter_fd,
+					      ctx->ticks, ctx->tintv);
+#endif
 		}
 		spin_unlock_irqrestore(&ctx->wqh.lock, flags);
 	}
@@ -283,6 +317,11 @@ static ssize_t timerfd_read_iter(struct kiocb *iocb, struct iov_iter *to)
 	 * reevaluate anyway.
 	 */
 	if (timerfd_canceled(ctx)) {
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+		trace_vermeer_timerfd("consume_cancel", ctx->cookie, ctx->clockid,
+				      ctx->creator, ctx->setter, ctx->setter_fd,
+				      ctx->ticks, ctx->tintv);
+#endif
 		ctx->ticks = 0;
 		ctx->expired = 0;
 		res = -ECANCELED;
@@ -308,6 +347,10 @@ static ssize_t timerfd_read_iter(struct kiocb *iocb, struct iov_iter *to)
 				hrtimer_restart(&ctx->t.tmr);
 			}
 		}
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+		trace_vermeer_timerfd("consume", ctx->cookie, ctx->clockid, ctx->creator,
+				      ctx->setter, ctx->setter_fd, ticks, ctx->tintv);
+#endif
 		ctx->expired = 0;
 		ctx->ticks = 0;
 	}
@@ -424,6 +467,10 @@ SYSCALL_DEFINE2(timerfd_create, int, clockid, int, flags)
 	init_waitqueue_head(&ctx->wqh);
 	spin_lock_init(&ctx->cancel_lock);
 	ctx->clockid = clockid;
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	ctx->cookie = atomic64_inc_return(&vermeer_timerfd_seq);
+	ctx->creator = current->tgid;
+#endif
 
 	if (isalarm(ctx))
 		alarm_init(&ctx->t.alarm,
@@ -523,6 +570,14 @@ static int do_timerfd_settime(int ufd, int flags,
 	 * Re-program the timer to the new value ...
 	 */
 	ret = timerfd_setup(ctx, flags, new);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	ctx->setter = current->tgid;
+	ctx->setter_fd = ufd;
+	trace_vermeer_timerfd(ret ? "cancel" :
+			      flags & TFD_TIMER_ABSTIME ? "absolute" : "relative",
+			      ctx->cookie, ctx->clockid, ctx->creator, ctx->setter,
+			      ufd, timespec64_to_ktime(new->it_value), ctx->tintv);
+#endif
 
 	spin_unlock_irq(&ctx->wqh.lock);
 	return ret;

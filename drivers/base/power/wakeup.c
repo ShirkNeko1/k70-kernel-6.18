@@ -23,6 +23,12 @@
 
 #include "power.h"
 
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+#define CREATE_TRACE_POINTS
+#include <trace/events/vermeer_timerfd_ws.h>
+#undef CREATE_TRACE_POINTS
+#endif
+
 #define list_for_each_entry_rcu_locked(pos, head, member) \
 	list_for_each_entry_rcu(pos, head, member, \
 		srcu_read_lock_held(&wakeup_srcu))
@@ -576,6 +582,10 @@ static void wakeup_source_activate(struct wakeup_source *ws)
 	cec = atomic_inc_return(&combined_event_count);
 
 	trace_wakeup_source_activate(ws->name, cec);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	if (trace_vermeer_timerfd_ws_enabled() && !strcmp(ws->name, "[timerfd]"))
+		trace_vermeer_timerfd_ws(ws->id, true, ws->active_count);
+#endif
 }
 
 /**
@@ -705,6 +715,10 @@ static void wakeup_source_deactivate(struct wakeup_source *ws)
 	 */
 	cec = atomic_add_return(MAX_IN_PROGRESS, &combined_event_count);
 	trace_wakeup_source_deactivate(ws->name, cec);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	if (trace_vermeer_timerfd_ws_enabled() && !strcmp(ws->name, "[timerfd]"))
+		trace_vermeer_timerfd_ws(ws->id, false, ws->active_count);
+#endif
 
 	split_counters(&cnt, &inpr);
 	if (!inpr && waitqueue_active(&wakeup_count_wait_queue))

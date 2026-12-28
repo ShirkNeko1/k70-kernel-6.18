@@ -32,6 +32,9 @@
 
 #define CREATE_TRACE_POINTS
 #include <trace/events/alarmtimer.h>
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+#include <trace/events/vermeer_posix_alarm.h>
+#endif
 
 /**
  * struct alarm_base - Alarm timer bases
@@ -591,6 +594,9 @@ static bool alarm_timer_arm(struct k_itimer *timr, ktime_t expires,
 
 	if (!absolute)
 		expires = ktime_add_safe(expires, base->get_ktime());
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	trace_vermeer_posix_alarm(timr->it_id, timr->it_clock, expires, false, !sigev_none);
+#endif
 	if (sigev_none)
 		alarm->node.expires = expires;
 	else
@@ -668,6 +674,10 @@ static int alarm_timer_create(struct k_itimer *new_timer)
 
 	type = clock2alarm(new_timer->it_clock);
 	alarm_init(&new_timer->it.alarm.alarmtimer, type, alarm_handle_timer);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	trace_vermeer_posix_alarm(new_timer->it_id, new_timer->it_clock, 0, true,
+				  new_timer->it_sigev_notify != SIGEV_NONE);
+#endif
 	return 0;
 }
 
