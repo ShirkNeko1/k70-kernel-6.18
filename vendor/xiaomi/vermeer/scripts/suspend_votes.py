@@ -279,6 +279,20 @@ def summarize(block):
         yield 'no_drv_pair'
         return
     matches = [ROW.search(line.rstrip()) for line in rows]
+    passive = re.search(r'K70DRV: seq=(\d+) phase=late passive=1$', rows[0].rstrip())
+    if passive and len(matches) == 2 and matches[1]:
+        early = matches[1]
+        if (early[2] != 'early' or passive[1] != early[1]
+                or int(early[5], 16) not in range(0xd0, 0x201, 16)):
+            yield 'invalid_drv_pair'
+            return
+        yield f'seq={early[1]} late=passive early_query_ticks={early[4]}'
+        yield from mc_evidence(block, [early])
+        for i in range(20):
+            value = int(early[6][8*i:8*i+8], 16)
+            if value or i in (2, 5, 8):
+                yield f'  drv={i} early={decode(value)}'
+        return
     if len(matches) != 2 or not all(matches):
         yield 'incomplete_drv_pair errors=' + ','.join(re.findall(r' err=(-?\d+)', ' '.join(rows)))
         return

@@ -253,6 +253,11 @@ void vermeer_snapshot_votes(struct vermeer_votes *v, bool resume)
 	WRITE_ONCE(tcp_until, jiffies + HZ);
 	atomic_set(&tcp_budget, resume ? 8 : 0);
 #endif
+	/* Don't ring the AOP mailbox on the way into DDR collapse. */
+	if (!resume) {
+		pr_info("K70DRV: seq=%u phase=late passive=1\n", v->seq);
+		return;
+	}
 	start = arch_timer_read_counter();
 	off = read_votes(v, words, phase);
 	end = arch_timer_read_counter();

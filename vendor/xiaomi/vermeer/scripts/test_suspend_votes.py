@@ -9,6 +9,13 @@ LOG = f'PM: suspend entry (s2idle)\n{LATE}\n{EARLY}\nK70FastMC: seq=5 handoff=1 
 
 
 class SuspendVotes(unittest.TestCase):
+    def test_passive_late(self):
+        log = LOG.replace(LATE, 'K70DRV: seq=7 phase=late passive=1')
+        rows = list(report(log))
+        self.assertIn('late=passive', rows[1])
+        self.assertIn('drv=2 early=', rows[2])
+        self.assertIn('invalid_drv_pair', list(report(log.replace('7 phase=late', '8 phase=late'))))
+
     def test_all_slots(self):
         rows = list(report(LOG))
         self.assertIn('state=handoff', rows[1])
