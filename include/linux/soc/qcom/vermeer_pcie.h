@@ -16,6 +16,7 @@ struct pwrseq_desc;
 int vermeer_pcie_l1ss(struct pci_dev *dev, bool enable);
 int vermeer_drv_prepare(u32 *ticket);
 u32 vermeer_drv_request(void);
+int vermeer_drv_wow_gate(bool after_ack);
 void vermeer_drv_ack(u32 ticket, u32 flags);
 int vermeer_drv_validate(u32 ticket, bool arm);
 void vermeer_drv_finish(u32 ticket);

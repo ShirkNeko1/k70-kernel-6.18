@@ -18,6 +18,9 @@
  */
 
 #include <vermeer_wow_trace.h>
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI)
+#include <linux/soc/qcom/vermeer_pcie.h>
+#endif
 #include <linux/platform_device.h>
 #include <linux/pci.h>
 #include "cds_api.h"
@@ -1375,6 +1378,15 @@ static int __wlan_hdd_bus_suspend(struct wow_enable_params wow_params,
 		goto resume_dp;
 	}
 
+#ifdef VERMEER_KIWI_LATE_RX_SUSPEND
+	if (type == QDF_SYSTEM_SUSPEND && !pmo_params.is_unit_test) {
+		err = vermeer_drv_wow_gate(false);
+		if (err) {
+			vermeer_wow_stage("reject_rc_pre", type, err, 0);
+			goto late_hif_resume;
+		}
+	}
+#endif
 	status = ucfg_pmo_psoc_bus_suspend_req(hdd_ctx->psoc,
 					       type,
 					       &pmo_params);
@@ -1386,6 +1398,14 @@ static int __wlan_hdd_bus_suspend(struct wow_enable_params wow_params,
 	}
 
 #ifdef VERMEER_KIWI_LATE_RX_SUSPEND
+	if (type == QDF_SYSTEM_SUSPEND && !pmo_params.is_unit_test) {
+		err = vermeer_drv_wow_gate(true);
+		if (err) {
+			vermeer_wow_stage("reject_rc_ack", type, err, 0);
+			goto resume_pmo;
+		}
+	}
+
 	/*
 	 * Park before HIF suspend. A later arrival must still fail the final
 	 * cdp_rx_get_pending() check and unwind through resume_txrx.

@@ -46,7 +46,7 @@ static char logline[512], failure[512];
 #define pr_info(fmt, ...) snprintf(strstr(fmt, "K70LinkFail:") ? failure : logline, \
                                    sizeof(logline), fmt, ##__VA_ARGS__)
 static u32 generation, session, serial, ticket;
-static bool acknowledged, armed, enable_first, probe_only, fast_asleep;
+static bool acknowledged, armed, wake_seen, enable_first, probe_only, fast_asleep;
 static bool keep_clocks;
 static unsigned int keep_mask, keep_requested, votes_kept;
 #define BIT(i) (1u << (i))
@@ -125,6 +125,15 @@ int main(void) {
     channel = 0;
     assert(vermeer_drv_prepare(&id) == -EAGAIN);
     channel = 1;
+    assert(!vermeer_drv_wow_gate(false) && !vermeer_drv_wow_gate(true));
+    assert(!vermeer_drv_prepare(&id) && !vermeer_drv_wow_gate(false));
+    wake_at = 0;
+    vermeer_drv_ack(id, 0x70);
+    wake_at = -1;
+    vermeer_drv_ack(id, 0x70);
+    assert(vermeer_drv_wow_gate(true) == -EAGAIN);
+    assert(vermeer_drv_validate(id, true) == -EAGAIN);
+    vermeer_drv_finish(id);
     assert(!vermeer_drv_prepare(&id) && id && vermeer_drv_request() == id);
     assert(vermeer_drv_prepare(&id) == -EAGAIN);
     vermeer_drv_ack(id + 1, 0x70);
@@ -395,6 +404,8 @@ class FastPM(unittest.TestCase):
         park = hdd.index('dp_rx_suspend_after_wow(dp_soc)', wow)
         hif = hdd.index('hif_bus_suspend(hif_ctx)', wow)
         pending = hdd.index('pending = cdp_rx_get_pending(', hif)
+        self.assertIn('goto late_hif_resume;', hdd[hdd.index('vermeer_drv_wow_gate(false)', start):wow])
+        self.assertIn('goto resume_pmo;', hdd[hdd.index('vermeer_drv_wow_gate(true)', wow):park])
         self.assertLess(park, hif)
         self.assertIn('goto resume_pmo;', hdd[park:hif])
         self.assertIn('goto resume_txrx;', hdd[pending:hdd.index('ucfg_dp_dal_notify_suspend', pending)])

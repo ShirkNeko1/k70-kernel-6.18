@@ -79,7 +79,7 @@ static bool pending;
 static bool verified;
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
 static u32 generation, session, serial, ticket;
-static bool acknowledged, armed;
+static bool acknowledged, armed, wake_seen;
 static bool fast_asleep;
 static bool enable_first, probe_only;
 static bool keep_clocks;
@@ -292,9 +292,25 @@ bool vermeer_pcie_clocks_restored(void)
  */
 static bool drv_current(u32 id)
 {
-	return id && id == ticket && session == generation && channel &&
-	       !fault && !owner && !once && auto_handoff && !pm_wakeup_pending();
+	if (!id || id != ticket || session != generation || !channel ||
+	    fault || owner || once || !auto_handoff)
+		return false;
+
+	/* The PM event check can disable itself on the first hit. */
+	if (!wake_seen && pm_wakeup_pending())
+		wake_seen = true;
+	return !wake_seen;
 }
+
+/* Only gate an active RC0 transaction. HDD owns the PMO unwind. */
+int vermeer_drv_wow_gate(bool after_ack)
+{
+	guard(mutex)(&drv_lock);
+	if (ticket && (!drv_current(ticket) || acknowledged != after_ack))
+		return -EAGAIN;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(vermeer_drv_wow_gate);
 
 int vermeer_drv_prepare(u32 *id)
 {
@@ -314,6 +330,7 @@ int vermeer_drv_prepare(u32 *id)
 	session = generation;
 	ticket = ++serial ?: ++serial;
 	*id = ticket;
+	wake_seen = false;
 	acknowledged = false;
 	return 0;
 }
