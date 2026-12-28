@@ -1,0 +1,169 @@
+# SPDX-License-Identifier: GPL-2.0-only
+import unittest
+
+from suspend_votes import report
+
+LATE = 'K70DRV: seq=7 phase=late counter=1 ticks=1 off=0x1f0 words=' + '00000000' * 20
+EARLY = LATE.replace('late', 'early').replace('counter=1', 'counter=3')[:-8] + 'deaddead'
+LOG = f'PM: suspend entry (s2idle)\n{LATE}\n{EARLY}\nK70FastMC: seq=5 handoff=1 idle=1\nPM: suspend exit'
+
+
+class SuspendVotes(unittest.TestCase):
+    def test_all_slots(self):
+        rows = list(report(LOG))
+        self.assertIn('state=handoff', rows[1])
+        self.assertEqual([r.split()[0] for r in rows[2:]], ['drv=2', 'drv=5', 'drv=8', 'drv=19'])
+        self.assertIn('sentinel', rows[-1])
+
+    def test_invalid(self):
+        for bad in (EARLY[:-1], EARLY.replace('seq=7', 'seq=8'), EARLY.replace('1f0', '200'),
+                    EARLY.replace('counter=3', 'counter=1'), 'K70DRV: seq=7 phase=early err=-110',
+                    'PM: suspend exit\nPM: suspend entry\n' + EARLY, EARLY + '\n' + EARLY):
+            self.assertNotIn('drv=2', ' '.join(report(LOG.replace(EARLY, bad))))
+
+    def test_no_handoff(self):
+        self.assertIn('state=unknown', ' '.join(report(LOG.replace('idle=1', 'idle=0'))))
+
+    def test_unwind(self):
+        text = LOG.replace('K70FastMC:', 'Abort:').replace(LATE, 'KiwiFast 2 host_err=-16\n' + LATE)
+        self.assertIn('state=abort', ' '.join(report(text)))
+        self.assertIn('host_err=-16', ' '.join(report(text)))
+
+    def test_mc0(self):
+        wake = '00000000' * 2 + '200007c2' + '00000000' * 17
+        text = LOG.replace('00000000' * 20, wake).replace('00000000' * 19 + 'deaddead', wake)
+        text = text.replace('PM: suspend exit', """K70TCS: seq=45 dirty=1 ret=0
+K70RSC: seq=45 id=2 dev=17a00000.rsc mc_addr=0x50000
+K70Vote: seq=45 bcm=MC0 addr=1 sleep=0x40000000 n=1 at=3/0 wake=0x600007c2 n=1 at=5/0 ret=0
+K70MCSource: dev=pmu tag=0x3 avg=0 peak=2086000 ties=1 init=0 updates=9 voted=9 votes=8
+K70MCScale: peak=2086000 width=4 bus=4 channels=4 scale=1000 unit=1050000 amc=0/1986 wake=0/1986 sleep_raw=0/0
+PM: suspend exit""")
+        result = ' '.join(report(text))
+        self.assertIn('mc0_wake_candidates_late=2', result)
+        self.assertNotIn('mc0_sleep_candidates', result)
+        self.assertIn('wake_match=YY sleep_match=NN', result)
+        self.assertIn('calculated_y=1986 wake_y=1986 consistent=1', result)
+        for old, new in [('ties=1', 'ties=2'), ('voted=9', 'voted=8'), ('id=2', 'id=0'),
+                         ('unit=1050000', 'unit=0'), ('seq=45 id', 'seq=46 id'),
+                         ('ret=0', 'ret=-1'), ('0x600007c2', '0x400007c2')]:
+            self.assertNotIn('consistent=1', ' '.join(report(text.replace(old, new))))
+
+    def test_boundary(self):
+        a = 'K70Boundary: phase=late type=0x64737863 count=3 ticks=20\n'
+        b = 'K70Boundary: phase=early type=0x64737863 count=4 ticks=40\n'
+        def rows(sample):
+            return list(report(LOG.replace(LATE, sample + LATE)))
+        self.assertIn('  cxsd delta_count=1 delta_ticks=20', rows(a + b))
+        self.assertIn('  cxsd incomplete', rows(a + a + b))
+        self.assertIn('  cxsd counter_reset_or_wrap', rows(a + b.replace('40', '10')))
+        for line in ('KiwiFast 7 noirq=host err=-16', 'KiwiRX thread=1 queued=2 threads=4'):
+            self.assertIn(line, rows(line + '\n'))
+
+    def test_source_context(self):
+        extra = """K70Links: phase=late parent=cx refs=1 children=1 devices=0 full=0 child=mmcx/on:1/refs:1
+K70TCS: seq=5 dirty=0 ret=0
+K70ARCSource: seq=5 rail=cx pair=equal overflow=0
+Abort: Pending Wakeup Sources: [timerfd]
+"""
+        text = LOG.replace(LATE, extra + LATE.replace('00000000', '20000003', 1)).replace(
+            EARLY, EARLY.replace('00000000', '20000003', 1))
+        row = ' '.join(report(text))
+        for key in ('child=mmcx', 'arc=snapshot', 'abort_source=[timerfd]', 'drv=0 20000003'):
+            self.assertIn(key, row)
+        for bad in ('overflow=0', 'ret=0'):
+            self.assertIn('arc=unverified', ' '.join(report(text.replace(bad, bad[:-1]+'1'))))
+
+    def test_hw_completion(self):
+        from suspend_votes import display_steps
+        trace = """K70GDSC: target=off ret=0 cfg=0x8000 up=0 down=1
+K70SyncPD: domain=mdss_gdsc step=off on=0 refs=0 suspended=1 devices=1 always=0 ret=0
+K70GDSC: target=on ret=0 cfg=0x10000 up=1 down=0"""
+        self.assertIn('mdss_hw=down_then_up', list(display_steps(trace))[-1])
+        for bad in (trace.replace('down=1', 'down=0'), trace.replace('ret=0', 'ret=-5'),
+                    trace.replace('up=0', 'up=1')):
+            self.assertIn('inconclusive', list(display_steps(bad))[-1])
+        self.assertIn('unobserved', list(display_steps(trace.splitlines()[1]))[-1])
+
+    def test_rx_delay(self):
+        from suspend_votes import rx_timing
+        sample = 'KiwiRX0 pending_ns=9000 enq_ns=8000 deq_ns=0 queued=1 in=4 out=3 flushed=0\n'
+        drain = 'KiwiRXNext pending_ns=9000 dequeue_ns=12000 left=0\n'
+        self.assertIn('since_last_enqueue_us=1 next_dequeue_us=3 left=0',
+                      next(rx_timing(sample + 'PM: suspend exit\n' + drain)))
+        for bad in ('', drain * 2, drain.replace('12000', '7000')):
+            self.assertIn('unknown', next(rx_timing(sample + bad)))
+
+    def test_ddr_boundary_pair(self):
+        pair = """K70Boundary: phase=late type=0x20726464 count=0 ticks=0
+K70Boundary: phase=early type=0x20726464 count=1 ticks=19200
+"""
+        text = LOG.replace(LATE, pair + LATE)
+        self.assertIn('ddr_entries=1 ddr_ms=1.000', ' '.join(report(text)))
+        self.assertNotIn('drv2_boundary', ' '.join(report(text.replace('phase=early type', 'phase=late type'))))
+
+    def test_slot_evidence(self):
+        from suspend_votes import slot_evidence
+        block = """K70TCS: seq=1 dirty=0 ret=0
+K70Vote: seq=1 bcm=MC0 addr=1 sleep=0x40000000 n=1 at=3/0 wake=0x600007c2 n=1 at=5/0 ret=0
+K70Slot: seq=1 bcm=MC0 wake=0 enabled=1/1 expected=0x50000 addr=0x50000/0x50000 data=0x40000000/0x40000000 status=0/0x10100"""
+        for old, new, expected in [('0/0x10100','0/0x10100','completion_edge'),
+                                   ('0/0x10100','0/0x100','issue_edge'),
+                                   ('0/0x10100','0x10100/0x10100','no_new_evidence'),
+                                   ('enabled=1/1','enabled=1/0','disabled_or_changed'),
+                                   ('addr=0x50000','addr=0x50004','disabled_or_changed'),
+                                   ('dirty=0 ret=0','dirty=0 ret=-1','unverified')]:
+            self.assertIn(expected, next(slot_evidence(block.replace(old, new))))
+
+    def test_alarm_cookie(self):
+        from suspend_votes import wake_context
+        block = """K70Alarm: ms=12 delta_us=40 type=1 source=timerfd cookie=2 setter=22 uid=1000 reject=1
+K70Timer: ms=13 cookie=2 clock=9 creator=23 setter=22 uid=1000 fd=5
+Abort: Pending Wakeup Sources: [timerfd] """
+        self.assertIn('earliest_alarm_fired_cookie=2', ' '.join(wake_context(block)))
+        self.assertNotIn('earliest_alarm_fired', ' '.join(wake_context(block.replace('cookie=2 clock', 'cookie=21 clock'))))
+
+    def test_aoss_clocks(self):
+        from suspend_votes import boundaries
+        sample = """K70Boundary: phase=late type=0x20726464 count=0 ticks=0 entered=0 exited=0 now=1
+K70Boundary: phase=early type=0x20726464 count=1 ticks=7 entered=2 exited=9 now=10
+K70XO: refs=0 incomplete=0"""
+        self.assertIn('timestamps=entry_exit_in_window', ' '.join(boundaries(sample)))
+        self.assertIn('timestamps=invalid', ' '.join(boundaries(sample.replace('now=10', 'now=5'))))
+        self.assertIn('timestamps=no_timestamp', ' '.join(boundaries(
+            sample.replace('entered=2 exited=9', 'entered=0 exited=0'))))
+
+    def test_six_threads(self):
+        from suspend_votes import rx_timing
+        text = ''.join(f'KiwiRX{i} pending_ns=9000 enq_ns=8000 deq_ns=0 queued=1\n'
+                       f'KiwiRXNext pending_ns=9000 dequeue_ns={10000+i*1000} left=0 thread={i}\n'
+                       for i in range(6))
+        rows = list(rx_timing(text))
+        self.assertEqual(len(rows), 6)
+        for i, row in enumerate(rows):
+            self.assertIn(f'rx{i}_pending_ns=', row)
+            self.assertIn(f'next_dequeue_us={i+1} ', row)
+
+    def test_exit_slot(self):
+        from suspend_votes import interval_evidence, slot_evidence
+        block = """K70TCS: seq=1 dirty=1 ret=0
+K70TCSClock: seq=1 paired=1 entry=100 flush=292 exit=19492 post=38692
+K70Vote: seq=1 bcm=MC0 addr=1 sleep=0x40000000 n=1 at=3/0 wake=0x600007c2 n=1 at=5/0 ret=0
+K70SlotExit: seq=1 bcm=MC0 wake=0 enabled=1 addr=0x50000 data=0x40000000 status=0x10100
+K70Slot: seq=1 bcm=MC0 wake=0 enabled=1/1 expected=0x50000 addr=0x50000/0x50000 data=0x40000000/0x40000000 status=0/0"""
+        self.assertIn('flush_to_exit_ms=1.000', next(interval_evidence(block)))
+        self.assertIn('new_at_exit=0x10100', next(slot_evidence(block)))
+        for bad in (block.replace('paired=1', 'paired=0'), block.replace('exit=19492', 'exit=10'),
+                    block.replace('SlotExit: seq=1', 'SlotExit: seq=2')):
+            self.assertNotIn('new_at_exit', ' '.join(slot_evidence(bad)))
+
+    def test_ddr_and_wow(self):
+        from suspend_votes import interval_evidence
+        text = """K70DDRTable: phase=late soc=0x48 ddr=0xb8 modes=19 stable=1 lpm=0/0 freq=10/0 counter=1
+K70DDRTable: phase=early soc=0x48 ddr=0xb8 modes=19 stable=1 lpm=2/31 freq=11/3 counter=19201
+KiwiInitial stage=clear ns=10
+KiwiInitial stage=set ns=1300
+KiwiInitial stage=noirq begin=1000 check=3000 ns=4000 err=-11"""
+        rows = list(interval_evidence(text))
+        self.assertIn('lpm=2/31 freq=1/3', rows[0])
+        self.assertIn('last_marker=set phase=hif', rows[1])
+        self.assertIn('incomplete', next(interval_evidence(text.replace('stable=1', 'stable=0'))))

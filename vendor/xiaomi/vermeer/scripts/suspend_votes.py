@@ -1,0 +1,337 @@
+# SPDX-License-Identifier: GPL-2.0-only
+"""Read one boot's s2idle log. Never pair DRV rows across suspend attempts."""
+import re
+import sys
+
+ROW = re.compile(r'K70DRV: seq=(\d+) phase=(late|early) counter=(\d+) ticks=(\d+) '
+                 r'off=(0x[0-9a-f]+) words=([0-9a-f]{160})$')
+WIFI = re.compile(r'Kiwi(?:Fast \d+ (?:host_err=-?\d+|gate=\w+ err=-?\d+|finish=-\d+)'
+                  r'|Fast \d+ noirq=\w+ err=-?\d+(?: suspended=\d)?|RX thread=\d+ queued=\d+ threads=\d+'
+                  r'|Reject stage=\w+ type=\d+ result=-?\d+)')
+
+
+def decode(word):
+    if word in (0xdeaddead, 0xffffdead):
+        return f'{word:08x}(sentinel)'
+    return f'{word:08x}({(word >> 14) & 0x3fff},{word & 0x3fff})'
+
+
+def bcm_div(value, divisor):
+    # Match bcm-voter.c including the minimum nonzero vote.
+    return max(1, value // divisor) if value else 0
+
+
+def mc_evidence(block, matches):
+    """DRV and RPMh sequences are independent. Join only inside one PM attempt."""
+    votes = re.findall(r'K70Vote: seq=(\d+) bcm=MC0 addr=1 sleep=(0x[\da-f]+) n=1 '
+                       r'at=\d+/\d+ wake=(0x[\da-f]+) n=1 at=\d+/\d+ ret=0\b', block)
+    if len(votes) != 1 or block.count('bcm=MC0 addr=') != 1:
+        return
+    seq, sleep, wake = votes[0]
+    if re.findall(r'K70TCS: seq=(\d+) dirty=\d+ ret=0\b', block) != [seq]:
+        return
+    raw = [int(row[6][16:24], 16) for row in matches]
+    if any(v in (0xffffdead, 0xdeaddead) for v in raw):
+        yield '  mc0=sentinel'
+        return
+    # Ignore COMMIT, retain VALID, X and Y.
+    mask = 0x2fffffff
+    def compare(word):
+        return ''.join('Y' if (v & mask) == (int(word, 16) & mask) else 'N' for v in raw)
+    yield f'  mc0={seq} wake={wake} sleep={sleep} wake_match={compare(wake)} sleep_match={compare(sleep)}'
+    rsc = re.findall(r'K70RSC: seq=(\d+) id=(\d+) dev=(\S+) mc_addr=(0x[\da-f]+)', block)
+    source = re.findall(r'K70MCSource: dev=(\S+) tag=(\S+) avg=(\d+) peak=(\d+) ties=(\d+) '
+                        r'init=(\d+) updates=(\d+) voted=(\d+) votes=(\d+)', block)
+    scale = re.findall(r'K70MCScale: peak=(\d+) width=(\d+) bus=(\d+) channels=(\d+) '
+                       r'scale=(\d+) unit=(\d+) amc=(\d+/\d+) wake=(\d+)/(\d+) '
+                       r'sleep_raw=(\d+/\d+)', block)
+    if not (len(source) == len(scale) == len(rsc) == 1 and rsc[0][0] == seq):
+        return
+    dev, tag, avg, request, ties, init, updates, voted, votes = source[0]
+    peak, width, bus, channels, factor, unit = map(int, scale[0][:6])
+    amc, x, y, original = scale[0][6:]
+    yield (f'  rsc={rsc[0][2]} id={rsc[0][1]} peak_client={dev} tag={tag} '
+           f'request={request} peak={peak} ties={ties} init={init} amc={amc} sleep_raw={original}')
+    if not all((bus, width, channels, factor, unit, int(votes))) or updates != voted:
+        yield '  mc_scale=stale_or_missing'
+        return
+    computed = bcm_div(bcm_div(peak * width, bus) * factor, unit)
+    programmed = int(wake, 16)
+    same_vote = ((programmed >> 14) & 0x3fff, programmed & 0x3fff) == (
+        min(int(x), 0x3fff), min(int(y), 0x3fff))
+    consistent = (same_vote and computed == int(y) and ties == '1' and int(init) < peak
+                  and int(request) == peak and compare(wake) == 'YY' and rsc[0][1] == '2'
+                  and bool(programmed & (1 << 29)))
+    yield (f'  width={width} bus={bus} scale={factor} unit={unit} calculated_y={computed} '
+           f'wake_y={y} consistent={int(consistent)}')
+
+
+def boundaries(block):
+    if 'K70Boundary:' not in block:
+        return
+    for name, code in [('aosd', '64736f61'), ('cxsd', '64737863'), ('ddr', '20726464')]:
+        samples = re.findall(r'K70Boundary: phase=(\w+) type=0x' + code +
+                             r' count=(\d+) ticks=(\d+)', block)
+        if [s[0] for s in samples] != ['late', 'early']:
+            yield f'  {name} incomplete'
+            continue
+        a, b = samples
+        count, ticks = (int(b[i]) - int(a[i]) for i in (1, 2))
+        if min(count, ticks) < 0:
+            yield f'  {name} counter_reset_or_wrap'
+        else:
+            yield f'  {name} delta_count={count} delta_ticks={ticks}'
+        clocks = re.findall(r'K70Boundary: phase=(\w+) type=0x' + code +
+                            r' count=\d+ ticks=\d+ entered=(\d+) exited=(\d+) now=(\d+)', block)
+        if len(clocks) == 2:
+            (_, e0, x0, t0), (_, e1, x1, t1) = clocks
+            e0, x0, t0, e1, x1, t1 = map(int, (e0, x0, t0, e1, x1, t1))
+            if t1 <= t0 or max(e0, x0) > t0 or max(e1, x1) > t1 or e1 < e0 or x1 < x0:
+                state = 'invalid'
+            elif e1 == x1 == 0:
+                state = 'no_timestamp'
+            elif (e0, x0) == (e1, x1):
+                state = 'unchanged'
+            elif t0 <= e1 <= x1 <= t1:
+                state = 'entry_exit_in_window'
+            else:
+                state = 'partial'
+            yield f'  {name} timestamps={state} window_ms={(t1-t0)/19200:.3f}'
+    for refs, incomplete in re.findall(r'K70XO: refs=(\d+) incomplete=(\d+)', block):
+        yield f'  xo_refs={refs} incomplete={incomplete}'
+    for phase, full, domains in re.findall(r'K70Domain: phase=(\w+) full=(\d) (.*)', block):
+        yield f'  {phase} truncated={full} domains={domains}'
+    for name, raw in re.findall(r'K70Vote: seq=\d+ bcm=(\w+) addr=1 sleep=(\w+) n=1 .*? ret=0', block):
+        from rpmh_extra import decode as decode_vote
+        yield f'  {name} sleep={decode_vote("BCM", int(raw, 0))}'
+
+
+def display_steps(block):
+    """Only compare existing completion samples within one PM attempt."""
+    for line in re.findall(r'K70(?:SyncPD|GDSC|MDSS): [^\n]+', block):
+        yield '  ' + line
+    steps = re.findall(r'K70SyncPD: domain=(mdss_gdsc|mmcx|cx) step=off on=0 .*? ret=0\b', block)
+    reads = re.findall(r'K70GDSC: target=(on|off) ret=(-?\d+) cfg=\w+ up=([01]) down=([01])', block)
+    if not reads and 'K70SyncPD:' not in block and 'K70MDSS:' not in block:
+        return
+    state = 'unobserved'
+    if reads:
+        state = 'inconclusive'
+        if len(reads) == block.count('K70GDSC:') and all(r[1] == '0' for r in reads):
+            confirmed = ('off', '0', '0', '1')
+            if confirmed in reads:
+                state = 'down_seen'
+                if ('on', '0', '1', '0') in reads[reads.index(confirmed)+1:]:
+                    state = 'down_then_up'
+    yield f'  mdss_hw={state} software_off_order={",".join(steps) or "none"}'
+
+
+def rx_timing(text):
+    # The first dequeue can follow PM exit. Join by the pending sample time.
+    next_rx = {}
+    for stamp, dequeue, left, thread in re.findall(
+            r'KiwiRXNext pending_ns=(\d+) dequeue_ns=(\d+) left=(\d+)(?: thread=(\d+))?', text):
+        next_rx.setdefault((thread or '0', stamp), []).append((int(dequeue), left))
+    for thread, stamp, enq, deq, queued in re.findall(
+            r'KiwiRX(\d+) pending_ns=(\d+) enq_ns=(\d+) deq_ns=(\d+) queued=(\d+)', text):
+        t = int(stamp)
+        row = f'rx{thread}_pending_ns={stamp} queued={queued}'
+        for key, value in [('enqueue', int(enq)), ('dequeue', int(deq))]:
+            if 0 < value <= t:
+                row += f' since_last_{key}_us={(t-value)//1000}'
+        hits = next_rx.get((thread, stamp), [])
+        if len(hits) == 1 and hits[0][0] >= t:
+            row += f' next_dequeue_us={(hits[0][0]-t)//1000} left={hits[0][1]}'
+        else:
+            row += ' next_dequeue_us=unknown'
+        yield row
+
+
+def machine_clock(block):
+    stamps = re.findall(r'K70TCSClock: seq=(\d+) paired=1 entry=(\d+) flush=(\d+) exit=(\d+) post=(\d+)', block)
+    if len(stamps) != 1 or block.count('K70TCSClock:') != 1:
+        return None
+    seq, *times = stamps[0]
+    a, b, c, d = map(int, times)
+    if (0 < a <= b <= c <= d and block.count('K70TCS:') == 1
+            and re.search(r'K70TCS: seq=' + seq + r' dirty=[01] ret=0\b', block)):
+        return seq, a, b, c, d
+
+
+def interval_evidence(block):
+    clock = machine_clock(block)
+    if clock:
+        seq, a, b, c, d = clock
+        yield (f'  tcs_seq={seq} entry_to_flush_us={(b-a)/19.2:.1f} '
+               f'flush_to_exit_ms={(c-b)/19200:.3f} exit_to_post_ms={(d-c)/19200:.3f}')
+    elif 'K70TCSClock:' in block:
+        yield '  tcs_clock=unpaired'
+    tables = re.findall(r'K70DDRTable: phase=(late|early) soc=0x48 ddr=0xb8 modes=(\d+) stable=1 '
+                        r'lpm=(\d+)/(\d+) freq=(\d+)/(\d+) counter=(\d+)', block)
+    if 'K70DDRTable:' in block:
+        if (len(tables) != 2 or block.count('K70DDRTable:') != 2 or
+                [r[0] for r in tables] != ['late', 'early'] or tables[0][1] != tables[1][1]):
+            yield '  ddr_table=incomplete'
+        else:
+            n, t, f, u, dt = [int(y)-int(x) for x, y in zip(tables[0][2:], tables[1][2:])]
+            if min(n, t, f, u) < 0 or dt <= 0:
+                yield '  ddr_table=reset_or_invalid'
+            else:
+                yield f'  ddr_table_delta lpm={n}/{t} freq={f}/{u} window_ms={dt/19200:.3f}'
+    changes = re.findall(r'KiwiInitial stage=(set|clear) ns=(\d+)', block)
+    for begin, check, end, err in re.findall(
+            r'KiwiInitial stage=noirq begin=(\d+) check=(\d+) ns=(\d+) err=(-?\d+)', block):
+        a, b, c = map(int, (begin, check, end))
+        if not a <= b <= c:
+            continue
+        prior = [(int(t), k) for k, t in changes if int(t) <= c]
+        row = f'  wifi_noirq={err} hif_us={(b-a)//1000} check_us={(c-b)//1000}'
+        if prior:
+            t, k = max(prior)
+            when = 'pre' if t < a else 'hif' if t < b else 'check'
+            row += f' last_marker={k} phase={when} before_return_us={(c-t)//1000}'
+        yield row
+
+
+def slot_evidence(block):
+    """An already set CMD_STATUS bit cannot prove execution this cycle."""
+    seqs = re.findall(r'K70TCS: seq=(\d+) dirty=[01] ret=0\b', block)
+    pattern = (r'K70Slot: seq=(\d+) bcm=(\w+) wake=([01]) enabled=([01]/[01]) '
+               r'expected=(\w+) addr=(\w+)/(\w+) data=(\w+)/(\w+) status=(\w+)/(\w+)')
+    rows = re.findall(pattern, block)
+    if not rows:
+        return
+    keys = [r[:3] for r in rows]
+    for seq, name, wake, enabled, *words in rows:
+        label = f'  slot={name}/{"wake" if wake == "1" else "sleep"} seq={seq}'
+        votes = re.findall(r'K70Vote: seq=' + seq + ' bcm=' + name +
+                           r' addr=1 sleep=(\w+) n=1 at=\d+/\d+ wake=(\w+) n=1 at=\d+/\d+ ret=0\b', block)
+        if (seqs != [seq] or keys.count((seq, name, wake)) != 1 or len(votes) != 1 or
+                not all(re.fullmatch(r'0|0x[0-9a-f]{1,8}', v) for v in words + list(votes[0]))):
+            yield label + ' unverified'
+            continue
+        expected, a, b, x, y, start, end = [int(v, 0) for v in words]
+        if not expected or enabled != '1/1' or a != expected or b != a or x != y or x != int(votes[0][int(wake)], 0):
+            yield label + ' disabled_or_changed'
+            continue
+        clock = machine_clock(block)
+        if clock and clock[0] == seq:
+            exits = re.findall(r'K70SlotExit: seq=' + seq + ' bcm=' + name + ' wake=' + wake +
+                               r' enabled=([01]) addr=(\w+) data=(\w+) status=(\w+)', block)
+            if len(exits) == 1 and all(re.fullmatch(r'0|0x[0-9a-f]{1,8}', w) for w in exits[0][1:]):
+                en, addr, data, edge = [int(w, 0) for w in exits[0]]
+                if en and addr == a and data == x:
+                    yield (label + f' exit_status={edge:#x} new_at_exit={edge & ~start & 0x10100:#x}'
+                           f' new_after_exit={end & ~edge & 0x10100:#x}')
+                else:
+                    yield label + ' exit_changed'
+        rising = end & ~start
+        result = ('completion_edge' if rising & (1 << 16) else
+                  'issue_edge' if rising & (1 << 8) else 'no_new_evidence')
+        yield label + f' {result} status={start:#x}/{end:#x}'
+
+
+def wake_context(block):
+    for tag in ('K70Alarm', 'K70Timer', 'K70Touch', 'K70LinkFail', 'K70AOSSClients'):
+        for line in re.findall(tag + r': [^\n]+', block):
+            yield '  ' + line
+    for cookie in set(re.findall(r'K70Alarm: .*?source=timerfd cookie=([1-9]\d*) ', block)):
+        if re.search(r'K70Timer: .*?cookie=' + cookie + r' ', block):
+            yield f'  earliest_alarm_fired_cookie={cookie}'
+    for reason in ('event4', '[timerfd]'):
+        if not re.search(r'Abort: [^\n]*' + re.escape(reason) + r'(?:\s|$)', block):
+            continue
+        prefix = 'K70Timer:' if reason == '[timerfd]' else 'K70Touch:'
+        rows = [line for line in block.split('Abort:', 1)[0].splitlines() if prefix in line]
+        yield f'  source={reason} preceding_records={len(rows)}'
+
+
+def context(block):
+    from suspend_residency import summarize as residency
+
+    for reason in re.findall(r'Abort: (?:Last active Wakeup Source|Pending Wakeup Sources): (\S+)', block):
+        yield f'  abort_source={reason}'
+    for line in re.findall(r'K70Links: [^\n]+', block):
+        yield '  ' + line
+    seqs = re.findall(r'K70TCS: seq=(\d+) dirty=[01] ret=0\b', block)
+    for seq, details in re.findall(r'K70ARCSource: seq=(\d+) ([^\n]+)', block):
+        status = 'snapshot' if seqs == [seq] and 'overflow=0' in details else 'unverified'
+        yield f'  arc={status} seq={seq} {details}'
+    pairs, bad, totals = residency(block.splitlines())
+    if pairs == 1 and not bad:
+        for name in ('apss', 'modem', 'adsp', 'cdsp'):
+            if name in totals:
+                _, count, ms, ticks = totals[name]
+                yield f'  subsystem={name} entries={count} sleep_ms={ms} window_ms={ticks / 19200:.1f}'
+
+
+def summarize(block):
+    for match in WIFI.finditer(block):
+        yield match[0]
+    yield from interval_evidence(block)
+    yield from slot_evidence(block)
+    yield from wake_context(block)
+    yield from display_steps(block)
+    yield from context(block)
+    yield from boundaries(block)
+    rows = [line for line in block.splitlines() if 'K70DRV:' in line]
+    if not rows:
+        yield 'no_drv_pair'
+        return
+    matches = [ROW.search(line.rstrip()) for line in rows]
+    if len(matches) != 2 or not all(matches):
+        yield 'incomplete_drv_pair errors=' + ','.join(re.findall(r' err=(-?\d+)', ' '.join(rows)))
+        return
+    a, b = matches
+    if (a[2] != 'late' or b[2] != 'early' or a[1] != b[1] or a[5] != b[5]
+            or int(a[5], 16) not in range(0xd0, 0x201, 16) or int(b[3]) <= int(a[3])):
+        yield 'invalid_drv_pair'
+        return
+    state = 'unknown'
+    if 'Abort:' in block:
+        state = 'abort'
+    elif re.search(r'K70FastMC: seq=\d+ handoff=1 idle=1\b', block):
+        state = 'handoff'
+    yield (f'seq={a[1]} state={state} interval_ticks={int(b[3])-int(a[3])} '
+           f'query_ticks={a[4]},{b[4]}')
+    # DRV 2 is sampled outside noirq. Do not infer its sleeping value.
+    ddr = re.findall(r'K70Boundary: phase=(\w+) type=0x20726464 count=(\d+) ticks=(\d+)', block)
+    if [x[0] for x in ddr] == ['late', 'early']:
+        dc, dt = (int(ddr[1][i]) - int(ddr[0][i]) for i in (1, 2))
+        if min(dc, dt) >= 0:
+            yield (f'  drv2_boundary={a[6][16:24]}/{b[6][16:24]} ddr_entries={dc} '
+                   f'ddr_ms={dt/19200:.3f} abort_marker={int("Abort:" in block)}')
+    yield from mc_evidence(block, matches)
+    # A matching word is evidence of a possible source, never a DRV ID map.
+    mc = re.findall(r'K70Vote: seq=(\d+) bcm=MC0 addr=1 sleep=(\w+) n=1 at=\S+ '
+                    r'wake=(\w+) n=1 at=\S+ ret=0\b', block)
+    good = re.findall(r'K70TCS: seq=(\d+) dirty=[01] ret=0\b', block)
+    if len(mc) == 1 and good == [mc[0][0]] and block.count('bcm=MC0 ') == 1:
+        for label, value in zip(('sleep', 'wake'), mc[0][1:]):
+            if not re.fullmatch(r'0x[0-9a-f]{1,8}', value) or not int(value, 16) & 0x20000000:
+                continue
+            for m in matches:
+                slots = [str(i) for i in range(20)
+                         if (int(m[6][8*i:8*i+8], 16) & 0x2fffffff) == (int(value, 16) & 0x2fffffff)
+                         and m[6][8*i:8*i+8] not in ('deaddead', 'ffffdead')]
+                yield f'  mc0_{label}_candidates_{m[2]}={",".join(slots) or "none"}'
+    for i in range(20):
+        x, y = (int(m[6][8*i:8*i+8], 16) for m in matches)
+        if x != y or i in (2, 5, 8) or x not in (0, 0xdeaddead, 0xffffdead):
+            yield f'  drv={i} {decode(x)} -> {decode(y)}'
+
+
+def report(text):
+    yield from rx_timing(text)
+    for index, block in enumerate(text.split('PM: suspend entry')[1:], 1):
+        body, end, _ = block.partition('PM: suspend exit')
+        yield f'attempt={index}'
+        if end:
+            yield from summarize(body)
+        else:
+            yield 'truncated'
+
+
+if __name__ == '__main__':
+    for row in report(sys.stdin.read()):
+        print(row)

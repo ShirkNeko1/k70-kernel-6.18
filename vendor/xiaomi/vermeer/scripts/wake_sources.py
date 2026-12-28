@@ -14,13 +14,13 @@ def clock(value):
     return int(h) * 3600 + int(m) * 60 + float(s)
 
 
-def windows(log):
+def windows(log, mode="System Suspend"):
     for block in log.split('PM: suspend exit')[:-1]:
         block = block.rsplit('PM: suspend entry', 1)[-1]
         if 'K70FastMC:' not in block:
             continue
         times = re.findall(r'\[(\d\d:\d\d:\d\d\.\d+)\] kiwi_v2: .*?WLAN triggered wakeup: '
-                           r'BPF_ALLOW .*?\(System Suspend\)', block)
+                           r'BPF_ALLOW .*?\(' + re.escape(mode) + r'\)', block)
         headers = re.findall(r'K70Wake eth=([\da-f]+) proto=(-?\d+) group=(\d+) svc=(\d+)(?: icmp6=(-?\d+))?'
                              r'(?: len=\d+ flags=(-?\d+) payload=(-?\d+))?', block)
         for t in times:
@@ -52,13 +52,7 @@ def tcp_inventory(lines):
         yield ('800' if ipv4 else '86dd', str(int(port, 16)), fields[7])
 
 
-def report(log, network, packages, offset=480, limit=500, sockets=''):
-    owners = defaultdict(set)
-    for name, uid in re.findall(r'package:([\w.]+) uid:(\d+)', packages):
-        owners[uid].add(name)
-    pool = defaultdict(set)
-    for eth, svc, uid in re.findall(r'^(800|86dd) (443|8080|14000) (\d+)$', sockets, re.M):
-        pool[eth, svc].add(uid)
+def network_events(network):
     events = []
     for line in network.splitlines():
         m = re.search(r'WakeupEvent\(([\d:.]+), wlan0, uid: (-?\d+), eth=(0x[\da-fA-F]+)', line)
@@ -68,6 +62,17 @@ def report(log, network, packages, offset=480, limit=500, sockets=''):
         port = re.search(r'srcPort=(\d+)', line)
         service = port[1] if port and port[1] in {'443', '80', '53', '5353', '1900', '8080', '14000'} else '-'
         events.append((clock(m[1]), m[2], int(m[3], 16), proto[1] if proto else '?', service, scope(line)))
+    return events
+
+
+def report(log, network, packages, offset=480, limit=500, sockets=''):
+    owners = defaultdict(set)
+    for name, uid in re.findall(r'package:([\w.]+) uid:(\d+)', packages):
+        owners[uid].add(name)
+    pool = defaultdict(set)
+    for eth, svc, uid in re.findall(r'^(800|86dd) (443|8080|14000) (\d+)$', sockets, re.M):
+        pool[eth, svc].add(uid)
+    events = network_events(network)
     rows = list(windows(log))
     counts = Counter()
     for t, header in rows:
@@ -107,6 +112,7 @@ def report(log, network, packages, offset=480, limit=500, sockets=''):
 
 def radio(text):
     requests, locks = {}, {}
+    latest_response = None
     for line in text.splitlines():
         stamp = re.search(r'\b(\d\d:\d\d:\d\d\.\d+)', line)
         if not stamp:
@@ -120,6 +126,7 @@ def radio(text):
             requests[req[2]] = (t, req[1])
         elif resp and resp[1] in requests:
             start, slot = requests.pop(resp[1])
+            latest_response = t
             yield (f'{stamp[1]} slot={slot} serial={resp[1]} error={resp[2]} '
                    f'response_ms={(t-start)%DAY*1000:.0f}')
         elif lock and lock[1] == 'acquire':
@@ -127,7 +134,11 @@ def radio(text):
             locks[lock[2]] = start, t, n + 1
         elif lock and lock[2] in locks:
             start, last, n = locks.pop(lock[2])
-            yield f'{stamp[1]} acquisitions={n} held_s={(t-start)%DAY:.3f} last_s={(t-last)%DAY:.3f}'
+            tail = f' pending_at_release={len(requests)}'
+            if latest_response is not None and (t-latest_response)%DAY <= (t-last)%DAY:
+                tail += f' since_response_ms={(t-latest_response)%DAY*1000:.0f}'
+            yield (f'{stamp[1]} acquisitions={n} held_s={(t-start)%DAY:.3f} '
+                   f'last_s={(t-last)%DAY:.3f}' + tail)
         elif msg:
             yield f'{stamp[1]} msg={msg[1]}'
     yield f'unpaired_requests={len(requests)} open_locks={len(locks)}'

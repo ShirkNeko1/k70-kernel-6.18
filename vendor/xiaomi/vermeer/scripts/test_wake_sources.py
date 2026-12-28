@@ -63,3 +63,4 @@ class Sources(unittest.TestCase):
 00:00:59.000 releaseWakeLockInternal: lock=1 QcrilOemhookMsgTunnel"""))
         self.assertIn('response_ms=15', rows[0])
         self.assertIn('held_s=61.000 last_s=60.000', rows[1])
+        self.assertIn("pending_at_release=0 since_response_ms=58995", rows[1])
