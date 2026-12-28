@@ -21,6 +21,13 @@
  */
 
 #include "wlan_pmo_static_config.h"
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI) && \
+	defined(VERMEER_KIWI_MODE1) && defined(FEATURE_WLAN_RA_FILTERING)
+#include <linux/moduleparam.h>
+static bool vermeer_ra_priority = true;
+module_param(vermeer_ra_priority, bool, 0600);
+MODULE_PARM_DESC(vermeer_ra_priority, "Prefer firmware RA throttling on next STA pattern setup");
+#endif
 #include "wlan_pmo_tgt_api.h"
 #include "wlan_pmo_main.h"
 #include "wlan_pmo_wow.h"
@@ -366,16 +373,28 @@ void pmo_register_wow_default_patterns(struct wlan_objmgr_vdev *vdev)
 			return;
 		}
 
-		/*
-		 * No need for configuring RA filter while APF is enabled, since
-		 * APF internally handles RA filtering.
-		 */
-		if (psoc_ctx->psoc_cfg.ra_ratelimit_enable &&
-		    (psoc_ctx->psoc_cfg.ra_priority_enable ||
-		    !pmo_intersect_apf(psoc_ctx))) {
-			pmo_debug("Config STA RA wow pattern vdev_id %d",
-				  vdev_id);
-			pmo_tgt_send_ra_filter_req(vdev);
+		/* Keep APF installed. Only STA opts into the firmware RA limiter. */
+		if (psoc_ctx->psoc_cfg.ra_ratelimit_enable) {
+			bool priority = psoc_ctx->psoc_cfg.ra_priority_enable;
+			bool apf = pmo_intersect_apf(psoc_ctx);
+			QDF_STATUS status;
+
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI) && \
+	defined(VERMEER_KIWI_MODE1) && defined(FEATURE_WLAN_RA_FILTERING)
+			if (vdev_opmode == QDF_STA_MODE)
+				priority |= READ_ONCE(vermeer_ra_priority);
+#endif
+			if (priority || !apf) {
+				status = pmo_tgt_send_ra_filter_req(vdev);
+				if (QDF_IS_STATUS_ERROR(status))
+					pmo_err("RA rate limit failed %d", status);
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI) && \
+	defined(VERMEER_KIWI_MODE1) && defined(FEATURE_WLAN_RA_FILTERING)
+				pr_info("K70RA vdev=%u apf=%d priority=%d interval=%u status=%d\n",
+					vdev_id, apf, priority,
+					psoc_ctx->psoc_cfg.ra_ratelimit_interval, status);
+#endif
+			}
 		}
 	}
 

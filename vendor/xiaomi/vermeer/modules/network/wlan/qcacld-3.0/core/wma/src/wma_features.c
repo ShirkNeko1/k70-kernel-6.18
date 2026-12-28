@@ -3629,8 +3629,8 @@ static const char *wma_vdev_type_str(uint32_t vdev_type)
 /* Only classify the captured Ethernet header. Never export addresses or payload. */
 static void vermeer_bpf_packet(const uint8_t *p, uint32_t len)
 {
-	unsigned int type;
-	int proto = -1;
+	unsigned int type, off = 0, service = 0;
+	int proto = -1, icmp6 = -1, flags = -1, payload = -1;
 
 	if (len < 14)
 		return;
@@ -3640,6 +3640,35 @@ static void vermeer_bpf_packet(const uint8_t *p, uint32_t len)
 		proto = p[23];
 	else if (type == 0x86dd && len >= 54 && (p[14] >> 4) == 6)
 		proto = p[20];
+	/* Only expose common remote services, never ephemeral ports. */
+	if (type == 0x0800 && proto >= 0 && !(p[20] & 0x3f) && !p[21])
+		off = 14 + (p[14] & 15) * 4U;
+	else if (type == 0x86dd && proto >= 0)
+		off = 54;
+	if (off && (proto == 6 || proto == 17) && len >= off + 4) {
+		service = (p[off] << 8) | p[off + 1];
+		if (service != 443 && service != 80 && service != 53 &&
+		    service != 5353 && service != 1900 && service != 8080 &&
+		    service != 14000)
+			service = 0;
+	}
+	if (type == 0x86dd && proto == 58 && len > 54)
+		icmp6 = p[54];
+	/* Firmware may truncate captures. Use the IP length for TCP data. */
+	if (proto == 6 && off && len >= off + 20 &&
+	    (type != 0x0800 || !(p[20] & 0x20))) {
+		int tcp_len = type == 0x0800 ?
+			((p[16] << 8) | p[17]) - (int)(off - 14) :
+			((p[18] << 8) | p[19]);
+		int hdr = (p[off + 12] >> 4) * 4;
+
+		if (hdr >= 20 && tcp_len >= hdr && len >= off + hdr) {
+			flags = p[off + 13];
+			payload = tcp_len - hdr;
+		}
+	}
+	pr_info_ratelimited("K70Wake eth=%x proto=%d group=%u svc=%u icmp6=%d len=%u flags=%d payload=%d\n",
+			    type, proto, p[0] & 1U, service, icmp6, len, flags, payload);
 	vermeer_wow_stage(p[0] & 1 ? "bpf_group" : "bpf_unicast", type, proto, len);
 }
 #endif
@@ -3679,7 +3708,8 @@ static int wma_wake_event_packet(
 
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI) && \
 	defined(VERMEER_KIWI_MODE1)
-	if (wake_info->wake_reason == WOW_REASON_BPF_ALLOW)
+	if (wake_info->wake_reason == WOW_REASON_BPF_ALLOW &&
+	    pmo_get_wow_suspend_type(wma->psoc) == QDF_SYSTEM_SUSPEND)
 		vermeer_bpf_packet(packet, packet_len);
 #endif
 	wma_debug("Number of delayed packets received = %d",
