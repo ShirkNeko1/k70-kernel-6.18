@@ -4059,7 +4059,7 @@ int cnss_pci_update_time_sync_period(struct cnss_pci_data *pci_priv,
 }
 
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
-static bool vermeer_l1ss;
+static bool vermeer_l1ss = IS_ENABLED(VERMEER_KIWI_FAST_PM);
 static int cnss_l1_change(struct cnss_pci_data *priv, bool on);
 static void cnss_l1_log(struct cnss_pci_data *priv, const char *stage);
 #endif
@@ -6168,7 +6168,7 @@ static bool cnss_rc0_isolated_idle(struct cnss_pci_data *priv)
 }
 
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
-static bool vermeer_wow_fast;
+static bool vermeer_wow_fast = IS_ENABLED(VERMEER_KIWI_FAST_PM);
 module_param(vermeer_wow_fast, bool, 0600);
 MODULE_PARM_DESC(vermeer_wow_fast, "Test RC0 system WoW with LPASS and M3_FAST");
 

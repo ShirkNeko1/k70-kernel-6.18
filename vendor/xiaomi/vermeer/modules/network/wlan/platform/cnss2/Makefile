@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-only
 
 ccflags-y += -Wmissing-prototypes
+ifeq ($(VERMEER_KIWI_FAST_PM),1)
+CFLAGS_pci.o += -DVERMEER_KIWI_FAST_PM=1
+endif
 
 ifeq ($(CONFIG_CNSS_OUT_OF_TREE),y)
 ccflags-y += -I$(WLAN_PLATFORM_ROOT)/cnss_utils

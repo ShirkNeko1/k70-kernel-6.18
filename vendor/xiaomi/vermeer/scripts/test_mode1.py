@@ -18,6 +18,28 @@ def run(source):
 
 
 class Mode1(unittest.TestCase):
+    def test_fast_pm_package(self):
+        rules = """include vendor/xiaomi/vermeer/build/modules.mk
+include drivers/platform/xiaomi/vermeer/Makefile
+include vendor/xiaomi/vermeer/modules/network/wlan/platform/cnss2/Makefile
+probe:
+	@echo $(CFLAGS_pcie-qcom-vermeer.o) $(CFLAGS_pci.o) $(filter VERMEER_KIWI_FAST_PM=1,$(args-platform))
+"""
+        for debug, flag in [(0, None), (1, None), (1, '0'), (1, '1'), (0, '1'), (1, '2')]:
+            args = ['make', '-s', '--no-print-directory', '-f', '-', 'probe',
+                    f'VERMEER_DEBUG={debug}']
+            if flag is not None:
+                args.append(f'VERMEER_KIWI_FAST_PM={flag}')
+            proc = subprocess.run(args, cwd=ROOT, input=rules, env={'PATH': '/usr/bin:/bin'},
+                                  text=True, capture_output=True)
+            if flag == '2' or (not debug and flag == '1'):
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn('VERMEER_KIWI_FAST_PM must be', proc.stderr)
+                continue
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            expected = ['-DVERMEER_KIWI_FAST_PM=1'] * 2 + ['VERMEER_KIWI_FAST_PM=1']
+            self.assertEqual(proc.stdout.split(), expected if flag == '1' else [])
+
     def test_mode1_ingress(self):
         src = (WLAN / 'qca-wifi-host-cmn/wmi/src/wmi_unified.c').read_text()
         start = src.index('static void vermeer_mode1_rx(')

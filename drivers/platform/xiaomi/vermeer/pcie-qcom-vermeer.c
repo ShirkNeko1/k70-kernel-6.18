@@ -82,7 +82,9 @@ static u32 generation, session, serial, ticket;
 static bool acknowledged, armed;
 static bool enable_first, probe_only;
 static bool keep_clocks;
-static unsigned int keep_mask, keep_requested;
+/* The fast PM package keeps only PIPE across LPASS handoff. */
+static unsigned int keep_mask = IS_ENABLED(VERMEER_KIWI_FAST_PM) ? BIT(3) : 0;
+static unsigned int keep_requested;
 
 static int set_keep_mask(const char *val, const struct kernel_param *kp)
 {

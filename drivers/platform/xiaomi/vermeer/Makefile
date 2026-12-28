@@ -20,6 +20,9 @@ obj-$(CONFIG_QCOM_SMCINVOKE) += smcinvoke/
 obj-$(CONFIG_GOODIX_FOD) += goodix_fod.o
 obj-$(CONFIG_XIAOMI_VERMEER_PCIE) += pwrctrl.o
 obj-$(CONFIG_PCIE_QCOM_VERMEER_DRV) += pcie-qcom-vermeer.o
+ifeq ($(VERMEER_KIWI_FAST_PM),1)
+CFLAGS_pcie-qcom-vermeer.o += -DVERMEER_KIWI_FAST_PM=1
+endif
 obj-$(CONFIG_COMMON_CLK) += clock.o
 ifneq ($(CONFIG_CFG80211),)
 obj-y += wifi.o
