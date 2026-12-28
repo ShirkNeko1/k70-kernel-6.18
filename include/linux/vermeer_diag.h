@@ -11,6 +11,9 @@ struct phy;
 struct device;
 
 bool vermeer_mc_in_m3(void);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+void vermeer_phy_votes(struct phy *phy, const char *stage);
+#endif
 int vermeer_pcie_phy_clks(struct phy *phy, struct clk **aux,
 			  struct clk **rchng, struct clk **pipe);
 int vermeer_pcie_suspend(struct device *dev, void __iomem *parf,

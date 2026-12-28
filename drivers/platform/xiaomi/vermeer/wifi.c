@@ -293,7 +293,9 @@ static irqreturn_t vermeer_wifi_wake(int irq, void *data)
 	if (device_may_wakeup(dev)) {
 		pm_wakeup_event(dev, 1000);
 		if (IS_ENABLED(CONFIG_XIAOMI_VERMEER_DEBUG))
-			dev_info_ratelimited(dev, "WLAN WAKE# edge irq %d\n", irq);
+			dev_info_ratelimited(dev, "WLAN WAKE# edge irq %d rpm=%d error=%d\n",
+					     irq, READ_ONCE(dev->power.runtime_status),
+					     READ_ONCE(dev->power.runtime_error));
 	}
 	return IRQ_HANDLED;
 }

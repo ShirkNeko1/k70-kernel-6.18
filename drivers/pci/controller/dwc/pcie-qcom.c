@@ -2094,7 +2094,7 @@ static bool qcom_pcie_vermeer_rc0(struct device *dev)
 static bool qcom_pcie_vermeer_m3(struct device *dev)
 {
 	return pm_suspend_target_state == PM_SUSPEND_TO_IDLE &&
-	       vermeer_mc_in_m3() && qcom_pcie_vermeer_rc0(dev);
+	       (vermeer_mc_in_m3() || vermeer_drv_armed()) && qcom_pcie_vermeer_rc0(dev);
 }
 
 /* RC0 only. Never wait for MHI (which needs IRQs) from host noirq.
@@ -2263,23 +2263,30 @@ fail:
 }
 EXPORT_SYMBOL_GPL(vermeer_pcie_mhi_begin);
 
-/* Only for an already quarantined Kiwi. The caller holds the PCI device
- * and config locks. Never reset a link in L1, training or live traffic.
+/* The caller holds PCI device/config locks. Only an explicit RDDM
+ * restart may reset a connected endpoint after DMA has drained.
  */
-int vermeer_pcie_recover_link(struct pci_dev *ep, struct pci_saved_state *state)
+static int vermeer_rc0_retrain(struct pci_dev *ep, struct pci_saved_state *state,
+			       bool restart)
 {
 	struct pci_host_bridge *bridge = pci_find_host_bridge(ep->bus);
 	struct device *dev = bridge ? bridge->dev.parent : NULL;
 	struct qcom_pcie_port *port;
 	struct qcom_pcie *pcie;
 	void __iomem *status;
-	u16 cap, val;
-	u32 raw, bar;
+	u16 cap, val = U16_MAX;
+	u32 raw = U32_MAX, bar;
+	const char *stage = "controller";
+	bool pre_detect = false;
 	int ret = -ENOLINK;
 
+	/* A failed config read behind the noirq gate can cache D3cold.
+	 * Only the link-loss path may use root-local isolation in this case.
+	 */
 	if (!dev || !state || !qcom_pcie_vermeer_rc0(dev) ||
 	    ep->vendor != PCI_VENDOR_ID_QCOM || ep->device != 0x1107 ||
-	    ep->current_state != PCI_D0 || pci_channel_offline(ep))
+	    (ep->current_state != PCI_D0 &&
+	     (restart || ep->current_state != PCI_D3cold)) || pci_channel_offline(ep))
 		return -ENODEV;
 	if (!vermeer_rc0_claim(RC0_MHI_WAKE))
 		return -EBUSY;
@@ -2288,17 +2295,37 @@ int vermeer_pcie_recover_link(struct pci_dev *ep, struct pci_saved_state *state)
 	    pcie->vermeer_resume_incomplete || !vermeer_pcie_clocks_restored() ||
 	    !list_is_singular(&pcie->ports))
 		goto out;
+	stage = "port";
 	port = list_first_entry(&pcie->ports, struct qcom_pcie_port, list);
 	if (!port->reset)
 		goto out;
+	stage = "capability";
 	cap = dw_pcie_find_capability(pcie->pci, PCI_CAP_ID_EXP);
 	if (!cap)
 		goto out;
 	status = pcie->pci->dbi_base + cap + PCI_EXP_LNKSTA;
+	stage = "restart";
+	if (restart) {
+		if (pcie->vermeer_perst_held || vermeer_pcie_rc0_blocked() ||
+		    gpiod_get_value_cansleep(port->reset) != 0 ||
+		    pci_read_config_word(ep, PCI_COMMAND, &val) ||
+		    (val & PCI_COMMAND_MASTER) || !pci_wait_for_pending_transaction(ep))
+			goto out;
+		val = readw(status);
+		if ((val & (PCI_EXP_LNKSTA_DLLLA | PCI_EXP_LNKSTA_LT)) !=
+		    PCI_EXP_LNKSTA_DLLLA)
+			goto out;
+		goto assert_reset;
+	}
 	/* A failed retrain can leave LTSSM polling while PERST is held.
 	 * Resume only a verified hold from this controller, never a cached
 	 * GPIO value alone. No endpoint access until training completes.
 	 */
+	stage = "d3-owner";
+	if (ep->current_state == PCI_D3cold &&
+	    smp_load_acquire(&vermeer_blocked_rc) != pcie->pci)
+		goto out;
+	stage = "held";
 	if (pcie->vermeer_perst_held) {
 		val = readw(status);
 		raw = readl(pcie->parf + PARF_LTSSM);
@@ -2326,13 +2353,29 @@ int vermeer_pcie_recover_link(struct pci_dev *ep, struct pci_saved_state *state)
 	}
 	/* Require continuous loss, using root-local reads only. */
 	for (int i = 0; i < 5; i++) {
+		stage = "link";
 		val = readw(status);
 		if (val == U16_MAX || (val & (PCI_EXP_LNKSTA_DLLLA | PCI_EXP_LNKSTA_LT)))
 			goto out;
+		stage = "ltssm";
 		raw = readl(pcie->parf + PARF_LTSSM);
 		if (raw == U32_MAX || !(raw & LTSSM_EN))
 			goto out;
+		/* v9 saw 0x905 before link loss. Accept PRE_DETECT only
+		 * behind this RC's config gate, never a transient sample.
+		 */
+		if ((raw & GENMASK(5, 0)) == DW_PCIE_LTSSM_PRE_DETECT_QUIET) {
+			stage = "pre-detect";
+			if ((i && !pre_detect) ||
+			    smp_load_acquire(&vermeer_blocked_rc) != pcie->pci)
+				goto out;
+			pre_detect = true;
+		} else if (pre_detect) {
+			stage = "unstable";
+			goto out;
+		}
 		switch (raw & GENMASK(5, 0)) {
+		case DW_PCIE_LTSSM_PRE_DETECT_QUIET:
 		case DW_PCIE_LTSSM_DETECT_QUIET:
 		case DW_PCIE_LTSSM_DETECT_ACT:
 		case DW_PCIE_LTSSM_DETECT_WAIT:
@@ -2344,12 +2387,31 @@ int vermeer_pcie_recover_link(struct pci_dev *ep, struct pci_saved_state *state)
 			msleep(20);
 	}
 
+	dev_info(dev, "KiwiLink stable loss lnk=%#x ltssm=%#x pre=%d\n",
+		 val, raw, pre_detect);
+assert_reset:
+	stage = "perst";
 	smp_store_release(&vermeer_blocked_rc, pcie->pci);
-	dev_warn_ratelimited(dev, "RC0 persistent link loss, asserting Kiwi PERST\n");
+	dev_info(dev, "RC0 asserting Kiwi PERST (%s)\n",
+		 restart ? "RDDM" : "link loss");
 	ret = gpiod_set_value_cansleep(port->reset, 1);
 	if (ret)
 		goto isolate;
+	ret = -EIO;
+	if (gpiod_get_value_cansleep(port->reset) != 1)
+		goto isolate;
+	ret = readw_poll_timeout(status, val,
+				 !(val & (PCI_EXP_LNKSTA_DLLLA | PCI_EXP_LNKSTA_LT)),
+				 1000, 100000);
+	if (ret)
+		goto isolate;
+	if (restart) {
+		ret = vermeer_wlan_cycle_power(ep);
+		if (ret)
+			goto isolate;
+	}
 held:
+	stage = "release";
 	msleep(PCIE_T_PVPERL_MS);
 	ret = -EIO;
 	if (gpiod_get_value_cansleep(port->reset) != 1)
@@ -2358,6 +2420,7 @@ held:
 	if (gpiod_set_value_cansleep(port->reset, 0) ||
 	    gpiod_get_value_cansleep(port->reset) != 0)
 		goto isolate;
+	stage = "training";
 	ret = readw_poll_timeout(status, val, val == U16_MAX ||
 				 (val & (PCI_EXP_LNKSTA_DLLLA | PCI_EXP_LNKSTA_LT)) ==
 				 PCI_EXP_LNKSTA_DLLLA, 1000, 1000000);
@@ -2371,8 +2434,17 @@ held:
 		goto isolate;
 
 	/* A failed noirq link check may have blocked DWC config access. */
+	stage = "endpoint";
 	smp_store_release(&vermeer_blocked_rc, NULL);
-	if (!pci_device_is_present(ep) || pci_load_saved_state(ep, state))
+	if (!pci_device_is_present(ep) ||
+	    pci_read_config_word(ep, PCI_COMMAND, &val) ||
+	    (val & PCI_COMMAND_MASTER) || !ep->pm_cap ||
+	    pci_read_config_word(ep, ep->pm_cap + PCI_PM_CTRL, &val) ||
+	    val == U16_MAX || (val & PCI_PM_CTRL_STATE_MASK) != PCI_D0)
+		goto isolate;
+	/* PERST completed and the endpoint itself reports D0. */
+	pci_update_current_state(ep, PCI_UNKNOWN);
+	if (ep->current_state != PCI_D0 || pci_load_saved_state(ep, state))
 		goto isolate;
 	if (ep->saved_config_space[PCI_COMMAND / 4] & PCI_COMMAND_MASTER) {
 		ep->state_saved = false;
@@ -2401,10 +2473,24 @@ isolate:
 		dev_err(dev, "RC0 failed to hold PERST after recovery failure\n");
 	ret = ret ?: -EIO;
 out:
+	if (ret)
+		dev_err(dev, "KiwiLink stage=%s ret=%d sample=%#x ltssm=%#x state=%d\n",
+			stage, ret, val, raw, ep->current_state);
 	vermeer_rc0_release(RC0_MHI_WAKE);
 	return ret;
 }
+
+int vermeer_pcie_recover_link(struct pci_dev *ep, struct pci_saved_state *state)
+{
+	return vermeer_rc0_retrain(ep, state, false);
+}
 EXPORT_SYMBOL_GPL(vermeer_pcie_recover_link);
+
+int vermeer_pcie_restart_wlan(struct pci_dev *ep, struct pci_saved_state *state)
+{
+	return vermeer_rc0_retrain(ep, state, true);
+}
+EXPORT_SYMBOL_GPL(vermeer_pcie_restart_wlan);
 
 /* Only the iATU child mapper checks qcom_pcie_link_up() before every
  * config access. ECAM, unlike this board's 1 MiB window, cannot rely on
@@ -2493,17 +2579,21 @@ static int qcom_pcie_vermeer_suspend(struct qcom_pcie *pcie)
 	int i;
 
 	if (!pcie->use_pm_opp || pcie->suspended ||
-	    !of_machine_is_compatible("xiaomi,vermeer") ||
-	    !of_device_is_compatible(dev->of_node, "qcom,pcie-sm8550") ||
-	    of_get_pci_domain_nr(dev->of_node) != 0 ||
-	    !list_is_singular(&pcie->ports))
+	    !qcom_pcie_vermeer_rc0(dev) || !list_is_singular(&pcie->ports)) {
+		if (vermeer_drv_armed())
+			dev_info(dev, "KiwiFast skip opp=%d suspended=%d rc0=%d single=%d\n",
+				 pcie->use_pm_opp, pcie->suspended, qcom_pcie_vermeer_rc0(dev),
+				 list_is_singular(&pcie->ports));
 		return 0;
+	}
 
 	port = list_first_entry(&pcie->ports, struct qcom_pcie_port, list);
 	for (i = 0; i < res->num_clks; i++)
 		if (res->clks[i].id && !strcmp(res->clks[i].id, "aux"))
 			return vermeer_pcie_suspend(dev, pcie->parf, port->phy,
 						    res->clks[i].clk);
+	if (vermeer_drv_armed())
+		dev_info(dev, "KiwiFast skip missing aux clocks=%d\n", res->num_clks);
 	return 0;
 }
 #endif
@@ -2607,6 +2697,14 @@ static int qcom_pcie_host_suspend_noirq(struct device *dev)
 		/* Child noirq is complete. A failed suspend gets no resume. */
 		smp_store_release(&vermeer_blocked_rc, pcie->pci);
 		ret = qcom_pcie_vermeer_suspend(pcie);
+		/* A skipped or probe-only handoff is not a fast suspend. */
+		if (vermeer_drv_armed()) {
+			bool skipped = !ret && vermeer_pcie_clocks_restored();
+
+			dev_info(dev, "KiwiFast noirq handoff=%d skipped=%d\n", ret, skipped);
+			if (skipped)
+				ret = -EAGAIN;
+		}
 		/* On abort the core resumes children without resuming this
 		 * host. Clock votes alone do not establish link readiness.
 		 * The handoff helper has dropped drv_lock before this check.

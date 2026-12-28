@@ -99,6 +99,10 @@ static int pci_pwrctrl_pwrseq_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
+	ret = vermeer_wlan_register_power(dev, data->pwrseq);
+	if (ret)
+		return ret;
+
 	pci_pwrctrl_init(&data->ctx, dev);
 
 	ret = devm_pci_pwrctrl_device_set_ready(dev, &data->ctx);

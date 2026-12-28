@@ -4733,6 +4733,27 @@ static const struct phy_ops qmp_pcie_phy_ops = {
 
 #ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
 /* Borrow only the active RC's votes while its consumers are suspended. */
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+/* Same validated PHY and lifetime as vermeer_pcie_phy_clks(). Do not
+ * access PHY registers or request clock hardware state during handoff.
+ */
+void vermeer_phy_votes(struct phy *phy, const char *stage)
+{
+	struct qmp_pcie *qmp = phy_get_drvdata(phy);
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(qmp_pciephy_clk_l); i++) {
+		struct clk_bulk_data *c = &qmp->clks[i];
+
+		if (c->clk)
+			dev_info(&phy->dev, "KiwiPHY %s %s=%u source=%s\n", stage,
+				 c->id, __clk_get_enable_count(c->clk), __clk_get_name(c->clk));
+	}
+	dev_info(&phy->dev, "KiwiPHY %s pipe=%u\n", stage,
+		 __clk_get_enable_count(qmp->pipe_clks[0].clk));
+}
+#endif
+
 int vermeer_pcie_phy_clks(struct phy *phy, struct clk **aux,
 			  struct clk **rchng, struct clk **pipe)
 {

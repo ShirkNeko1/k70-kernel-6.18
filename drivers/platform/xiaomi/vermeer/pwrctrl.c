@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* WCN7850 is behind the SM8550 RC0 downstream bridge. */
+#include <linux/delay.h>
+#include <linux/mutex.h>
+#include <linux/pwrseq/consumer.h>
 #include <linux/of.h>
 #include <linux/pci.h>
 #include <linux/soc/qcom/vermeer_pcie.h>
@@ -43,4 +46,51 @@ struct pci_dev *vermeer_pcie_rescan_bridge(struct device *dev)
 	}
 
 	return NULL;
+}
+
+/* The single RC0 WLAN consumer owns the vote. Drop the borrowed pointer
+ * before devres powers the target off or puts the descriptor.
+ */
+static DEFINE_MUTEX(wlan_power_lock);
+static struct pwrseq_desc *wlan_seq;
+static struct device *wlan_owner;
+
+static void vermeer_wlan_unregister_power(void *data)
+{
+	guard(mutex)(&wlan_power_lock);
+	wlan_seq = NULL;
+	wlan_owner = NULL;
+}
+
+int vermeer_wlan_register_power(struct device *dev, struct pwrseq_desc *seq)
+{
+	if (!vermeer_wcn7850(dev))
+		return 0;
+
+	scoped_guard(mutex, &wlan_power_lock) {
+		if (wlan_owner)
+			return -EBUSY;
+		wlan_owner = dev;
+		wlan_seq = seq;
+	}
+	return devm_add_action_or_reset(dev, vermeer_wlan_unregister_power, dev);
+}
+
+/* Endpoint isolated under PERST. Only drop the WLAN target. The sequencer
+ * keeps shared units enabled for any remaining Bluetooth consumer.
+ */
+int vermeer_wlan_cycle_power(struct pci_dev *ep)
+{
+	int ret;
+
+	guard(mutex)(&wlan_power_lock);
+	if (!wlan_owner || !wlan_seq || !dev_of_node(&ep->dev) ||
+	    dev_of_node(&ep->dev) != dev_of_node(wlan_owner))
+		return -ENODEV;
+
+	ret = pwrseq_power_off(wlan_seq);
+	if (ret)
+		return ret;
+	msleep(100);
+	return pwrseq_power_on(wlan_seq);
 }

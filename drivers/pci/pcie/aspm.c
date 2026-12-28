@@ -26,6 +26,7 @@
 #include <linux/time.h>
 
 #include "../pci.h"
+#include <linux/soc/qcom/vermeer_pcie.h>
 
 void pci_save_ltr_state(struct pci_dev *dev)
 {
@@ -1385,6 +1386,85 @@ static struct pcie_link_state *pcie_aspm_get_link(struct pci_dev *pdev)
 
 	return bridge->link_state;
 }
+
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_PCIE_QCOM_VERMEER_DRV)
+/*
+ * The RC0 endpoint appears after the host's ASPM walk. A full replacement
+ * via pci_enable_link_state() would also replace CLKPM and PCI-PM defaults.
+ * Keep the compare, update and readback under the same ASPM lock.
+ */
+static int vermeer_check_l1ss(struct pci_dev *dev, u32 expected)
+{
+	u32 ctl;
+	u16 lnk;
+
+	if (!dev->l1ss || dev->current_state != PCI_D0 || !dev->ltr_path ||
+	    pci_dev_is_disconnected(dev) ||
+	    pcie_capability_read_word(dev, PCI_EXP_LNKCTL, &lnk) ||
+	    lnk == U16_MAX || !(lnk & PCI_EXP_LNKCTL_ASPM_L1) ||
+	    pci_read_config_dword(dev, dev->l1ss + PCI_L1SS_CTL1, &ctl) ||
+	    ctl == U32_MAX || (ctl & PCI_L1SS_CTL1_L1SS_MASK) != expected)
+		return -EIO;
+	return 0;
+}
+
+static int vermeer_check_pair(struct pcie_link_state *link, u32 expected)
+{
+	return vermeer_check_l1ss(link->pdev, expected) ?:
+	       vermeer_check_l1ss(link->downstream, expected);
+}
+
+int vermeer_pcie_l1ss(struct pci_dev *dev, bool enable)
+{
+	const u32 extra = PCIE_LINK_STATE_L1_1 | PCIE_LINK_STATE_L1_2;
+	const u32 bits = PCI_L1SS_CTL1_ASPM_L1_1 | PCI_L1SS_CTL1_ASPM_L1_2;
+	struct pcie_link_state *link;
+	int ret = -EOPNOTSUPP;
+
+	if (!vermeer_pcie_is_kiwi_cnss(&dev->dev) || vermeer_pcie_rc0_blocked())
+		return -ENODEV;
+
+	down_read(&pci_bus_sem);
+	mutex_lock(&aspm_lock);
+	link = pcie_aspm_get_link(dev);
+	if (!link || link->downstream != dev || aspm_disabled ||
+	    vermeer_pcie_rc0_blocked())
+		goto out;
+
+	pci_info(dev, "KiwiL1 policy=%d support=%#x capable=%#x default=%#x enabled=%#x disable=%#x request=%d\n",
+		 aspm_policy, link->aspm_support, link->aspm_capable,
+		 link->aspm_default, link->aspm_enabled, link->aspm_disable, enable);
+	if (enable) {
+		if (aspm_policy != POLICY_DEFAULT ||
+		    (link->aspm_default & PCIE_LINK_STATE_L1SS) ||
+		    !(link->aspm_default & PCIE_LINK_STATE_L1) ||
+		    link->aspm_enabled != link->aspm_default ||
+		    (link->aspm_capable & ~link->aspm_disable & extra) != extra)
+			goto out;
+		ret = vermeer_check_pair(link, 0);
+		if (ret)
+			goto out;
+		link->aspm_default |= extra;
+		pcie_config_aspm_link(link, policy_to_aspm_state(link));
+		ret = vermeer_check_pair(link, bits);
+		if (!ret)
+			goto out;
+		/* A failed write can leave the software cache ahead of HW. */
+	}
+
+	link->aspm_default &= ~extra;
+	pcie_config_aspm_link(link, policy_to_aspm_state(link));
+	if (vermeer_check_pair(link, 0))
+		ret = -EUCLEAN;
+	else if (!enable)
+		ret = 0;
+out:
+	mutex_unlock(&aspm_lock);
+	up_read(&pci_bus_sem);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(vermeer_pcie_l1ss);
+#endif
 
 static u8 pci_calc_aspm_disable_mask(int state)
 {

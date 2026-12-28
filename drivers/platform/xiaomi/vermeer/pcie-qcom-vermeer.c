@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Xiaomi Vermeer RC0: LPASS PCIe DRV v1 over the ADSP GLINK edge. */
 #include <linux/clk.h>
+#include <linux/clk-provider.h>
 #include <linux/completion.h>
 #include <linux/delay.h>
 #include <linux/io.h>
@@ -15,8 +16,16 @@
 #include <linux/vermeer_alt_pstore.h>
 #include <linux/vermeer_diag.h>
 
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+#define CREATE_TRACE_POINTS
+#include <trace/events/vermeer_lpass.h>
+#undef CREATE_TRACE_POINTS
+#endif
+
 #define PARF_LTSSM		0x1b0
 #define LTSSM_EN		BIT(8)
+#define PARF_PM_CTRL		0x20
+#define PARF_REQ_NOT_ENTR_L1	BIT(5)
 #define PARF_PM_STTS		0x24
 #define PARF_IN_L1SS		BIT(8)
 #define PARF_CLKREQ_OVERRIDE	0x2b0
@@ -68,9 +77,21 @@ static u16 expected;
 static int result;
 static bool pending;
 static bool verified;
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+static u32 generation, session, serial, ticket;
+static bool acknowledged, armed;
+static bool enable_first, probe_only;
+static bool keep_clocks, keep_requested;
+static struct phy *fast_phy;
+module_param(keep_clocks, bool, 0600);
+MODULE_PARM_DESC(keep_clocks, "Keep four local clock votes during Fast WoW");
+module_param(enable_first, bool, 0600);
+MODULE_PARM_DESC(enable_first, "Fast WoW only: ENABLE/DISABLE probe, always abort suspend");
+#endif
 static bool fault;
 static struct device *owner;
 static struct clk *votes[4];
+static bool votes_kept;
 
 static int drv_rx(struct rpmsg_device *rpdev, void *data, int len, void *priv, u32 src)
 {
@@ -96,7 +117,7 @@ static int drv_rx(struct rpmsg_device *rpdev, void *data, int len, void *priv, u
 }
 
 /* RC0 only. The Kalama DT specifies the L1SS timeout in us, DRV uses ms. */
-static int drv_send(u32 cmd)
+static int drv_send(u32 cmd, bool *submitted)
 {
 	struct drv_request msg = {
 		.hdr.major = cpu_to_le16(1),
@@ -107,6 +128,7 @@ static int drv_send(u32 cmd)
 	};
 	unsigned long flags;
 	int ret, retry;
+	bool sent;
 
 	lockdep_assert_held(&drv_lock);
 	if (!channel)
@@ -128,6 +150,9 @@ static int drv_send(u32 cmd)
 			break;
 		usleep_range(5000, 5500);
 	}
+	sent = !ret;
+	if (submitted)
+		*submitted = sent;
 	if (!ret)
 		wait_for_completion_timeout(&ack, msecs_to_jiffies(DRV_TIMEOUT_MS));
 
@@ -136,6 +161,13 @@ static int drv_send(u32 cmd)
 	if (!ret)
 		ret = result;
 	spin_unlock_irqrestore(&ack_lock, flags);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	if (ticket) {
+		trace_vermeer_lpass(ticket, cmd, ret);
+		pr_info("KiwiFast %u LPASS cmd=%#x seq=%u sent=%d retry=%d ret=%d\n",
+			ticket, cmd, expected, sent, retry, ret);
+	}
+#endif
 	if (ret)
 		dev_err(&channel->dev, "DRV cmd=%#x seq=%u failed: %d\n",
 			cmd, expected, ret);
@@ -155,6 +187,9 @@ static int drv_probe(struct rpmsg_device *rpdev)
 	if (channel)
 		return -EBUSY;
 	channel = rpdev;
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	generation++;
+#endif
 	dev_info(&rpdev->dev, "Vermeer RC0 DRV channel ready\n");
 	return 0;
 }
@@ -194,7 +229,12 @@ late_initcall(vermeer_drv_init);
  * original OPP, config path, regulators and suppressible CLKREF vote.
  * GCC's PIPE mux returns to its PHY source when PIPE is enabled again.
  */
-static bool restore_failed;
+/*
+ * Independent of owner (which tracks clock balancing) and fault (which
+ * forbids another handoff). A missing remote ACK survives PM abort even
+ * when all AP clocks and the link are back. Never retry votes blindly.
+ */
+static bool access_blocked;
 
 /* IPCR is also used by modems. Only CNSS on the board's RC0 retains
  * these channels across its M3 transition in the regular suspend phase.
@@ -213,8 +253,80 @@ EXPORT_SYMBOL_GPL(vermeer_pcie_is_kiwi_cnss);
 
 bool vermeer_pcie_clocks_restored(void)
 {
-	return !READ_ONCE(owner) && !READ_ONCE(restore_failed);
+	return !smp_load_acquire(&access_blocked);
 }
+
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+/* One RC0. No rpmsg device pointer escapes drv_lock. Keep armed set on
+ * disconnect so the parent must abort rather than silently skipping DRV.
+ */
+static bool drv_current(u32 id)
+{
+	return id && id == ticket && session == generation && channel &&
+	       !fault && !owner && !once && auto_handoff && !pm_wakeup_pending();
+}
+
+int vermeer_drv_prepare(u32 *id)
+{
+	guard(mutex)(&drv_lock);
+	if (ticket || !channel || fault || owner || once || !auto_handoff ||
+	    pm_wakeup_pending() || !vermeer_pcie_clocks_restored())
+		return -EAGAIN;
+	probe_only = READ_ONCE(enable_first);
+	keep_requested = READ_ONCE(keep_clocks);
+	if (probe_only && keep_requested)
+		return -EINVAL;
+	session = generation;
+	ticket = ++serial ?: ++serial;
+	*id = ticket;
+	acknowledged = false;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(vermeer_drv_prepare);
+
+u32 vermeer_drv_request(void)
+{
+	guard(mutex)(&drv_lock);
+	return drv_current(ticket) && !acknowledged ? ticket : 0;
+}
+EXPORT_SYMBOL_GPL(vermeer_drv_request);
+
+void vermeer_drv_ack(u32 id, u32 flags)
+{
+	guard(mutex)(&drv_lock);
+	if (drv_current(id))
+		acknowledged = (flags & 0x30) == 0x30;
+	pr_info("KiwiFast %u WoW flags=%#x ack=%d\n", id, flags, acknowledged);
+}
+EXPORT_SYMBOL_GPL(vermeer_drv_ack);
+
+int vermeer_drv_validate(u32 id, bool arm)
+{
+	guard(mutex)(&drv_lock);
+	if (!drv_current(id) || !acknowledged)
+		return -EAGAIN;
+	if (arm)
+		WRITE_ONCE(armed, true);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(vermeer_drv_validate);
+
+void vermeer_drv_finish(u32 id)
+{
+	guard(mutex)(&drv_lock);
+	if (ticket == id) {
+		WRITE_ONCE(armed, false);
+		ticket = 0;
+		acknowledged = false;
+	}
+}
+EXPORT_SYMBOL_GPL(vermeer_drv_finish);
+
+bool vermeer_drv_armed(void)
+{
+	return READ_ONCE(armed);
+}
+#endif
 
 static int drv_reclaim(struct device *dev, void __iomem *parf)
 {
@@ -223,8 +335,12 @@ static int drv_reclaim(struct device *dev, void __iomem *parf)
 
 	lockdep_assert_held(&drv_lock);
 	vermeer_pm_mark(VERMEER_PM_RC_WAKE);
-	err = fault ? -ENOTCONN : drv_send(DRV_WAKE);
-	for (i = 0; i < ARRAY_SIZE(votes); i++) {
+	err = fault ? -ENOTCONN : drv_send(DRV_WAKE, NULL);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	if (fast_phy)
+		vermeer_phy_votes(fast_phy, "wake");
+#endif
+	for (i = 0; !votes_kept && i < ARRAY_SIZE(votes); i++) {
 		ret = clk_prepare_enable(votes[i]);
 		if (ret) {
 			dev_err(dev, "DRV clock %d restore failed: %d\n", i, ret);
@@ -235,9 +351,14 @@ static int drv_reclaim(struct device *dev, void __iomem *parf)
 		}
 	}
 
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	if (fast_phy) {
+		vermeer_phy_votes(fast_phy, "reclaim");
+		fast_phy = NULL;
+	}
+#endif
 	/* Do not relinquish remote votes with local clocks still missing. */
 	if (clock_err) {
-		WRITE_ONCE(restore_failed, true);
 		owner = NULL;
 		return clock_err;
 	}
@@ -253,40 +374,179 @@ static int drv_reclaim(struct device *dev, void __iomem *parf)
 	}
 	if (val == U32_MAX || (val & CLKREQ_ENABLE)) {
 		dev_err(dev, "RC0 CLKREQ override not restored: %#x\n", val);
-		WRITE_ONCE(restore_failed, true);
 		owner = NULL;
 		return -EIO;
 	}
-	ret = fault ? -ENOTCONN : drv_send(DRV_DISABLE);
+	/* Keep the LPASS vote overlapping local clock startup. Only sample
+	 * local PARF before DISABLE. 0x20 was stable in successful handoffs,
+	 * not an architectural link-ready indication. Never gate DISABLE on it.
+	 */
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	if (!err && vermeer_drv_armed()) {
+		u32 first = val;
+		int stable = 0;
+
+		for (i = 0; i < 25; i++) {
+			usleep_range(150, 200);
+			val = readl(parf + PARF_CLKREQ_OVERRIDE);
+			if (val == U32_MAX || (val & CLKREQ_ENABLE)) {
+				owner = NULL;
+				return -EIO;
+			}
+			stable = val == 0x20 ? stable + 1 : 0;
+			if (stable == 2)
+				break;
+		}
+		dev_info(dev, "KiwiRestore first=%#x last=%#x stts=%#x samples=%d votes=%u/%u/%u/%u\n",
+			 first, val, readl(parf + PARF_PM_STTS), i < 25 ? i + 1 : 25,
+			 __clk_get_enable_count(votes[0]), __clk_get_enable_count(votes[1]),
+			 __clk_get_enable_count(votes[2]), __clk_get_enable_count(votes[3]));
+	}
+#endif
+	if (vermeer_drv_armed())
+		dev_info(dev, "KiwiFast clocks restored clkreq=%#x wake=%d\n", val, err);
+	ret = fault ? -ENOTCONN : drv_send(DRV_DISABLE, NULL);
 	owner = NULL;
+	if (!err && !ret)
+		smp_store_release(&access_blocked, false);
 	return err ?: ret;
 }
 
-static bool vermeer_in_l1ss(void __iomem *parf)
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+/* AP votes are still held. Never sample DBI or the endpoint here: a
+ * config transaction can itself cause L1 exit. The local observation
+ * budget is independent of the 5 ms sent to LPASS in DRV_SLEEP.
+ */
+static bool drv_fast_ready(void __iomem *parf, const char *stage, bool wait,
+			   bool allow_active)
 {
-	u32 val = readl(parf + PARF_PM_STTS);
+	ktime_t start = ktime_get();
+	u32 ctrl = U32_MAX, stts = U32_MAX, req = U32_MAX, first = U32_MAX;
+	const char *reason = "wake";
+	unsigned int samples = 0;
+	bool ready = false;
 
-	return val != U32_MAX && (val & PARF_IN_L1SS);
+	while (!pm_wakeup_pending()) {
+		ctrl = readl(parf + PARF_PM_CTRL);
+		stts = readl(parf + PARF_PM_STTS);
+		req = readl(parf + PARF_CLKREQ_OVERRIDE);
+		if (!samples++)
+			first = stts;
+		if (ctrl == U32_MAX || stts == U32_MAX || req == U32_MAX) {
+			reason = "invalid";
+			break;
+		}
+		if (req & CLKREQ_ENABLE) {
+			reason = "override";
+			break;
+		}
+		if (ctrl & PARF_REQ_NOT_ENTR_L1) {
+			reason = "l1-inhibit";
+			break;
+		}
+		if (stts & PARF_IN_L1SS) {
+			ready = !pm_wakeup_pending();
+			if (ready)
+				reason = "ready";
+			break;
+		}
+		if (allow_active) {
+			ready = !pm_wakeup_pending();
+			reason = ready ? "probe-active" : "wake";
+			break;
+		}
+		if (!wait || ktime_us_delta(ktime_get(), start) >= 1000) {
+			reason = "no-l1ss";
+			break;
+		}
+		usleep_range(50, 100);
+	}
+	pr_info("KiwiFast %u gate=%s reason=%s ctrl=%#x first=%#x stts=%#x clkreq=%#x samples=%u us=%lld\n",
+		ticket, stage, reason, ctrl, first, stts, req, samples,
+		ktime_us_delta(ktime_get(), start));
+	return ready;
+}
+
+/* No register access, vote changes or SLEEP while LPASS might own RC0.
+ * Even a successful probe must unwind through the parent's abort path.
+ */
+static int drv_enable_probe(void __iomem *parf)
+{
+	bool submitted = false;
+	int ret, undo = 0;
+
+	if (!drv_current(ticket) || !acknowledged)
+		return -EAGAIN;
+	smp_store_release(&access_blocked, true);
+	ret = drv_send(DRV_ENABLE, &submitted);
+	if (submitted)
+		undo = drv_send(DRV_DISABLE, NULL);
+	verified = false;
+	fault = ret || undo;
+	if (!undo) {
+		smp_store_release(&access_blocked, false);
+		if (submitted)
+			drv_fast_ready(parf, "returned", false, false);
+	}
+	pr_info("KiwiFast %u probe-only enable=%d submitted=%d disable=%d blocked=%d\n",
+		ticket, ret, submitted, undo, !!undo);
+	return undo ?: ret ?: -EAGAIN;
+}
+#endif
+
+static bool drv_link_ready(void __iomem *parf, bool fast, const char *stage, bool wait)
+{
+	u32 val;
+
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	if (fast)
+		return drv_fast_ready(parf, stage, wait, false);
+#endif
+	if (!vermeer_mc_in_m3() || pm_wakeup_pending())
+		return false;
+	val = readl(parf + PARF_PM_STTS);
+	return val != U32_MAX && (val & PARF_IN_L1SS) &&
+	       !(readl(parf + PARF_CLKREQ_OVERRIDE) & CLKREQ_ENABLE);
 }
 
 int vermeer_pcie_suspend(struct device *dev, void __iomem *parf,
 			 struct phy *phy, struct clk *aux)
 {
 	unsigned int mode;
+	bool submitted = false;
+	bool fast = vermeer_drv_armed();
 	int i, ret, undo;
 
-	if (irqs_disabled() || (!READ_ONCE(once) && !READ_ONCE(auto_handoff)))
+	if (irqs_disabled() || (!READ_ONCE(once) && !READ_ONCE(auto_handoff))) {
+		if (fast)
+			dev_info(dev, "KiwiFast skip irq_off=%d auto=%d\n",
+				 irqs_disabled(), READ_ONCE(auto_handoff));
 		return 0;
+	}
 
 	guard(mutex)(&drv_lock);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	if (fast) {
+		bool valid = drv_current(ticket);
+
+		pr_info("KiwiFast %u check valid=%d ack=%d gen=%u/%u channel=%d fault=%d owner=%d once=%u auto=%d verified=%d aux=%d\n",
+			ticket, valid, acknowledged, session, generation, !!channel,
+			fault, !!owner, READ_ONCE(once), READ_ONCE(auto_handoff),
+			verified, !!aux);
+		if (!valid || !acknowledged)
+			return -EAGAIN;
+	}
+#endif
 	mode = xchg(&once, 0);
 	if (!mode && READ_ONCE(auto_handoff))
 		mode = verified ? 2 : 1;
 	if (!mode || mode > 2 || fault || owner || !channel || !aux ||
-	    (mode == 2 && !verified) || !vermeer_mc_in_m3() ||
-	    pm_wakeup_pending() ||
-	    !vermeer_in_l1ss(parf) ||
-	    (readl(parf + PARF_CLKREQ_OVERRIDE) & CLKREQ_ENABLE))
+	    (mode == 2 && !verified)) {
+		if (fast)
+			dev_info(dev, "KiwiFast skip policy mode=%u\n", mode);
+		return 0;
+	}
+	if (!fast && !drv_link_ready(parf, false, "pre", true))
 		return 0;
 
 	votes[0] = aux;
@@ -296,27 +556,68 @@ int vermeer_pcie_suspend(struct device *dev, void __iomem *parf,
 		return 0;
 	}
 
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	if (fast) {
+		pr_info("KiwiFast %u clock-count aux=%u phy_aux=%u rchng=%u pipe=%u probe=%d\n",
+			ticket, __clk_get_enable_count(votes[0]),
+			__clk_get_enable_count(votes[1]), __clk_get_enable_count(votes[2]),
+			__clk_get_enable_count(votes[3]), probe_only);
+		if (probe_only) {
+			if (!drv_fast_ready(parf, "pre", false, true))
+				return -EAGAIN;
+			return drv_enable_probe(parf);
+		}
+	}
+#endif
+	if (fast && !drv_link_ready(parf, true, "pre", true))
+		return 0;
+
+enable:
 	/* All child noirq config traffic has finished. GLINK uses IRQF_NO_SUSPEND. */
-	ret = drv_send(DRV_ENABLE);
-	if (ret || mode == 1 || !vermeer_mc_in_m3() || pm_wakeup_pending() ||
-	    (readl(parf + PARF_CLKREQ_OVERRIDE) & CLKREQ_ENABLE) ||
-	    !vermeer_in_l1ss(parf)) {
+	smp_store_release(&access_blocked, true);
+	ret = drv_send(DRV_ENABLE, &submitted);
+	if (ret || mode == 1 || !drv_link_ready(parf, fast, "enabled", false)) {
 		/* An ACK timeout does not prove the request was not received. */
 		undo = 0;
-		if (!ret || ret == -ETIMEDOUT)
-			undo = drv_send(DRV_DISABLE);
+		if (submitted)
+			undo = drv_send(DRV_DISABLE, NULL);
+		/* A transport rejection sent nothing. Otherwise require an
+		 * acknowledged DISABLE before the host can probe the link.
+		 */
+		if (!undo)
+			smp_store_release(&access_blocked, false);
 		fault = ret || undo;
 		verified = !fault;
 		dev_info(dev, "DRV handshake mode=%u enable=%d disable=%d\n",
 			 mode, ret, undo);
+		/* Prove both directions on a fresh channel before dropping
+		 * votes. Repeat ENABLE only once, after the probe completed.
+		 */
+		if (fast && verified && mode == 1 &&
+		    drv_link_ready(parf, fast, "probe", false)) {
+			mode = 2;
+			goto enable;
+		}
 		return ret ?: undo;
 	}
 
+	verified = true;
 	owner = dev;
 	vermeer_pm_mark(VERMEER_PM_RC_SLEEP);
-	for (i = ARRAY_SIZE(votes) - 1; i >= 0; i--)
-		clk_disable_unprepare(votes[i]);
-	ret = drv_send(DRV_SLEEP);
+	votes_kept = false;
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	fast_phy = fast ? phy : NULL;
+	votes_kept = fast && keep_requested;
+	if (fast_phy)
+		vermeer_phy_votes(fast_phy, "enabled");
+#endif
+	if (!votes_kept)
+		for (i = ARRAY_SIZE(votes) - 1; i >= 0; i--)
+			clk_disable_unprepare(votes[i]);
+	if (fast)
+		dev_info(dev, "KiwiFast clocks %s pipe/rchng/phy-aux/aux\n",
+			 votes_kept ? "retained" : "dropped");
+	ret = drv_send(DRV_SLEEP, NULL);
 	if (ret) {
 		/* A failed suspend callback does not get a resume callback. */
 		undo = drv_reclaim(dev, parf);
@@ -358,6 +659,12 @@ int vermeer_pcie_check_link(struct device *dev, void __iomem *parf, void __iomem
 	u16 val;
 	int ret;
 
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	if (vermeer_drv_armed())
+		dev_info(dev, "KiwiRestore post-disable lnk=%#x ltssm=%#x clkreq=%#x stts=%#x\n",
+			 readw(status), readl(parf + PARF_LTSSM),
+			 readl(parf + PARF_CLKREQ_OVERRIDE), readl(parf + PARF_PM_STTS));
+#endif
 	ret = readw_poll_timeout(status, val, vermeer_link_ready(val),
 				 1000, 20000);
 	if (!ret)
@@ -376,6 +683,8 @@ int vermeer_pcie_check_link(struct device *dev, void __iomem *parf, void __iomem
 	/* Give ongoing training time to finish. Restart a stalled LTSSM
 	 * once without asserting PERST or removing the radio's supplies.
 	 */
+	dev_warn_ratelimited(dev, "RC0 link slow lnk=%#x restart_ltssm=%d\n",
+			     val, !(val & PCI_EXP_LNKSTA_LT));
 	if (!(val & PCI_EXP_LNKSTA_LT)) {
 		ctl = readl(parf + PARF_LTSSM);
 		if (ctl == U32_MAX)
