@@ -10,6 +10,19 @@
 - 对照原厂 `OS4.0.2.0.XNKCNXM` `msm_drm.ko` 的 `mi_dsi_update_lhbm_cmd_87reg` 和 `aa_alpha_M11_PANEL_PA`（328 项逐项一致），在驱动中补入 `vermeer_n11_aa_alpha[0x148]`，对 `cur_bl < 0x148` 统一写入 `(vermeer_n11_aa_alpha[cur_bl] | 0x1000)`，对 `cur_bl >= 0x148` 保持 `0xDF = cur_bl << 2` 与 `0x87 = 0x1FFF`。同步在 `vendor/xiaomi/vermeer/scripts/test_n11_doze.{c,py}` 补充普通亮屏 `0x01..0x147`、边界 `0x147/0x148` 与高亮度回归断言，原有 HLPM 序列哈希不变。
 - `make -f build.mk check-vermeer`（350 项测试，1 项因缺少 `qemu-aarch64` 跳过）和 `git diff --check` 通过。基于 `47879b66db1c` 和国行 `OS4.0.2.0.XNKCNXM` 构建 `6.18.70-android17-6-4k-vermeer-lhbmfix1` 调试版（`VERMEER_DEBUG=1`、`VERMEER_BOOT_LOG=1`、`VERMEER_KASAN=1`、`VERMEER_DEBUG_SU=1`，`OUT_DIR=out/lhbmfix1-47879b66-debug-sukisu`），`verify-boot`、`verify-modules`（175 个 SELinux 标签、7 个 WLAN 模块/1099 项 CRC、22 个 EROFS 模块/3040 项 CRC）及 AnyKernel3 打包通过。未执行公共路径 `check-board-off`（本次仅修改板级面板驱动与主机测试）。用户反馈实机测试通过（低亮度指纹识别整屏亮度升高问题已修复），未单列槽位及 SukiSU/AOD 细分检查项。
 
+## 未提交 · 合并启动和 panic 日志
+
+启动日志和 panic 转储共用 init 在 /metadata 打开的编号日志。延迟写入和 panic 追加均使用打开文件时的凭据。不能直接落盘时保留内存记录，下次启动恢复到新日志。两项功能在 bootlog.c 中独立编译，保留 alt_pstore 参数路径。
+
+## 未提交 · SCM WAITQ IRQ 接入、串行延迟页表池与 bootlog 游标修复
+
+- 卡启动取证：`MP_ASSIGN` 进入 TZ `WAITQ_SLEEP` 后，SM8550 老固件不支持 `GET_INFO`（`0x42000c16`），而内核 `probe` 回退 `platform_get_irq` 依赖 DT `interrupts`。Qualcomm 上游补丁确认 bootloader 按节点名 `qcom_scm` 往 DT 写 IRQ；原厂 `vendor_boot` 节点名为 `qcom_scm`，内核 `vermeer.dts` 为 `scm` 且 `boot.c` 切换内置 DTB 时未继承 ABL 写入的属性，导致 IRQ 无法注册。
+- `drivers/platform/xiaomi/vermeer/boot.c`：新增 `vermeer_merge_scm_irq`，从 ABL 传入的 FDT 的 `/firmware/qcom_scm`（回退按 `qcom,scm` compatible 查找）读取 `interrupts`，校验 GIC SPI（0）、SPI 号 `<1020`、触发类型 1/4、长度不少于 12 字节后，取前 3 个 cell 并补第 4 个 0 cell 组成 16 字节（`<0 spi flags 0>`）写入内置板级 DT 的 `/firmware/scm` 节点。实测确认 ABL 写入的是标准 3-cell（12 字节，SPI 930 flags 1），而本机 GICv3 DT `#interrupt-cells = <4>` 要求 16 字节（直接拷 12 字节导致 `of_irq_parse_one` 读第 4 个 cell 越界返回 `-ENXIO`；GICv3 驱动本身只用前 3 个 cell），补齐尾部 0 cell 以同时满足两层解析。
+- `drivers/firmware/qcom/qcom_scm.c`：保留 1000 ms WAITQ 超时兜底；probe 注册到中断时打印 `qcom-scm waitq IRQ ... registered`，缺失 IRQ 时告警；IRQ handler 补齐 `WAKE_ALL`（`complete_all`）分支，与原厂 5.15 `scm_waitq_flag_handler` 行为对齐。
+- `drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c`：安全页表池同步预分配降为每池 2 页（当前 5 池共 10 次 `MP_ASSIGN`）；移除每池并发 `refill_work`，改为全局单个 `delayed_work` 轮转服务各池，15 秒后才启动预热、每步最多分配 1 页并间隔 20 ms 再排队，分配失败时 1 秒后重试，避免多 worker 并发抢 `qcom_scm_lock` 向 TZ 灌入突发 `MP_ASSIGN`。
+- `drivers/platform/xiaomi/vermeer/bootlog.c`：修复 `kmsg_dump_get_line` 失败不推进 `cur_seq` 导致 `/metadata/vermeer-boot-*.log` 在约 2.5 秒永久停滞的问题（游标落后环尾时重对齐到活跃窗口一次）；标签白名单新增 `qcom-scm`、`WAITQ`、`assign_mem`、`msm_video`、`msm-eva`。
+- 模块源码基线保持当前工作树原版模块（与当前手机运行一致），未回退或重导外部模块；同时保留了构建期间并行会话写入的 `alt_pstore` 合并进 `bootlog.c` 的改动（当前 `Makefile` 将 `bootlog.o` 合并编译）。改动未提交、未刷机。v3 实测确认：ABL 向 `/firmware/qcom_scm` 写入标准 3-cell `interrupts`（SPI 930 flags 1），补齐第 4 个 0 cell 为 16 字节后内核成功注册中断（`qcom-scm waitq IRQ 41 registered (wq_cnt=1)`，`/proc/interrupts` 显示 `GICv3 962 Edge qcom-scm`）。SM8550 TZ 不支持 `GET_INFO`，`wq_cnt` 走默认单队列 `1`；核对 6.18 与原厂 5.15 协议链路一致（`WAITQ_SLEEP` 等待 completion → IRQ 中 `GET_WQ_CTX` + `complete`/`complete_all` → 回发 `RESUME`）。注：原厂 5.15 `probe` 要求 `compatible` 含 `qcom,scm-v1.1` 才注册 IRQ，而 vermeer DT 无此项，原厂在 vermeer 上实际未注册该 IRQ。开机约 100 秒空闲 20 秒 ftrace 采样中 6 次 SMC 均同步完成（未进入 `WAITQ_SLEEP`），IRQ 计数暂为 0 属正常；15–22 秒串行页表池预热期间未见 `WAITQ completion timeout` 或 `GET_WQ_CTX` 失败。后续多次重启稳定性与真实 `WAITQ_SLEEP` 唤醒待用户长期实测。
+
 ## 未提交 · aodfix9 启动停滞与 B 槽恢复
 
 - 国行 OS4.0.2.0.XNKCNXM、B 槽，用户报告 `aodfix9` 超过两分钟仍停在首屏。照片显示第二阶段 init 已启动，4.717 秒固件挂载完成，约 31 秒首屏停止更新。Recovery 读回的内核和覆盖层与该包匹配。对应的第 18 份启动日志在 2.624 秒截断，pstore 为空，未找到非空 panic 文件。无法确定之后的首个错误。
