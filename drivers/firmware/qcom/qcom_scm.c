@@ -134,6 +134,7 @@ static const u8 qcom_scm_cpu_warm_bits[QCOM_SCM_BOOT_MAX_CPUS] = {
 };
 
 #define QCOM_SMC_WAITQ_FLAG_WAKE_ONE	BIT(0)
+#define QCOM_SMC_WAITQ_FLAG_WAKE_ALL	BIT(1)
 
 #define QCOM_DLOAD_MASK		GENMASK(5, 4)
 #define QCOM_DLOAD_NODUMP	0
@@ -142,6 +143,12 @@ static const u8 qcom_scm_cpu_warm_bits[QCOM_SCM_BOOT_MAX_CPUS] = {
 #define QCOM_DLOAD_BOTHDUMP	3
 
 #define QCOM_SCM_DEFAULT_WAITQ_COUNT 1
+
+/*
+ * Some boards have no WAITQ IRQ in DT and fail to query one from TZ. A pending
+ * WAITQ_SLEEP must never park a caller forever holding qcom_scm_lock.
+ */
+#define QCOM_SCM_WAITQ_TIMEOUT msecs_to_jiffies(1000)
 
 static const char * const qcom_scm_convention_names[] = {
 	[SMC_CONVENTION_UNKNOWN] = "unknown",
@@ -2498,12 +2505,18 @@ int qcom_scm_wait_for_wq_completion(struct device *dev, u32 wq_ctx)
 	if (IS_ERR(wq))
 		return PTR_ERR(wq);
 
-	wait_for_completion(wq);
+	if (!wait_for_completion_timeout(wq, QCOM_SCM_WAITQ_TIMEOUT)) {
+		reinit_completion(wq);
+		dev_err_ratelimited(scm->dev,
+				    "WAITQ completion timeout for wq_ctx=%u\n",
+				    wq_ctx);
+		return -ETIMEDOUT;
+	}
 
 	return 0;
 }
 
-static int qcom_scm_waitq_wakeup(struct qcom_scm *scm, unsigned int wq_ctx)
+static int qcom_scm_waitq_wakeup(struct qcom_scm *scm, unsigned int wq_ctx, u32 flags)
 {
 	struct completion *wq;
 
@@ -2511,7 +2524,10 @@ static int qcom_scm_waitq_wakeup(struct qcom_scm *scm, unsigned int wq_ctx)
 	if (IS_ERR(wq))
 		return PTR_ERR(wq);
 
-	complete(wq);
+	if (flags == QCOM_SMC_WAITQ_FLAG_WAKE_ALL)
+		complete_all(wq);
+	else
+		complete(wq);
 
 	return 0;
 }
@@ -2529,12 +2545,13 @@ static irqreturn_t qcom_scm_irq_handler(int irq, void *data)
 			goto out;
 		}
 
-		if (flags != QCOM_SMC_WAITQ_FLAG_WAKE_ONE) {
+		if (flags != QCOM_SMC_WAITQ_FLAG_WAKE_ONE &&
+		    flags != QCOM_SMC_WAITQ_FLAG_WAKE_ALL) {
 			dev_err(scm->dev, "Invalid flags received for wq_ctx: %u\n", flags);
 			goto out;
 		}
 
-		ret = qcom_scm_waitq_wakeup(scm, wq_ctx);
+		ret = qcom_scm_waitq_wakeup(scm, wq_ctx, flags);
 		if (ret)
 			goto out;
 	} while (more_pending);
@@ -2671,12 +2688,17 @@ static int qcom_scm_probe(struct platform_device *pdev)
 	if (irq < 0) {
 		if (irq != -ENXIO)
 			return irq;
+		dev_warn(scm->dev,
+			 "qcom-scm waitq IRQ missing (%d), relying on %u ms timeout\n",
+			 irq, jiffies_to_msecs(QCOM_SCM_WAITQ_TIMEOUT));
 	} else {
 		ret = devm_request_threaded_irq(scm->dev, irq, NULL, qcom_scm_irq_handler,
 						IRQF_ONESHOT, "qcom-scm", scm);
 		if (ret < 0)
 			return dev_err_probe(scm->dev, ret,
 					     "Failed to request qcom-scm irq\n");
+		dev_info(scm->dev, "qcom-scm waitq IRQ %d registered (wq_cnt=%u)\n",
+			 irq, scm->wq_cnt);
 	}
 
 	/*

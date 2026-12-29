@@ -121,9 +121,12 @@ static void __init vermeer_filter_bootargs(char *args)
 			 loglevel_filtered);
 }
 
+static void __init vermeer_merge_scm_irq(void *target, const void *abl);
+
 /* ABL assigns queue capabilities and IRQs at boot. Never transplant handles
  * to nodes in the outer tree, or use fixed capabilities from another boot.
  */
+
 static void __init vermeer_merge_rm(void *target, const void *abl)
 {
 	const fdt32_t *reg, *ints;
@@ -242,9 +245,69 @@ static int __init vermeer_merge_boot_params(void *target, int capacity, const vo
 			return ret;
 	}
 
+	vermeer_merge_scm_irq(target, abl);
 	if (IS_BUILTIN(CONFIG_GUNYAH))
 		vermeer_merge_rm(target, abl);
 	return fdt_pack(target);
+}
+
+/*
+ * ABL patches the SCM WAITQ interrupt into /firmware/qcom_scm in its own DTB.
+ * Our embedded board DTB names the node /firmware/scm and omits interrupts, so
+ * carry the validated GIC specifier over before switching the kernel to it.
+ * Keep outside the vermeer_merge_rm..vermeer_merge_boot_params unit-test slice.
+ */
+static void __init vermeer_merge_scm_irq(void *target, const void *abl)
+{
+	const fdt32_t *ints;
+	fdt32_t irq_prop[4];
+	u32 spi, flags;
+	int src, dst, len;
+
+	src = fdt_path_offset(abl, "/firmware/qcom_scm");
+	if (src < 0)
+		src = fdt_node_offset_by_compatible(abl, -1, "qcom,scm");
+	if (src < 0) {
+		pr_warn("Vermeer: SCM node missing in ABL DT (%d), no IRQ copy\n", src);
+		return;
+	}
+	ints = fdt_getprop(abl, src, "interrupts", &len);
+	/* ABL writes standard 3-cell GIC <type spi flags>, while board GIC DT uses
+	 * #interrupt-cells = <4> with a trailing zero cell ignored by gic-v3 driver.
+	 */
+	if (!ints || len < 12) {
+		pr_warn("Vermeer: ABL SCM node has invalid interrupts length (len=%d)\n",
+			len);
+		return;
+	}
+	if (fdt32_to_cpu(ints[0]) != 0) {
+		pr_warn("Vermeer: ABL SCM interrupts not GIC_SPI: %u\n",
+			fdt32_to_cpu(ints[0]));
+		return;
+	}
+	spi = fdt32_to_cpu(ints[1]);
+	flags = fdt32_to_cpu(ints[2]);
+	if (spi >= 1020 || (flags != 1 && flags != 4)) {
+		pr_warn("Vermeer: ABL SCM interrupts out of range spi=%u flags=%u\n",
+			spi, flags);
+		return;
+	}
+	irq_prop[0] = cpu_to_fdt32(0);
+	irq_prop[1] = cpu_to_fdt32(spi);
+	irq_prop[2] = cpu_to_fdt32(flags);
+	irq_prop[3] = cpu_to_fdt32(0);
+
+	dst = fdt_path_offset(target, "/firmware/scm");
+	if (dst < 0)
+		dst = fdt_path_offset(target, "/firmware/qcom_scm");
+	if (dst < 0)
+		dst = fdt_node_offset_by_compatible(target, -1, "qcom,scm");
+	if (dst < 0 || fdt_setprop(target, dst, "interrupts", irq_prop, sizeof(irq_prop))) {
+		pr_warn("Vermeer: failed to set SCM interrupts on board DT\n");
+		return;
+	}
+	pr_info("Vermeer: copied ABL SCM WAITQ GIC SPI %u flags %u into board DT\n",
+		spi, flags);
 }
 
 static bool __init vermeer_select_ufs_fdt(const void *abl)
