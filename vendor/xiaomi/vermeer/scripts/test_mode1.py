@@ -85,7 +85,7 @@ int main(void)
 """)
 
     def test_retention(self):
-        src = (ROOT / 'drivers/platform/xiaomi/vermeer/alt_pstore.c').read_text()
+        src = (ROOT / 'drivers/platform/xiaomi/vermeer/bootlog.c').read_text()
         header = (ROOT / 'include/linux/vermeer_alt_pstore.h').read_text()
         enum = header[header.index('enum vermeer_pm_phase'):header.index('};') + 2]
         state = src[src.index('#if defined(CONFIG_XIAOMI_VERMEER_DEBUG)'):

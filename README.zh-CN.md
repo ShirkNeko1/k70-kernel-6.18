@@ -174,8 +174,8 @@ make -f build.mk "${args[@]}" verify-boot verify-modules
 - 画面停在绿色 `firmware_mnt ready` 表示固件挂载已完成。首屏只显示部分事件，约 30 秒停止刷新。在已授权的 Recovery 中先保存编号最大的启动日志，核对挂载时间与照片是否吻合。文件可能早于画面截断。若有后续日志，依次检查 [模块加载](vendor/xiaomi/vermeer/README.zh-CN.md#os4-启动时序)、`late-fs`、`/data` 挂载和 `apexd`。不要据此格式化数据。
 - 默认调试版同时使用 `VERMEER_KASAN=1`（`GKI_DDK_COMPAT=1` 时把内置命令行从 `kasan=off` 改为 `kasan=on kasan.mode=sync`），并在 [board.config](arch/arm64/configs/vermeer/board.config) 显式开启 `CONFIG_DEBUG_INFO`、`CONFIG_DEBUG_INFO_DWARF5`、`CONFIG_KALLSYMS`、`CONFIG_KALLSYMS_ALL`、`CONFIG_MAGIC_SYSRQ`、`CONFIG_PSTORE`、`CONFIG_PSTORE_RAM`、`CONFIG_PSTORE_CONSOLE`、`CONFIG_PSTORE_PMSG`、`CONFIG_DEBUG_KERNEL`、`CONFIG_FRAME_POINTER` 和 `CONFIG_STACKTRACE`。普通版关闭 `VERMEER_KASAN` 和两项诊断，但保留静态调试信息配置。
 - `CONFIG_CMDLINE` 在 arm64 上先于 ABL 传入的 chosen `bootargs` 拼接，而原厂 ABL 参数尾部带 `kasan=off`，会自动覆盖内置的 `kasan=on kasan.mode=sync`。[boot.c](drivers/platform/xiaomi/vermeer/boot.c) 的 `vermeer_filter_bootargs()` 在合并 ABL 参数时过滤全部 `kasan=` / `kasan.*` 令牌，使 KASAN 开关只由内置命令行决定（默认 debug 为 `kasan=on kasan.mode=sync`，普通版为 `kasan=off`）。
-- 板级 DT 为日志动态预留 4 MiB。启动后检查 `dmesg` 的 `Registered ramoops`、`ramoops: using` 和 `Vermeer alt_pstore: armed`。出现故障后，优先保存 `/sys/fs/pstore/` 中的 `dmesg-ramoops-*`、`console-ramoops-*` 和 `pmsg-ramoops-*`。首次启动可能没有旧记录。冷复位、固件清内存、动态地址变化或启动后用户空间清理均可能造成缺失。
-- `CONFIG_XIAOMI_VERMEER_ALT_PSTORE=y` 在 panic 时先把日志尾部写入独立的 256 KiB 区域。普通任务在设备休眠流程之外仍尝试直接写文件。硬中断、原子上下文或设备休眠期间跳过文件写入。下次启动时，首个可用的 F2FS 挂载回调校验长度及 CRC，成功后打印 `Vermeer alt_pstore: recovered`，再预打开下一槽。一起检查 `/metadata/kmsg_panic_*.txt` 和 `/data/unencrypted/kmsg_panic_*.txt`，每处最多十份。零字节文件是预留槽，按修改时间查找非空文件。
+- 板级 DT 为日志动态预留 4 MiB。启动后检查 `dmesg` 的 `Registered ramoops`、`ramoops: using` 和 `Vermeer: metadata boot log opened`。出现故障后，优先保存 `/sys/fs/pstore/` 中的 `dmesg-ramoops-*`、`console-ramoops-*` 和 `pmsg-ramoops-*`。首次启动可能没有旧记录。冷复位、固件清内存、动态地址变化或启动后用户空间清理均可能造成缺失。
+- `CONFIG_XIAOMI_VERMEER_ALT_PSTORE=y` 在 panic 时先把日志尾部写入独立的 256 KiB 区域。普通任务在设备休眠流程之外仍尝试直接写文件。硬中断、原子上下文或设备休眠期间跳过文件写入。panic 尾部直接追加到本次启动的 `/metadata/vermeer-boot-<编号>.log`。未写入磁盘的保留记录在下次启动打开新日志时校验长度和 CRC，成功后追加到新文件开头，并打印 `Vermeer alt_pstore: recovered previous panic`。两种写入均使用 init 打开日志时的凭据，文件权限为 0600。
 - 无 panic 的复位可在下次启动后读取 `/sys/module/alt_pstore/parameters/previous_pm_phase`（0 表示没有有效记录），也可从 `dmesg` 查找 `Vermeer: previous PM phase=`。1 表示启动，2 表示开始准备休眠，3 表示 CNSS 尝试进入 M3，4 表示 noirq 复查通过，5 表示开始向 LPASS 交接时钟，6 表示开始回收时钟，7 表示 RC0 链路检查通过并解除访问限制，8 表示 CNSS 尝试恢复总线，9 表示 WLAN 驱动恢复成功，10 表示收到休眠结束通知（包括中止）。部分阶段按条件跳过。阶段号仅表示最后一次写入的位置。
 - 当前板级命令行使用 `console=ttynull earlycon loglevel=3`，保留 GENI 驱动与早期控制台。常规日志请读取内核环形缓冲。控制台输出受日志等级和休眠状态限制，阶段记录直接写入预留内存。
 - 停在 Redmi 标志时，滚动日志尚未显示，无法仅凭画面确定内核是否已启动。对比同一 ROM、源码和调试选项下的 `LTO=thin` 与 `LTO=none`，优先保留可读取的 `/sys/fs/pstore/console-ramoops-*` 和 `dmesg-ramoops-*`。
@@ -222,7 +222,7 @@ git diff --stat "$ACK" -- arch/arm64/configs drivers/platform/xiaomi vendor/xiao
 | [suspend.c](drivers/platform/xiaomi/vermeer/suspend.c) 和 [clock.c](drivers/platform/xiaomi/vermeer/clock.c) | `power:suspend_resume` 标记每次 s2idle 的 MC0 窗口，平台回调采样 XO 和 DSP。时钟锁内只复制快照，`incomplete` 表示采样不完整 |
 | [compat.c](drivers/platform/xiaomi/vermeer/compat.c) | 兼容旧 `netmgrd` 的内核版本识别，防止其跳过 rmnet 初始化。其他进程仍读取正常版本 |
 | [bootlog.c](drivers/platform/xiaomi/vermeer/bootlog.c) 和 [reboot.c](drivers/platform/xiaomi/vermeer/reboot.c) | 调试版通过 `sched_process_exec` 观察 init，平台重启通知器保留正常重启超时保护 |
-| [alt_pstore.c](drivers/platform/xiaomi/vermeer/alt_pstore.c) | 注册 ramoops，记录待机阶段，保存和恢复 panic 日志到 F2FS 轮转槽 |
+| [bootlog.c](drivers/platform/xiaomi/vermeer/bootlog.c) | 注册 ramoops，记录待机阶段，将 panic 转储追加到同一份启动日志 |
 
 ## 6. 实机回归清单
 
@@ -232,7 +232,7 @@ git diff --stat "$ACK" -- arch/arm64/configs drivers/platform/xiaomi vendor/xiao
 | --- | --- |
 | 冷启动与数据 | `uname -r`、`ro.boot.slot_suffix`、`sys.boot_completed`、Boot Control 成功标记，解锁后确认 `/metadata` 和 `/data` 可读写，原有加密数据可访问 |
 | 无线与蜂窝 | WLAN 冷启动枚举、双 STA、热点、WPA3 长待机重连、蓝牙通话与 A2DP，移动数据和 rmnet 接口 |
-| 崩溃日志 | 调试版用 Magic SysRq 的 crash 功能触发 panic，等待 `panic=35` 自动重启后检查 `/data/unencrypted/kmsg_panic_1.txt` 到 `kmsg_panic_10.txt`（或 `/metadata` 同名文件）包含 panic 原因和当前 CPU 栈，并确认多次 panic 依次写入新槽位、超过 10 份时覆盖 mtime 最早的旧日志 |
+| 崩溃日志 | 调试版用 Magic SysRq 的 crash 功能触发 panic，重启后检查本次和上次的 `/metadata/vermeer-boot-<编号>.log`，核对 panic 原因、CPU 栈和启动记录 |
 | 显示与输入 | 60、90、120 Hz 来回切换、熄屏恢复、触控、指纹、亮度及 WQHD+ 重启后的尺寸 |
 | 媒体与供电 | 首次及再次打开相机、视频录制与播放、扬声器、充电状态、温度和 NFC |
 | USB 与存储 | OTG 挂载和安全移除、重插 ADB、`/proc/swaps` 与 `/sys/block/zram0/comp_algorithm`。不要重置正在使用的交换盘 |

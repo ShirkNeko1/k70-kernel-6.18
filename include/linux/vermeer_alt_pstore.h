@@ -17,11 +17,9 @@ enum vermeer_pm_phase {
 
 #ifdef CONFIG_XIAOMI_VERMEER_ALT_PSTORE
 void vermeer_pm_mark(enum vermeer_pm_phase phase);
-void vermeer_alt_pstore_mount(const char *target);
 void vermeer_alt_pstore_panic(void);
 #else
 static inline void vermeer_pm_mark(enum vermeer_pm_phase phase) { }
-static inline void vermeer_alt_pstore_mount(const char *target) { }
 static inline void vermeer_alt_pstore_panic(void) { }
 #endif
 

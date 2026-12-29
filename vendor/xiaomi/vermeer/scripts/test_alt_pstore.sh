@@ -38,33 +38,27 @@ my $header = slurp('include/linux/vermeer_alt_pstore.h');
 has($header, '#ifdef CONFIG_XIAOMI_VERMEER_ALT_PSTORE', 'header guard');
 has($header, 'static inline void vermeer_alt_pstore_panic(void) { }', 'header stub');
 
-my $src = slurp('drivers/platform/xiaomi/vermeer/alt_pstore.c');
+my $src = slurp('drivers/platform/xiaomi/vermeer/bootlog.c');
 has($src, '#define VERMEER_ALT_PSTORE_BUF_SIZE', 'buffer size define');
 has($src, '(256 * 1024)', '256 KiB buffer');
-has($src, '#define VERMEER_ALT_PSTORE_MAX_LOGS', 'max log slots define');
-die "max log slots must be 10\n"
-    unless $src =~ /#define\s+VERMEER_ALT_PSTORE_MAX_LOGS\s+10\b/;
-die "slot file name pattern missing\n"
-    unless $src =~ /#define\s+VERMEER_ALT_PSTORE_FILE_FMT\s+"kmsg_panic_%d\.txt"/;
 has($src, 'static char alt_pstore_buf[VERMEER_ALT_PSTORE_BUF_SIZE];', 'static buffer');
 has($src, 'atomic_cmpxchg(&alt_pstore_dumping', 'reentrancy guard');
 has($src, 'd_unlinked(file->f_path.dentry)', 'unlinked file fallback');
-has($src, 'get_fs_root(init1->fs, &root)', 'PID 1 root fallback');
-has($src, 'override_creds(cred)', 'saved credential override');
-has($src, '"kmsg_panic_%d.txt"', 'panic log slot format');
-has($src, '.dir = "/data/unencrypted"', 'data slot directory');
-has($src, '.path = "/data/unencrypted/kmsg_panic_1.txt"', 'data default path');
-has($src, 'if (!READ_ONCE(t->cred))', 'save mount credentials before arm');
-has($src, '.path = "/metadata/kmsg_panic_1.txt"', 'metadata default path');
-has($src, 'slot <= VERMEER_ALT_PSTORE_MAX_LOGS', 'slot scan bound');
-has($src, 'kern_path(slot_path, 0, &path)', 'slot stat lookup');
-has($src, 'vfs_getattr(&path, &st, STATX_BASIC_STATS', 'slot attr read');
-has($src, 'timespec64_compare(&st.mtime, &oldest) < 0', 'oldest mtime selection');
-has($src, 'if (!st.size)', 'empty placeholder reuse');
-has($src, 'alt_pstore_pick_slot(t)', 'slot picker call');
-has($src, 'file_update_time(file);', 'mtime refresh');
+has($src, 'O_WRONLY | O_CREAT | O_EXCL | O_APPEND | O_NOFOLLOW, 0600', 'private append-only boot log');
+has($src, 'CLASS(override_creds, old)(file->f_cred)', 'panic uses boot log opener domain');
+has($src, 'file = smp_load_acquire(&bootlog)', 'panic uses shared file');
 
-my $helper = substr($src, index($src, 'static int alt_pstore_write_target'));
+my $worker = substr($src, index($src, '/* The panic writer uses'));
+$worker = substr($worker, 0, index($worker, 'static int bootlog_restart'));
+before(index($worker, 'override_creds(bootlog->f_cred)'), index($worker, 'kernel_write('),
+       'worker enters metadata opener domain before writing');
+before(index($worker, 'vfs_fsync('), index($worker, 'revert_creds(old)'),
+       'worker syncs in metadata opener domain');
+before(index($worker, 'revert_creds(old)'), index($worker, 'fput(bootlog)'),
+       'restore worker credentials before releasing file');
+has($src, '#define MODULE_PARAM_PREFIX "alt_pstore."', 'stable parameter namespace');
+
+my $helper = substr($src, index($src, 'static int bootlog_append_panic'));
 $helper = substr($helper, 0, index($helper, 'void vermeer_alt_pstore_panic'));
 my $dump = substr($src, index($src, 'void vermeer_alt_pstore_panic(void)'));
 my $gate = index($dump, 'preempt_count() != PREEMPT_DISABLE_OFFSET');
@@ -73,13 +67,11 @@ my $getbuf = index($dump, 'kmsg_dump_get_buffer(&iter, true, alt_pstore_buf');
 my $save = index($dump, 'local_irq_save(flags);');
 my $preempt_on = index($dump, 'preempt_enable_no_resched_notrace();');
 my $irq_on = index($dump, 'local_irq_enable();');
-my $write_call = index($dump, 'alt_pstore_write_target(t, alt_pstore_buf, len);');
+my $write_call = index($dump, 'bootlog_append_panic(file, alt_pstore_buf, len);');
 my $irq_off = index($dump, 'local_irq_disable();');
 my $preempt_off = index($dump, 'preempt_disable_notrace();');
 my $restore = index($dump, 'local_irq_restore(flags);');
-my $kwrite = index($helper, 'kernel_write(file, buf, len, &pos);');
-my $truncate = index($helper, 'vfs_truncate(&file->f_path, len)');
-my $update_time = index($helper, 'file_update_time(file);');
+my $kwrite = index($helper, 'kernel_write(file, buf, len, &off);');
 my $fsync = index($helper, 'vfs_fsync(file, 0)');
 my $backup = index($dump, 'alt_pstore_backup(alt_pstore_buf, len);');
 before($getbuf, $backup, 'copy kmsg before reserved RAM backup');
@@ -90,7 +82,7 @@ has($src, 'postcore_initcall_sync(vermeer_ramoops_init)', 'bind before arm64 res
 has($src, 'platform_device_register_data(NULL, "ramoops"', 'dynamic ramoops');
 has($src, 'len > sizeof(r->data)', 'retained payload length bound');
 has($src, 'crc32_le(0, buf, len) != readl(&r->crc)', 'retained payload CRC');
-before(index($src, 'alt_pstore_recover(file)'), index($src, 'smp_store_release(&t->file'),
+before(index($src, 'alt_pstore_recover(file)'), index($src, 'smp_store_release(&bootlog'),
        'recover before arming next panic slot');
 before($rewind, $getbuf, 'kmsg_dump rewind before get_buffer');
 before($getbuf, $save, 'buffer copy before IRQ handling');
@@ -100,10 +92,7 @@ before($irq_on, $write_call, 'IRQ enable before dump loop');
 before($write_call, $irq_off, 'dump loop before IRQ disable');
 before($irq_off, $preempt_off, 'IRQ disable before preemption disable');
 before($preempt_off, $restore, 'preemption disable before IRQ restore');
-before($kwrite, $truncate, 'write before truncate');
-before($truncate, $update_time, 'truncate before mtime refresh');
-before($update_time, $fsync, 'mtime refresh before fsync');
-
+before($kwrite, $fsync, 'sync after panic append');
 
 my $boot = slurp('drivers/platform/xiaomi/vermeer/boot.c');
 has($boot, '"kasan="', 'ABL KASAN filter');
@@ -121,19 +110,15 @@ has($boot, '"loglevel="', 'ABL console loglevel filter');
 has($boot, 'loglevel_filtered', 'loglevel filter counter');
 
 my $mount = slurp('drivers/platform/xiaomi/vermeer/mount.c');
-has($mount, '#include <linux/vermeer_alt_pstore.h>', 'mount include');
-has($mount, 'vermeer_alt_pstore_mount(target);', 'mount hook call');
+before(index($mount, 'if (task_pid_nr(current) == 1)'), index($mount, 'vermeer_start_bootlog();'),
+       'init opens shared boot log');
+has($mount, '!strcmp(target, "/metadata")', 'metadata target');
 has($mount, '!strcmp(kernel_type, "f2fs")', 'f2fs filter');
-has($mount, '(!strcmp(target, "/data") || !strcmp(target, "/metadata"))',
-    'mount targets');
-my $pid1_gate = index($mount, 'if (task_pid_nr(current) == 1)');
-before(index($mount, 'vermeer_alt_pstore_mount(target);'), $pid1_gate,
-       'alt_pstore mount outside PID 1 gate');
 
 has(slurp('drivers/platform/xiaomi/vermeer/Kconfig'),
     "config XIAOMI_VERMEER_ALT_PSTORE\n\tbool", 'Kconfig symbol');
 has(slurp('drivers/platform/xiaomi/vermeer/Makefile'),
-    'obj-$(CONFIG_XIAOMI_VERMEER_ALT_PSTORE) += alt_pstore.o', 'board Makefile');
+    'ifneq ($(filter y,$(CONFIG_XIAOMI_VERMEER_BOOT_LOG) $(CONFIG_XIAOMI_VERMEER_ALT_PSTORE)),)', 'board Makefile');
 
 my $board = slurp('arch/arm64/configs/vermeer/board.config');
 for my $option (

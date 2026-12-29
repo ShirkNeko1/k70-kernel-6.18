@@ -4,7 +4,7 @@
 
 #include <linux/types.h>
 
-#ifdef CONFIG_XIAOMI_VERMEER_BOOT_LOG
+#if defined(CONFIG_XIAOMI_VERMEER_BOOT_LOG) || defined(CONFIG_XIAOMI_VERMEER_ALT_PSTORE)
 void vermeer_start_bootlog(void);
 #endif
 

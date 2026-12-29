@@ -9,8 +9,8 @@ import unittest
 class RetainedLog(unittest.TestCase):
     def test_recovery(self):
         root = Path(__file__).resolve().parents[4]
-        src = (root / 'drivers/platform/xiaomi/vermeer/alt_pstore.c').read_text()
-        body = src[src.index('#define VERMEER_PM_TAG'):src.index('static void alt_pstore_slot_path')]
+        src = (root / 'drivers/platform/xiaomi/vermeer/bootlog.c').read_text()
+        body = src[src.index('#define VERMEER_PM_TAG'):src.index('static int bootlog_append_panic')]
         harness = r"""
 #include <assert.h>
 #include <stdbool.h>
@@ -51,23 +51,20 @@ static u32 crc32_le(u32 v, const char *p, size_t len)
     return v;
 }
 static int alt_pstore_dumping, fail, writes;
-struct file { char data[SZ_256K]; size_t size; int f_path; };
+struct file { char data[SZ_256K + 8]; size_t size; };
 static long kernel_write(struct file *f, char *buf, size_t len, loff_t *off)
 {
-    assert(!*off && len <= sizeof(f->data));
+    assert(!*off && f->size + len <= sizeof(f->data));
     writes++;
-    memcpy(f->data, buf, len);
+    memcpy(f->data + f->size, buf, len);
     return fail == 1 ? len - 1 : len;
 }
-#define file_inode(f) (f)
-#define i_size_read(f) ((f)->size)
-#define vfs_truncate(p,n) (fail == 2)
-#define vfs_fsync(f,d) (fail == 3)
+#define vfs_fsync(f,d) (fail == 2)
 """ + body + r"""
 int main(void)
 {
     static struct vermeer_retained ram;
-    static struct file f = { .size = SZ_256K };
+    static struct file f = { .data = "boot", .size = 4 };
     static char log[SZ_256K];
     strcpy(log + sizeof(log) - 5, "tail");
     assert(!alt_pstore_recover(&f));
@@ -85,11 +82,12 @@ int main(void)
     alt_pstore_dumping = 1;
     assert(!alt_pstore_recover(&f) && !writes);
     alt_pstore_dumping = 0;
-    for (fail = 3; fail; fail--)
+    for (fail = 2; fail; fail--)
         assert(!alt_pstore_recover(&f) && ram.magic && !recovering);
     assert(alt_pstore_recover(&f) && !ram.magic);
-    assert(!strcmp(f.data + ram.len - 5, "tail"));
-    assert(!alt_pstore_recover(&f) && writes == 4);
+    assert(!memcmp(f.data, "boot", 4));
+    assert(!strcmp(f.data + f.size + ram.len - 5, "tail"));
+    assert(!alt_pstore_recover(&f) && writes == 3);
 }
 """
         with tempfile.TemporaryDirectory() as tmp:

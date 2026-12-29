@@ -6,10 +6,11 @@ obj-y += bootscreen.o
 endif
 obj-$(CONFIG_XIAOMI_VERMEER_DEBUG) += debug.o
 obj-$(CONFIG_XIAOMI_VERMEER_DEBUG) += sleep-stats.o
-obj-$(CONFIG_XIAOMI_VERMEER_BOOT_LOG) += bootlog.o
-obj-$(CONFIG_XIAOMI_VERMEER_ALT_PSTORE) += alt_pstore.o
+ifneq ($(filter y,$(CONFIG_XIAOMI_VERMEER_BOOT_LOG) $(CONFIG_XIAOMI_VERMEER_ALT_PSTORE)),)
+obj-y += bootlog.o
+endif
 ifeq ($(VERMEER_KIWI_MODE1),1)
-CFLAGS_alt_pstore.o += -DVERMEER_KIWI_MODE1
+CFLAGS_bootlog.o += -DVERMEER_KIWI_MODE1
 endif
 ifneq ($(CONFIG_XIAOMI_VERMEER_VENDOR_BOOT),y)
 $(obj)/mount.o: $(objtree)/vermeer-assets/vendor-overlay.erofs
