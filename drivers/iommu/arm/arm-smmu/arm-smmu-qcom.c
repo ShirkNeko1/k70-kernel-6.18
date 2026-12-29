@@ -15,6 +15,7 @@
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/workqueue.h>
 
 #include "arm-smmu.h"
 #include "arm-smmu-qcom.h"
@@ -408,6 +409,9 @@ static const struct of_device_id qcom_smmu_client_of_match[] __maybe_unused = {
 #define K70_VMID_HLOS		0x3
 #define K70_SEC_PT_MAX_DOMAINS	8
 #define K70_SEC_PT_POOL_PAGES	64
+#define K70_SEC_PT_INIT_PAGES	2
+#define K70_SEC_PT_REFILL_START_MS	15000
+#define K70_SEC_PT_REFILL_STEP_MS	20
 
 struct k70_sec_pt_pool {
 	struct arm_smmu_domain *domain;
@@ -419,6 +423,9 @@ struct k70_sec_pt_pool {
 
 static struct k70_sec_pt_pool k70_sec_pt_pools[K70_SEC_PT_MAX_DOMAINS];
 static DEFINE_MUTEX(k70_sec_pt_table_lock);
+static struct delayed_work k70_sec_pt_refill_work;
+static bool k70_sec_pt_refill_ready;
+static int k70_sec_pt_rr_index;
 
 static struct k70_sec_pt_pool *k70_sec_pt_find(struct arm_smmu_domain *dom)
 {
@@ -476,8 +483,11 @@ static void *k70_sec_pt_alloc(void *cookie, size_t size, gfp_t gfp)
 
 	if (!p && gfpflags_allow_blocking(gfp)) {
 		p = k70_sec_pt_alloc_one(pool->vmid, gfp);
-		if (p)
+		if (p) {
+			spin_lock_irqsave(&pool->lock, flags);
 			pool->total_pages++;
+			spin_unlock_irqrestore(&pool->lock, flags);
+		}
 	}
 
 	if (!p) {
@@ -506,6 +516,49 @@ static void k70_sec_pt_free(void *cookie, void *pages, size_t size)
 	spin_unlock_irqrestore(&pool->lock, flags);
 }
 
+static void k70_sec_pt_refill_workfn(struct work_struct *work)
+{
+	struct k70_sec_pt_pool *pool = NULL;
+	unsigned long flags;
+	struct page *p;
+	int i, idx = -1;
+
+	/* Pick one pool in round-robin order so all pools grow evenly. */
+	mutex_lock(&k70_sec_pt_table_lock);
+	for (i = 0; i < K70_SEC_PT_MAX_DOMAINS; i++) {
+		int slot = (k70_sec_pt_rr_index + i) % K70_SEC_PT_MAX_DOMAINS;
+
+		if (k70_sec_pt_pools[slot].domain &&
+		    READ_ONCE(k70_sec_pt_pools[slot].total_pages) < K70_SEC_PT_POOL_PAGES) {
+			pool = &k70_sec_pt_pools[slot];
+			idx = slot;
+			break;
+		}
+	}
+	if (pool)
+		k70_sec_pt_rr_index = (idx + 1) % K70_SEC_PT_MAX_DOMAINS;
+	mutex_unlock(&k70_sec_pt_table_lock);
+
+	if (!pool)
+		return;
+
+	p = k70_sec_pt_alloc_one(pool->vmid, GFP_KERNEL);
+	if (!p) {
+		queue_delayed_work(system_wq, &k70_sec_pt_refill_work,
+				   msecs_to_jiffies(1000));
+		return;
+	}
+
+	spin_lock_irqsave(&pool->lock, flags);
+	list_add_tail(&p->lru, &pool->free_pages);
+	pool->total_pages++;
+	spin_unlock_irqrestore(&pool->lock, flags);
+
+	/* Single global worker: one MP_ASSIGN at a time, paced by a delay. */
+	queue_delayed_work(system_wq, &k70_sec_pt_refill_work,
+			   msecs_to_jiffies(K70_SEC_PT_REFILL_STEP_MS));
+}
+
 static void k70_sec_pt_setup(struct arm_smmu_domain *smmu_domain,
 			     struct io_pgtable_cfg *pgtbl_cfg,
 			     struct device *dev, int cbndx)
@@ -520,6 +573,11 @@ static void k70_sec_pt_setup(struct arm_smmu_domain *smmu_domain,
 		return;
 
 	mutex_lock(&k70_sec_pt_table_lock);
+	if (!k70_sec_pt_refill_ready) {
+		INIT_DELAYED_WORK(&k70_sec_pt_refill_work,
+				  k70_sec_pt_refill_workfn);
+		k70_sec_pt_refill_ready = true;
+	}
 	pool = k70_sec_pt_find(smmu_domain);
 	if (!pool) {
 		for (i = 0; i < K70_SEC_PT_MAX_DOMAINS; i++) {
@@ -542,7 +600,11 @@ static void k70_sec_pt_setup(struct arm_smmu_domain *smmu_domain,
 		return;
 	}
 
-	for (i = 0; i < K70_SEC_PT_POOL_PAGES; i++) {
+	/*
+	 * Keep synchronous preallocation tiny so early firmware bring-up is not
+	 * flooded with MP_ASSIGN calls; refill serially after a long delay.
+	 */
+	for (i = 0; i < K70_SEC_PT_INIT_PAGES; i++) {
 		struct page *p = k70_sec_pt_alloc_one(sec_vmid, GFP_KERNEL);
 		unsigned long flags;
 
@@ -558,9 +620,11 @@ static void k70_sec_pt_setup(struct arm_smmu_domain *smmu_domain,
 		pgtbl_cfg->alloc = k70_sec_pt_alloc;
 		pgtbl_cfg->free = k70_sec_pt_free;
 	}
-	dev_info(dev, "K70SMMU-VMID cb=%d vmid=%#x prealloc=%u/%u pages\n",
-		 cbndx, sec_vmid,
-		 pool->total_pages, K70_SEC_PT_POOL_PAGES);
+	dev_info(dev, "K70SMMU-VMID cb=%d vmid=%#x prealloc=%u/%u serial-refill=%ums@%ums\n",
+		 cbndx, sec_vmid, pool->total_pages, K70_SEC_PT_POOL_PAGES,
+		 K70_SEC_PT_REFILL_STEP_MS, K70_SEC_PT_REFILL_START_MS);
+	schedule_delayed_work(&k70_sec_pt_refill_work,
+			      msecs_to_jiffies(K70_SEC_PT_REFILL_START_MS));
 }
 
 static int qcom_smmu_init_context(struct arm_smmu_domain *smmu_domain,
