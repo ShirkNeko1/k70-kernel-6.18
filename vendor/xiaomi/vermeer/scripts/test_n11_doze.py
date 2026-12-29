@@ -549,6 +549,8 @@ int main(void)
             driver[driver.index("#define MI_LHBM_OFF_FINGER_UP"):
                    driver.index("struct mi_disp_client {")]
             + function("n11_set_applied_locked", "void")
+            + driver[driver.index("static const u16 vermeer_n11_aa_alpha["):
+                     driver.index("static int vermeer_n11_send_lhbm_locked(")]
             + function("vermeer_n11_send_lhbm_locked")
             + "\n" + function("n11_apply_doze_locked")
             + "\n" + function("n11_fod_locked")

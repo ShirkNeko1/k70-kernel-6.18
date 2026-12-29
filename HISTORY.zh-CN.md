@@ -4,6 +4,12 @@
 
 这里按 Git 历史从新到旧索引修改过根目录中文指南的提交。日期取自提交作者。排查时先搜索错误原文或组件名，再用提交号查看当时的文档和实现。旧命令、默认值和实机结果只适用于相应版本。
 
+## 未提交 · N11 低亮度屏下指纹（LHBM）整屏亮度升高
+
+- 用户反馈屏幕低亮度时触发屏下指纹识别会导致整屏亮度升高。核对 `drivers/gpu/drm/panel/panel-xiaomi-vermeer-n11.c` 的 `vermeer_n11_send_lhbm_locked()` 后，当 `cur_bl < 0x148`（328）时，基线寄存器 `0xDF`（偏移 `0x4C`）钳位在 `0x051C`（`0x147 << 2`），需要写入 `0x87`（偏移 `0x01`）压暗非指纹区域（Active Area）。旧实现仅更新了 `hlpm`（AOD 下的 `252` 与 `25`）和 `cur_bl >= 0x148`（`0x1FFF`），普通亮屏低亮度（`!hlpm && cur_bl < 0x148`）遗漏更新，保留了 DTBO 默认占位值 `0x0DFF`（bit 12 未置位且系数为 `3583/4095`）。
+- 对照原厂 `OS4.0.2.0.XNKCNXM` `msm_drm.ko` 的 `mi_dsi_update_lhbm_cmd_87reg` 和 `aa_alpha_M11_PANEL_PA`（328 项逐项一致），在驱动中补入 `vermeer_n11_aa_alpha[0x148]`，对 `cur_bl < 0x148` 统一写入 `(vermeer_n11_aa_alpha[cur_bl] | 0x1000)`，对 `cur_bl >= 0x148` 保持 `0xDF = cur_bl << 2` 与 `0x87 = 0x1FFF`。同步在 `vendor/xiaomi/vermeer/scripts/test_n11_doze.{c,py}` 补充普通亮屏 `0x01..0x147`、边界 `0x147/0x148` 与高亮度回归断言，原有 HLPM 序列哈希不变。
+- `make -f build.mk check-vermeer`（350 项测试，1 项因缺少 `qemu-aarch64` 跳过）和 `git diff --check` 通过。基于 `47879b66db1c` 和国行 `OS4.0.2.0.XNKCNXM` 构建 `6.18.70-android17-6-4k-vermeer-lhbmfix1` 调试版（`VERMEER_DEBUG=1`、`VERMEER_BOOT_LOG=1`、`VERMEER_KASAN=1`、`VERMEER_DEBUG_SU=1`，`OUT_DIR=out/lhbmfix1-47879b66-debug-sukisu`），`verify-boot`、`verify-modules`（175 个 SELinux 标签、7 个 WLAN 模块/1099 项 CRC、22 个 EROFS 模块/3040 项 CRC）及 AnyKernel3 打包通过。未执行公共路径 `check-board-off`（本次仅修改板级面板驱动与主机测试）。用户反馈实机测试通过（低亮度指纹识别整屏亮度升高问题已修复），未单列槽位及 SukiSU/AOD 细分检查项。
+
 ## 未提交 · aodfix9 启动停滞与 B 槽恢复
 
 - 国行 OS4.0.2.0.XNKCNXM、B 槽，用户报告 `aodfix9` 超过两分钟仍停在首屏。照片显示第二阶段 init 已启动，4.717 秒固件挂载完成，约 31 秒首屏停止更新。Recovery 读回的内核和覆盖层与该包匹配。对应的第 18 份启动日志在 2.624 秒截断，pstore 为空，未找到非空 panic 文件。无法确定之后的首个错误。

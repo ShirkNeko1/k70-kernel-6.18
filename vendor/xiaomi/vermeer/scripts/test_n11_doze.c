@@ -282,5 +282,83 @@ int main(void)
 	fail = sent + 1;
 	assert(n11_ambient_locked(&ctx, ctx.aod_session, 4095) == -EIO);
 	assert(ctx.aod_peak_dbv == 341);
+	fail = 0;
+
+	/*
+	 * Verify normal-mode LHBM matches stock DF/87 register updates across
+	 * low brightness (0x01..0x147), threshold (0x148), and high brightness.
+	 */
+	assert(!n11_request(&ctx, N11_POWER, N11_ON, false));
+	ctx.lp.applied = N11_NORMAL;
+	ctx.lp.requested = N11_NORMAL;
+	ctx.lp.fod_normal = false;
+	ctx.lp.retry = false;
+	ctx.lp.blanking = false;
+	ctx.lhbm_on = false;
+	for (u32 mode = MI_LHBM_ON_WHITE_1000NIT; mode <= MI_LHBM_ON_GREEN_500NIT; mode++) {
+		static const struct { u32 bl; u16 df, alpha87; } cases[] = {
+			{ 1, 0x051c, 0x1112 },
+			{ 0x19, 0x051c, 0x14ed },
+			{ 0x62, 0x051c, 0x193e },
+			{ 0xfc, 0x051c, 0x1e2b },
+			{ 0x147, 0x051c, 0x1fff },
+			{ 0x148, 0x0520, 0x1fff },
+			{ 2048, 0x2000, 0x1fff },
+			{ 4095, 0x3ffc, 0x1fff },
+		};
+
+		for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+			bool found_df = false, found_87 = false;
+			u8 prev_off = 0;
+			unsigned int pos = 0;
+
+			ctx.last_bl = cases[i].bl;
+			ctx.lhbm_on = false;
+			length = 0;
+			assert(!vermeer_n11_send_lhbm_locked(&ctx, mode, false));
+			while (pos < length) {
+				u8 len = stream[pos + 3];
+				const u8 *d = &stream[pos + 4];
+
+				if (len == 2 && d[0] == 0x6f) {
+					prev_off = d[1];
+				} else if (len == 3 && d[0] == 0xdf && prev_off == 0x4c) {
+					assert((u16)(d[1] << 8 | d[2]) == cases[i].df);
+					found_df = true;
+				} else if (len == 3 && d[0] == 0x87 && prev_off == 0x01) {
+					assert((u16)(d[1] << 8 | d[2]) == cases[i].alpha87);
+					found_87 = true;
+				}
+				pos += 4 + len;
+			}
+			assert(found_df && found_87);
+		}
+	}
+	for (u32 bl = 1; bl < ARRAY_SIZE(vermeer_n11_aa_alpha); bl++) {
+		bool found_87 = false;
+		u8 prev_off = 0;
+		unsigned int pos = 0;
+
+		ctx.last_bl = bl;
+		ctx.lhbm_on = false;
+		length = 0;
+		assert(!vermeer_n11_send_lhbm_locked(&ctx, MI_LHBM_ON_WHITE_110NIT, false));
+		while (pos < length) {
+			u8 len = stream[pos + 3];
+			const u8 *d = &stream[pos + 4];
+
+			if (len == 2 && d[0] == 0x6f) {
+				prev_off = d[1];
+			} else if (len == 3 && d[0] == 0x87 && prev_off == 0x01) {
+				assert((d[1] & 0xf0) == 0x10);
+				assert((u16)(d[1] << 8 | d[2]) ==
+				       (u16)(vermeer_n11_aa_alpha[bl] | 0x1000));
+				found_87 = true;
+			}
+			pos += 4 + len;
+		}
+		assert(found_87);
+	}
+	length = 0;
 	return 0;
 }
