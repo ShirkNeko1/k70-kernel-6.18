@@ -564,6 +564,17 @@ static int vermeer_n11_send_em_cycle_locked(struct vermeer_n11 *ctx,
 	return ret;
 }
 
+/* Publish only completed DDIC transitions. Both AOD presets use the same
+ * commit policy, including across DOZE <-> DOZE_SUSPEND and lux changes.
+ */
+static void n11_set_applied_locked(struct vermeer_n11 *ctx, enum n11_doze level, u16 dbv)
+{
+	lockdep_assert_held(&ctx->dsi_lock);
+	ctx->lp.applied = level;
+	ctx->lp.applied_dbv = dbv;
+	vermeer_panel_set_aod(dbv != 0);
+}
+
 /*
  * Exact stock N11 Novatek LHBM ON/OFF sequences from DTBO entry 54.
  * Command #22 (88 01 02 d0 0b 44) places the optical FOD LHBM circle at (720, 2884).
@@ -598,8 +609,8 @@ static int vermeer_n11_send_lhbm_locked(struct vermeer_n11 *ctx, u32 mode, bool 
 			if (!ret) {
 				ctx->lhbm_on = false;
 				ctx->lhbm_mode = mode;
-				ctx->lp.applied = n11_target(&ctx->lp);
-				ctx->lp.applied_dbv = n11_target_dbv(&ctx->lp);
+				n11_set_applied_locked(ctx, n11_target(&ctx->lp),
+						       n11_target_dbv(&ctx->lp));
 				ctx->aod_peak_dbv = max(ctx->aod_peak_dbv, ctx->lp.applied_dbv);
 				ctx->lp.retry = false;
 				ctx->bl_initialized = false;
@@ -750,8 +761,7 @@ static int vermeer_n11_send_lhbm_locked(struct vermeer_n11 *ctx, u32 mode, bool 
 		}
 		if (!ret) {
 			ctx->gamma_update_pending = false;
-			ctx->lp.applied = N11_NORMAL;
-			ctx->lp.applied_dbv = 0;
+			n11_set_applied_locked(ctx, N11_NORMAL, 0);
 			ctx->lp.retry = false;
 			ctx->lhbm_on = true;
 			ctx->lhbm_mode = mode;
@@ -1151,8 +1161,7 @@ static int n11_apply_doze_locked(struct vermeer_n11 *ctx)
 	}
 
 	lp->retry = false;
-	lp->applied = target;
-	lp->applied_dbv = dbv;
+	n11_set_applied_locked(ctx, target, dbv);
 	ctx->aod_peak_dbv = max(ctx->aod_peak_dbv, dbv);
 	vermeer_thermal_screen(!target);
 	ctx->doze_changes++;
@@ -1281,6 +1290,7 @@ static void n11_drop_retained_locked(struct vermeer_n11 *ctx)
 	ctx->aod_retained = false;
 	n11_aod_session_locked(ctx, false);
 	ctx->lp = (struct n11_low_power){};
+	vermeer_panel_set_aod(false);
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 	vermeer_n11_power_off(ctx);
 }
@@ -1510,6 +1520,7 @@ static int vermeer_n11_disable(struct drm_panel *panel)
 	ctx->pending_lhbm = 0;
 	n11_aod_session_locked(ctx, false);
 	ctx->lp = (struct n11_low_power){};
+	vermeer_panel_set_aod(false);
 	ctx->lhbm_on = false;
 	ctx->bl_initialized = false;
 	ctx->em_32pulse = false;
@@ -1848,12 +1859,12 @@ static ssize_t doze_state_show(struct device *dev,
 	len = sysfs_emit(buf,
 			 "active=%u requested=%u applied=%u fod_normal=%u lhbm=%u "
 			 "power=%u changes=%u errors=%u session=%u ambient=%u "
-			 "aod_dbv=%u aod_peak_dbv=%u aod_resumes=%u\n",
+			 "aod_dbv=%u aod_peak_dbv=%u aod_resumes=%u aod_tx_waits=%u\n",
 			 ctx->dsi_active, ctx->lp.requested, ctx->lp.applied,
 			 ctx->lp.fod_normal, ctx->lhbm_on, ctx->power_events,
 			 ctx->doze_changes, ctx->doze_errors, ctx->aod_session,
 			 ctx->lp.ambient, ctx->lp.applied_dbv, ctx->aod_peak_dbv,
-			 ctx->aod_resumes);
+			 ctx->aod_resumes, vermeer_aod_tx_waits());
 	mutex_unlock(&ctx->dsi_lock);
 	return len;
 }
@@ -2386,8 +2397,10 @@ static void n11_quiesce(struct vermeer_n11 *ctx, bool teardown)
 {
 	mutex_lock(&ctx->dsi_lock);
 	ctx->quiescing = true;
-	if (teardown)
+	if (teardown) {
 		n11_drop_retained_locked(ctx);
+		vermeer_panel_set_aod(false);
+	}
 	mutex_unlock(&ctx->dsi_lock);
 	/* The worker also takes dsi_lock. Do not wait for it under the lock. */
 	flush_delayed_work(&ctx->rail_off_work);

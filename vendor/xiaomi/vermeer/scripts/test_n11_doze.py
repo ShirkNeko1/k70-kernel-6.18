@@ -456,6 +456,86 @@ int main(void)
                             "-", "-o", str(binary)], input=code, text=True, check=True)
             subprocess.run([binary], check=True)
 
+    def test_aod_commit_completion(self):
+        board = (HERE.parents[3] / "drivers/platform/xiaomi/vermeer/display.c").read_text()
+        cmd = (PANEL.parent / "msm/disp/dpu1/dpu_encoder_phys_cmd.c").read_text()
+        code = r"""
+#include <assert.h>
+#include <errno.h>
+#include <stddef.h>
+#include <stdbool.h>
+#include <stdint.h>
+typedef uint32_t u32;
+typedef int atomic_t;
+#define ATOMIC_INIT(v) (v)
+#define atomic_read(p) (*(p))
+#define atomic_inc(p) (++*(p))
+#define READ_ONCE(x) (x)
+#define WRITE_ONCE(x, v) ((x) = (v))
+#define EXPORT_SYMBOL_GPL(sym)
+#define IS_ENABLED(x) 1
+enum { INTR_IDX_CTL_START };
+struct ctl { struct { bool (*is_started)(struct ctl *); } ops; };
+struct dpu_encoder_phys {
+    struct ctl *hw_ctl;
+    int irq[1], pending_kickoff_cnt;
+    bool master;
+};
+static struct dpu_encoder_phys *dsi0;
+static bool started;
+static bool is_started(struct ctl *ctl) { return started; }
+#define dpu_encoder_phys_cmd_is_master(p) ((p)->master)
+#define _dpu_encoder_phys_cmd_wait_for_ctl_start(p) 1
+static bool timeout;
+static int dpu_encoder_phys_cmd_wait_for_tx_complete(struct dpu_encoder_phys *enc)
+{
+    if (timeout)
+        return -ETIMEDOUT;
+    enc->pending_kickoff_cnt = 0;
+    return 0;
+}
+""" + board[board.index("static bool aod_visible;"):
+            board.index("EXPORT_SYMBOL_GPL(vermeer_aod_tx_waits);")] + "\n" + cmd[
+                cmd.index("static int dpu_encoder_phys_cmd_wait_for_commit_done("):
+                cmd.index("static void dpu_encoder_phys_cmd_handle_post_kickoff(")] + r"""
+int main(void)
+{
+    struct ctl ctl = { .ops = { is_started } };
+    struct dpu_encoder_phys enc = { &ctl, { 1 }, 1, true };
+    struct dpu_encoder_phys other = enc;
+    dsi0 = &enc;
+    assert(dpu_encoder_phys_cmd_wait_for_commit_done(&enc) == 1);
+    vermeer_panel_set_aod(true);
+    assert(dpu_encoder_phys_cmd_wait_for_commit_done(&other) == 1);
+    /* CTL_START has fired, but the one AOD frame is still in flight. */
+    assert(!dpu_encoder_phys_cmd_wait_for_commit_done(&enc));
+    assert(!enc.pending_kickoff_cnt);
+    assert(dpu_encoder_phys_cmd_wait_for_commit_done(&enc) == 1);
+    enc.pending_kickoff_cnt = 1;
+    timeout = true;
+    assert(dpu_encoder_phys_cmd_wait_for_commit_done(&enc) == -ETIMEDOUT);
+    started = true;
+    assert(dpu_encoder_phys_cmd_wait_for_commit_done(&enc) == -ETIMEDOUT);
+    started = false;
+    enc.master = false;
+    assert(!dpu_encoder_phys_cmd_wait_for_commit_done(&enc));
+    enc.master = true;
+    dsi0 = NULL;
+    assert(dpu_encoder_phys_cmd_wait_for_commit_done(&enc) == 1);
+    dsi0 = &enc;
+    vermeer_panel_set_aod(false);
+    assert(dpu_encoder_phys_cmd_wait_for_commit_done(&enc) == 1);
+    assert(vermeer_aod_tx_waits() == 2);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "commit"
+            subprocess.run(["cc", "-std=gnu11", "-Wall", "-Werror", "-O2",
+                            "-x", "c", "-", "-o", str(binary)], input=code,
+                           text=True, check=True)
+            subprocess.run([binary], check=True)
+
     def test_transitions_and_packets(self):
         driver = (PANEL / "panel-xiaomi-vermeer-n11.c").read_text()
 
@@ -468,6 +548,7 @@ int main(void)
             "/* DRIVER */",
             driver[driver.index("#define MI_LHBM_OFF_FINGER_UP"):
                    driver.index("struct mi_disp_client {")]
+            + function("n11_set_applied_locked", "void")
             + function("vermeer_n11_send_lhbm_locked")
             + "\n" + function("n11_apply_doze_locked")
             + "\n" + function("n11_fod_locked")

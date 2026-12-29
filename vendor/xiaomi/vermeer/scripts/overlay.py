@@ -295,7 +295,7 @@ def migt_init(rc):
     barrier = boot_modules.WAIT + mount
     if rc.count(barrier) != 1 or rc.count(boot_modules.WAIT) != 1:
         raise ValueError("Unexpected charger module barrier")
-    return rc.replace(line, b"").replace(barrier, mount + boot_modules.STOPPED)
+    return rc.replace(line, b"").replace(barrier, mount + boot_modules.EXEC)
 
 
 def os402_properties(template, props):

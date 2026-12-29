@@ -86,6 +86,9 @@ static int vermeer_n11_dsi_write_hs(struct mipi_dsi_device *dsi, u8 dt,
 static bool thermal_screen = true;
 static void vermeer_thermal_screen(bool on) { thermal_screen = on; }
 
+static bool aod_visible;
+static void vermeer_panel_set_aod(bool visible) { aod_visible = visible; }
+
 /* DRIVER */
 
 static void dump(const char *name)
@@ -111,10 +114,10 @@ int main(void)
 	assert(!ctx.pending_lhbm && !sent);
 	assert(!n11_request(&ctx, N11_POWER, N11_LP1, false));
 	assert(ctx.power_events == 1);
-	assert(!n11_apply_doze_locked(&ctx) && !sent);
+	assert(!n11_apply_doze_locked(&ctx) && !sent && !aod_visible);
 	ctx.dsi_active = true;
 	assert(!n11_apply_doze_locked(&ctx));
-	assert(!thermal_screen);
+	assert(!thermal_screen && aod_visible);
 	dump("doze-lbm");
 	assert(ctx.aod_session == 1);
 	assert(n11_ambient_locked(&ctx, 1, 4) == -EINVAL);
@@ -137,7 +140,7 @@ int main(void)
 	}
 	fail = sent + 1;
 	assert(n11_ambient_locked(&ctx, 1, 2218) == -EIO);
-	assert(ctx.lp.retry && ctx.lp.applied_dbv == 4095);
+	assert(ctx.lp.retry && ctx.lp.applied_dbv == 4095 && aod_visible);
 	fail = 0;
 	assert(!n11_ambient_locked(&ctx, 1, 2218));
 	assert(!ctx.lp.retry && ctx.lp.applied_dbv == 2218);
@@ -146,12 +149,12 @@ int main(void)
 	assert(!n11_request(&ctx, N11_BRIGHTNESS, N11_DOZE_LBM, false));
 	assert(!n11_request(&ctx, N11_POWER, N11_LP1, false));
 	assert(!n11_request(&ctx, N11_POWER, N11_LP2, false));
-	assert(!length && ctx.lp.applied_dbv == 2218);
+	assert(!length && ctx.lp.applied_dbv == 2218 && aod_visible);
 	assert(!n11_ambient_locked(&ctx, 1, 1));
 	assert(ctx.lp.applied == N11_DOZE_HBM);
 	length = 0;
 	assert(!n11_ambient_locked(&ctx, 1, 3));
-	assert(ctx.lp.applied == N11_DOZE_COVERED);
+	assert(ctx.lp.applied == N11_DOZE_COVERED && !aod_visible);
 	/* Exiting AOD with normal DBV=0 precedes LP Display Off (0x39 0x28 0x00). */
 	assert(length == 91 && last == 85);
 	assert(stream[0] == 1 && stream[1] == 0x39 && stream[3] == 6 && stream[4] == 0xf0);
@@ -174,12 +177,12 @@ int main(void)
 	/* Uncover restores emission in LP + 20ms before any new AOD packets. */
 	assert(length > 5 && stream[0] == 1 && stream[1] == 0x05 &&
 	       stream[2] == 20 && stream[3] == 1 && stream[4] == 0x29);
-	assert(ctx.lp.applied == N11_DOZE_LBM);
+	assert(ctx.lp.applied == N11_DOZE_LBM && aod_visible);
 	length = 0;
 	n11_power_request(&ctx.lp, N11_LP2);
 	assert(!n11_apply_doze_locked(&ctx) && !length);
 	assert(!n11_request(&ctx, N11_FOD_NORMAL, 1, false) && !restores);
-	assert(thermal_screen);
+	assert(thermal_screen && !aod_visible);
 	dump("doze-lbm-nolp");
 	assert(!n11_request(&ctx, N11_BRIGHTNESS, N11_DOZE_HBM, false));
 	assert(!length);
@@ -196,7 +199,7 @@ int main(void)
 		ctx.lp.requested = N11_DOZE_HBM;
 		fail = sent + i;
 		assert(n11_apply_doze_locked(&ctx) == -EIO && sent == fail);
-		assert(ctx.lp.retry && !ctx.lp.applied);
+		assert(ctx.lp.retry && !ctx.lp.applied && !aod_visible);
 		fail = 0;
 		length = 0;
 	}
@@ -211,13 +214,13 @@ int main(void)
 		length = 0;
 		assert(!vermeer_n11_send_lhbm_locked(&ctx, i ? MI_LHBM_ON_WHITE_110NIT :
 						    MI_LHBM_ON_WHITE_1000NIT, false));
-		assert(ctx.lhbm_on && dsi.mode_flags == MIPI_DSI_MODE_LPM);
+		assert(ctx.lhbm_on && !aod_visible && dsi.mode_flags == MIPI_DSI_MODE_LPM);
 		dump(i ? "local-hbm-hlpm-white-110nit" : "local-hbm-hlpm-white-1000nit");
 		ctx.lp.requested = i ? N11_DOZE_LBM : N11_DOZE_HBM;
 		assert(!n11_apply_doze_locked(&ctx) && !length);
 		assert(!vermeer_n11_send_lhbm_locked(&ctx, MI_LHBM_OFF_FINGER_UP, true));
 		dump(i ? "local-hbm-off-to-llpm" : "local-hbm-off-to-hlpm");
-		assert(!ctx.lhbm_on && ctx.lp.applied == ctx.lp.requested);
+		assert(!ctx.lhbm_on && aod_visible && ctx.lp.applied == ctx.lp.requested);
 	}
 	assert(!n11_fod_locked(&ctx, MI_LHBM_ON_WHITE_110NIT));
 	assert(ctx.lhbm_on);
@@ -236,7 +239,7 @@ int main(void)
 	assert(n11_ambient_locked(&ctx, 1, 3) == -EAGAIN);
 	assert(!n11_request(&ctx, N11_POWER, N11_LP1, false));
 	assert(n11_ambient_locked(&ctx, 1, 1) == -EAGAIN);
-	assert(ctx.lp.applied == N11_DOZE_LBM);
+	assert(ctx.lp.applied == N11_DOZE_LBM && aod_visible);
 	assert(!n11_ambient_locked(&ctx, ctx.aod_session, 3));
 	assert(!n11_request(&ctx, N11_FOD_NORMAL, 1, false));
 	assert(ctx.lp.applied == N11_NORMAL);
@@ -272,7 +275,7 @@ int main(void)
 	assert(!vermeer_n11_send_lhbm_locked(&ctx, MI_LHBM_OFF_FINGER_UP, true));
 	assert(ctx.lp.applied_dbv == 3100);
 	assert(!n11_request(&ctx, N11_POWER, N11_ON, false));
-	assert(!ctx.lp.applied_dbv && ctx.aod_peak_dbv == 3100);
+	assert(!ctx.lp.applied_dbv && !aod_visible && ctx.aod_peak_dbv == 3100);
 	assert(!ctx.lp.applied && !ctx.lp.ambient);
 	assert(!n11_request(&ctx, N11_POWER, N11_LP1, false));
 	assert(ctx.aod_peak_dbv == 341);

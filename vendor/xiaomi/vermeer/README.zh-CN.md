@@ -53,7 +53,9 @@ IPA 安装到 `/ipa_modules`，相机与多媒体模块安装到 `/camera_module
 
 ### OS4 启动时序
 
-在 OS4.0.2.0.XNKCNXM 上，vendor.modprobe 等待 IPA 固件可见后并行加载 IPA 和媒体模块，各组内部保持依赖顺序。固件最多轮询 200 次，间隔 100 毫秒，init 给整个服务设置 45 秒超时。充电模式先挂载固件。post-fs 等待服务停止，IPA 失败时不会发布 vendor.all.modules.ready，依赖该属性的 WLAN 等服务可能不可用。媒体模块沿用尽力加载策略。检查 VERMEER MODPROBE 的逐项返回码。
+在 OS4.0.2.0.XNKCNXM 上，正常启动在 `fs` 挂载固件后，由 `post-fs` 执行 `exec_start vendor.modprobe`。关机充电在挂载充电固件后执行同一命令。充电转正常启动时，若 `vendor.all.modules.ready=1` 则跳过重复加载。init 直接等待这项一次性服务结束，服务超时设为 45 秒。若内核中的模块初始化陷入不可中断等待，超时不能保证立即退出。
+
+加载脚本最多等待 IPA 固件 200 次，每次 100 毫秒。固件可见后先加载 IPA，再加载媒体模块。检查 `VERMEER MODPROBE` 的逐项返回码。IPA 失败后仍尝试加载媒体模块，但不发布就绪属性，依赖该属性的 WLAN 等服务可能不可用。单个媒体模块失败不阻止后续加载。
 
 IPC Lite 和 EVA 在工作队列注册 RPMSG 驱动。模块插入成功后还要检查 /sys/bus/rpmsg/devices/ 下 ipcliteglink-apps-dsp 和 cvp-glink-apps-dsp 的 driver 链接。用 init 日志分别核对 vendor.modprobe、restorecon 和 vendor.vermeer-wlan 时长，并实测蜂窝数据、相机、录像、Wi-Fi 和关机充电。
 

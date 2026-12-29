@@ -29,7 +29,7 @@ class RomLayoutTests(unittest.TestCase):
         rc = (setup + b'    restorecon /dev/migt\n' + sysfs +
               b'    wait_for_prop vendor.all.modules.ready 1\n' + mount)
         self.assertEqual(migt_init(rc), setup + sysfs + mount +
-                         b'    wait_for_prop init.svc.vendor.modprobe stopped\n')
+                         b'    exec_start vendor.modprobe\n')
         for bad in (rc + rc, setup, sysfs):
             with self.assertRaises(ValueError):
                 migt_init(bad)

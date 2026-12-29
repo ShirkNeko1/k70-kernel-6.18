@@ -709,8 +709,18 @@ static int dpu_encoder_phys_cmd_wait_for_commit_done(
 		return 0;
 
 	if (phys_enc->irq[INTR_IDX_CTL_START] &&
-	    !phys_enc->hw_ctl->ops.is_started(phys_enc->hw_ctl))
+	    !phys_enc->hw_ctl->ops.is_started(phys_enc->hw_ctl)) {
+		/*
+		 * AOD can go straight back to sleep after a single flip.
+		 * CTL_START does not mean the panel has received the frame.
+		 */
+		if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) &&
+		    atomic_read(&phys_enc->pending_kickoff_cnt) &&
+		    vermeer_aod_wait_for_tx(phys_enc))
+			return dpu_encoder_phys_cmd_wait_for_tx_complete(phys_enc);
+
 		return _dpu_encoder_phys_cmd_wait_for_ctl_start(phys_enc);
+	}
 
 	return dpu_encoder_phys_cmd_wait_for_tx_complete(phys_enc);
 }

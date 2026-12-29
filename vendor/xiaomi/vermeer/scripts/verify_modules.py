@@ -27,8 +27,8 @@ def verify(out, modules):
     original = subprocess.check_output(['dump.erofs', '--cat', '--path=/vendor_modprobe.sh', base],
                                        text=True)
     listing = subprocess.check_output(['dump.erofs', '--ls', '--path=/', overlay], text=True)
-    parallel = 'os402-init.qti.kernel.rc' in listing
-    if parallel:
+    os402 = 'os402-init.qti.kernel.rc' in listing
+    if os402:
         original = boot_modules.loader(original)
     loader, service = wlan.configure_loader(original, '', os.environ.get('WLAN_LOAD', 'ready'))
     rc = read('init.qcom.rc')
@@ -63,7 +63,7 @@ def verify(out, modules):
             magic = subprocess.check_output(['modinfo', '-F', 'vermagic', binary], text=True).split()
             if not magic or magic[0] != release or not {'aarch64', 'modversions'} <= set(magic):
                 raise ValueError(f'{module} has unexpected vermagic {magic}')
-            if parallel and group in ('ipa_modules', 'camera_modules'):
+            if os402 and group in ('ipa_modules', 'camera_modules'):
                 chain = boot_modules.IPA if group == 'ipa_modules' else boot_modules.MEDIA
                 deps = subprocess.check_output(['modinfo', '-F', 'depends', binary], text=True)
                 if set(filter(None, deps.strip().split(','))) - set(chain[:chain.index(module.stem)]):

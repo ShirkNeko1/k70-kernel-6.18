@@ -89,6 +89,33 @@ static struct dpu_encoder_phys *dsi0;
 static struct device *dpu_dev;
 static vermeer_tearcheck_fn update_tearcheck;
 static u32 panel_fps;
+static bool aod_visible;
+static atomic_t aod_tx_waits = ATOMIC_INIT(0);
+
+void vermeer_panel_set_aod(bool visible)
+{
+	WRITE_ONCE(aod_visible, visible);
+}
+EXPORT_SYMBOL_GPL(vermeer_panel_set_aod);
+
+bool vermeer_aod_wait_for_tx(struct dpu_encoder_phys *enc)
+{
+	/* Only compare the bound encoder identity. Never take a panel lock
+	 * or hold the tearcheck lock across a commit wait.
+	 */
+	if (!READ_ONCE(aod_visible) || enc != READ_ONCE(dsi0))
+		return false;
+
+	atomic_inc(&aod_tx_waits);
+	return true;
+}
+EXPORT_SYMBOL_GPL(vermeer_aod_wait_for_tx);
+
+u32 vermeer_aod_tx_waits(void)
+{
+	return atomic_read(&aod_tx_waits);
+}
+EXPORT_SYMBOL_GPL(vermeer_aod_tx_waits);
 
 /* Called on both encoder enable and runtime resume, with DPU clocks on. */
 bool vermeer_tearcheck_enable(struct dpu_encoder_phys *enc, struct device *dev,
@@ -98,7 +125,7 @@ bool vermeer_tearcheck_enable(struct dpu_encoder_phys *enc, struct device *dev,
 		return false;
 
 	guard(mutex)(&tearcheck_lock);
-	dsi0 = enc;
+	WRITE_ONCE(dsi0, enc);
 	dpu_dev = dev;
 	update_tearcheck = configure;
 	configure(enc, panel_fps);
@@ -112,7 +139,7 @@ void vermeer_tearcheck_disable(struct dpu_encoder_phys *enc)
 	if (dsi0 != enc)
 		return;
 
-	dsi0 = NULL;
+	WRITE_ONCE(dsi0, NULL);
 	dpu_dev = NULL;
 	update_tearcheck = NULL;
 }

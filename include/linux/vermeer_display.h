@@ -34,6 +34,9 @@ bool vermeer_tearcheck_enable(struct dpu_encoder_phys *enc, struct device *dev,
 			      vermeer_tearcheck_fn configure);
 void vermeer_tearcheck_disable(struct dpu_encoder_phys *enc);
 void vermeer_panel_set_rate(u32 fps);
+void vermeer_panel_set_aod(bool visible);
+bool vermeer_aod_wait_for_tx(struct dpu_encoder_phys *enc);
+u32 vermeer_aod_tx_waits(void);
 #else
 static inline bool vermeer_dpu_ab30(struct device *dev) { return false; }
 static inline bool vermeer_vm_bind_bookkeep(void) { return false; }
@@ -53,5 +56,8 @@ static inline bool vermeer_tearcheck_enable(struct dpu_encoder_phys *enc,
 }
 static inline void vermeer_tearcheck_disable(struct dpu_encoder_phys *enc) { }
 static inline void vermeer_panel_set_rate(u32 fps) { }
+static inline void vermeer_panel_set_aod(bool visible) { }
+static inline bool vermeer_aod_wait_for_tx(struct dpu_encoder_phys *enc) { return false; }
+static inline u32 vermeer_aod_tx_waits(void) { return 0; }
 #endif
 #endif

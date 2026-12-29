@@ -89,6 +89,9 @@ static bool suspending;
 static bool thermal_screen = true;
 static void vermeer_thermal_screen(bool on) { thermal_screen = on; }
 
+static bool aod_visible;
+static void vermeer_panel_set_aod(bool visible) { aod_visible = visible; }
+
 /* DRIVER */
 
 static struct mipi_dsi_device host;
@@ -196,6 +199,7 @@ int main(void)
 		ctx.lp.applied = mode;
 		ctx.lp.ambient = mode == 3 ? 3 : mode == 2 ? 2073 : 3100;
 		ctx.lp.applied_dbv = mode == 3 ? 0 : ctx.lp.ambient;
+		aod_visible = mode != 3;
 		ctx.aod_session = 23;
 		ctx.refresh_rate = 90;
 		ctx.rate_pending = true;
@@ -209,6 +213,7 @@ int main(void)
 			assert(!ctx.aod_retained && ctx.prepared && !ctx.dsi_active);
 			assert(!vermeer_n11_enable(&ctx.panel));
 			assert(ctx.dsi_active && ctx.aod_resumes == i);
+			assert(aod_visible == (mode != 3));
 			assert(ctx.aod_session == 23 && ctx.lp.applied == mode);
 			assert(ctx.lp.applied_dbv == (mode == 3 ? 0 : ctx.lp.ambient));
 			assert(ctx.rate_pending && !rate_commands && !thermal_screen);
@@ -216,7 +221,7 @@ int main(void)
 		}
 		suspending = false;
 		blank(&ctx);
-		assert(!votes && off_commands == 1 && !(ctx.aod_session & 1));
+		assert(!votes && off_commands == 1 && !(ctx.aod_session & 1) && !aod_visible);
 	}
 
 	/* Unstable panels, ended sessions and FOD transitions must power off. */
@@ -240,6 +245,7 @@ int main(void)
 		ctx = lit();
 		ctx.aod_session = 1;
 		ctx.lp.requested = ctx.lp.applied = 2;
+		aod_visible = true;
 		suspending = true;
 		assert(!vermeer_n11_disable(&ctx.panel));
 		assert(!vermeer_n11_unprepare(&ctx.panel));
@@ -254,6 +260,7 @@ int main(void)
 			assert(votes == 1 && attempts == 1);
 		}
 		assert(!ctx.aod_retained && !ctx.lp.applied && !(ctx.aod_session & 1));
+		assert(!aod_visible);
 	}
 
 	for (int i = 0; i < 6; ++i) {

@@ -170,7 +170,8 @@ make -f build.mk "${args[@]}" verify-boot verify-modules
 ```
 
 - `VERMEER_DEBUG=1` 提供 `/sys/kernel/vermeer_debug/`。`mounts` 记录预设挂载点的尝试次数、失败次数、最后返回码和时间，重启即丢失。`firmware` 显示就绪标志。`capture` 默认开启，有 `CAP_SYS_ADMIN` 和系统授权时可暂停或继续统计。
-- `VERMEER_BOOT_LOG=1` 仅适用于拆分版。PID 1 成功读写挂载 F2FS `/metadata` 后，尝试以 `0600` 独占创建 `/metadata/vermeer-boot-v3.log`，已有文件不覆盖。筛选记录最长约 60 秒、最多 1 MiB。前 60 秒对 PID 1 的 `/dev/kmsg` 默认限流有诊断例外，显式禁用仍生效。
+- `VERMEER_BOOT_LOG=1` 仅适用于拆分版。PID 1 成功读写挂载 F2FS `/metadata` 后，尝试以 `0600` 创建 `/metadata/vermeer-boot-<序号>.log`，按编号轮转，通常保留最近八份。筛选记录最长约 60 秒、最多 1 MiB。前 60 秒对 PID 1 的 `/dev/kmsg` 默认限流有诊断例外，显式禁用仍生效。
+- 画面停在绿色 `firmware_mnt ready` 表示固件挂载已完成。首屏只显示部分事件，约 30 秒停止刷新。在已授权的 Recovery 中先保存编号最大的启动日志，核对挂载时间与照片是否吻合。文件可能早于画面截断。若有后续日志，依次检查 [模块加载](vendor/xiaomi/vermeer/README.zh-CN.md#os4-启动时序)、`late-fs`、`/data` 挂载和 `apexd`。不要据此格式化数据。
 - 默认调试版同时使用 `VERMEER_KASAN=1`（`GKI_DDK_COMPAT=1` 时把内置命令行从 `kasan=off` 改为 `kasan=on kasan.mode=sync`），并在 [board.config](arch/arm64/configs/vermeer/board.config) 显式开启 `CONFIG_DEBUG_INFO`、`CONFIG_DEBUG_INFO_DWARF5`、`CONFIG_KALLSYMS`、`CONFIG_KALLSYMS_ALL`、`CONFIG_MAGIC_SYSRQ`、`CONFIG_PSTORE`、`CONFIG_PSTORE_RAM`、`CONFIG_PSTORE_CONSOLE`、`CONFIG_PSTORE_PMSG`、`CONFIG_DEBUG_KERNEL`、`CONFIG_FRAME_POINTER` 和 `CONFIG_STACKTRACE`。普通版关闭 `VERMEER_KASAN` 和两项诊断，但保留静态调试信息配置。
 - `CONFIG_CMDLINE` 在 arm64 上先于 ABL 传入的 chosen `bootargs` 拼接，而原厂 ABL 参数尾部带 `kasan=off`，会自动覆盖内置的 `kasan=on kasan.mode=sync`。[boot.c](drivers/platform/xiaomi/vermeer/boot.c) 的 `vermeer_filter_bootargs()` 在合并 ABL 参数时过滤全部 `kasan=` / `kasan.*` 令牌，使 KASAN 开关只由内置命令行决定（默认 debug 为 `kasan=on kasan.mode=sync`，普通版为 `kasan=off`）。
 - 板级 DT 为日志动态预留 4 MiB。启动后检查 `dmesg` 的 `Registered ramoops`、`ramoops: using` 和 `Vermeer alt_pstore: armed`。出现故障后，优先保存 `/sys/fs/pstore/` 中的 `dmesg-ramoops-*`、`console-ramoops-*` 和 `pmsg-ramoops-*`。首次启动可能没有旧记录。冷复位、固件清内存、动态地址变化或启动后用户空间清理均可能造成缺失。
@@ -295,7 +296,8 @@ adb shell cat /sys/class/mi_display/disp-DSI-0/doze_brightness
 - OS4.0.2.0.XNKCNXM 使用匹配的官方 ROM 和 DDK 覆盖层时，检查 `adb shell getprop init.svc.vendor.vermeer-aod` 是否为 `running`。`session` 为奇数时接收环境光请求，`ambient=0` 表示沿用系统请求。缓慢改变光照，检查 `aod_dbv` 在 341 到 4095 之间变化，300 lux 及以上达到上限。快速掠过顶部不应关屏。距离传感器报告近距并保持至少 500 毫秒后应看到 `ambient=3`、`applied=3` 和 `aod_dbv=0`，时钟完全不可见。移开后应恢复到当前光照对应的值，再测试指纹。
 - 在时钟出现后约 10 秒保持无遮挡，分别测试照度从 60 lux 直接降到 10 lux、直接关灯到 0 lux、缓慢调暗和暗处启动，确认时钟仍显示。再在时钟出现后 3 秒、15 秒和 1 分钟分别用手掌贴住顶部。至少一次持续遮挡超过 1 分钟，确认时钟在遮挡期间始终熄灭，移开后才恢复。
 - 若距离始终报远，光感可根据多级快速下降至近全暗，或手掌漏光时的密集下降过程补判遮挡。两种情况都需保持低照度 800 毫秒。收到新远距事件立即恢复，否则需要照度明显回升并稳定 350 毫秒。单个明暗跳变只调亮度。分别测试快速贴住、缓慢调暗、直接关灯、长时间遮挡后移开，以及移开后光照保持稳定。光感补判有误判和漏判风险，具体条件见[板级说明](vendor/xiaomi/vermeer/README.zh-CN.md)。
-- 在时钟自动换位前后分别测试恒定光照和连续调亮、调暗，观察有无短暂条纹。记录出现时间并核对 `power`、`changes`、`errors`、`aod_resumes`。遮挡期间触发指纹高亮后取消，检查时钟是否仍熄灭，移开遮挡后再检查亮度。
+- 开启全天显示，保持光照不变，观察至少三次防烧屏自动换位。确认时钟仍会移动，换位瞬间没有白线。再在连续调亮、调暗和自然休眠后复测。遮挡期间触发指纹高亮后取消，检查时钟是否仍熄灭，移开遮挡后再检查亮度。
+- 白线复现时记录时间和方向，比较换位前后的 `power`、`changes`、`errors`、`aod_resumes` 和 `aod_tx_waits`。最后一项累计统计可见 AOD 提交从等待控制器启动改为等待整帧传输完成的次数。已经传完或原本就等待整帧的提交不计入。计数增加不代表传输成功，需同时检查内核日志中的 `pp kickoff timeout` 和 `dpu_underrun`。
 - 休眠后亮度不变或移开后亮度不恢复时，检查 `/sys/bus/platform/devices/smp2p-adsp/power/wakeup` 和 `smp2p-sleepstate` 的同名属性，两者应为 `enabled`。检查 `dumpsys sensorservice` 的距离和 `TCS3720ALSPRX Ambient Light Sensor Wakeup` 订阅。若多条采样时间戳间隔数秒，送达时间却挤在几毫秒内，检查传感器唤醒链路。另测待机耗电和唤醒次数。
 - 对比自然休眠前后的 `/sys/power/suspend_stats/success`、`doze_state` 和 `rail_state`，避免持续 ADB 轮询干扰休眠。稳定 AOD 在 s2idle 往返时应保持同一奇数 `session` 和原有显示或遮挡状态。`aod_resumes` 统计沿用面板状态的恢复次数，此时 `prepare_us=0`。若系统仍在 DOZE_SUSPEND 而会话转为偶数，核对 `power`、`errors` 和面板复位情况。
 - 全天显示测试时，保持无遮挡超过 5 分钟，再分别测试暗处、口袋和短时显示。国行 OS4.0.2.0 的匹配覆盖层将专用 AOD 传感器的 3 档转为低亮 5 档，暗处也不再由此档触发自动暂停，需实测待机耗电。黑屏时先看 `adb shell dumpsys activity service MiuiDozeService`，若显示 `OFF` 且 `active=0`，检查系统定时、省电和口袋状态。若 `active=1 applied=3`，检查距离事件。用 `adb shell dumpsys sensorservice` 区分 `Aod  Wakeup`、`NonUi  Wakeup` 和标准距离传感器。
