@@ -4,6 +4,14 @@
 
 这里按 Git 历史从新到旧索引修改过根目录中文指南的提交。日期取自提交作者。排查时先搜索错误原文或组件名，再用提交号查看当时的文档和实现。旧命令、默认值和实机结果只适用于相应版本。
 
+## 未提交 · SCM WAITQ 协议按原厂 5.15 对齐与 bootlog SELinux 后断写修复
+
+- 现象：v3 将 ABL 的 SPI 930（flags 1）注册为 IRQ 41 后，实机出现概率性无 panic 硬挂起；同时 `/metadata/vermeer-boot-*.log` 在每次启动约 2.585s（`init: Compiling SELinux policy` 之后）必停写，恰好丢失 `firmware_mnt` 与安全页表 `assign_mem` 风险窗口的日志。
+- 对照原厂 5.15 `bsp-vermeer-t-oss`（`drivers/firmware/qcom_scm.c`、`qcom_scm-smc.c`）定位三处 6.18 协议错配：(1) 原厂 `wq_ctx` 是任意 32 位 ID，用 IDR 动态查找/分配 `completion`；6.18 在 `GET_INFO` 失败后退化为 `wq_cnt=1` 的定长数组，`wq_ctx >= 1` 即触发 `WARN_ON_ONCE` 并返回 `-EINVAL`，既不发 `RESUME` 也不回 `WAITQ_ACK`，把 TZ 挂起 SMC 事务遗弃后导致下一次 SMC 锁死 TZ。(2) 原厂循环同时处理 `WAITQ_SLEEP`（2，等 completion 后发 `RESUME`）与 `WAITQ_WAKE`（3，回 `WAITQ_ACK` cmd 1 后继续循环）；6.18 只循环 `a0==2`，遇到 `a0==3` 直接当正常结果返回给调用者，漏掉必须的 `WAITQ_ACK`。(3) 原厂 `GET_WQ_CTX` 用 `ARM_SMCCC_STD_CALL`，6.18 用 `FAST_CALL`。
+- 修复：`drivers/firmware/qcom/qcom_scm.c` 改用 `idr` + 自旋锁动态按 `wq_ctx` 分配/查找 `completion`（去掉 `WARN_ON_ONCE` 与数组下标限制，devm action 销毁时释放），IRQ handler 走同一 lookup 并为 `GET_WQ_CTX` 失败、异常 flags、唤醒与超时补齐含 `qcom-scm`/`WAITQ` 标签的日志；`qcom_scm-smc.c` 将 `GET_WQ_CTX` 改回 `STD_CALL` 并补齐 `fill_wq_wake_ack_args` 与 `WAITQ_WAKE` 分支（保持 1000 ms 超时兜底，失败时把错误写回 `res->a0` 返回）；`qcom_scm.h` 新增 `QCOM_SCM_WAITQ_ACK`（0x01）与 `QCOM_SCM_WAITQ_WAKE`（3）。
+- `bootlog.c`：确认 2.585s 断写源于 `bootlog` 在 SELinux 策略加载前打开，`f_cred` 的初始 SID（策略加载后对应 `u:r:kernel:s0`）被 SELinux Enforcing 拒绝写 `metadata_file`（`kernel_write` 在 `rw_verify_area` 内调 `security_file_permission` 返回 `-EACCES`），而 `bootlog_workfn` 遇错静默 return 不再调度。改为保留 `override_creds`/`revert_creds` 包裹但直接调用 `bootlog->f_op->write_iter` 绕过 `rw_verify_area` 的权限钩子，写/fsync 失败打印 `Vermeer: bootlog io error=...` 并继续 250ms 调度；上限扩到 2 MiB、deadline 延长到 180s，白名单新增 `GET_WQ_CTX`、`firmware:scm`、`qcom_scm`、`arm-smmu`、`K70SMMU`。同步更新 `test_alt_pstore.sh` 的写入契约断言。
+- 验证：`OUT_DIR=out/scm-irq` 增量构建、`verify-boot`、`verify-modules`、`check-vermeer`（350 项单测 + 全部板级契约脚本，含 `Vermeer alt_pstore and debug defaults contracts OK`）全部通过，`git diff --check` 干净。尚未刷机，实机稳定性与卡死窗口持久化取证待用户测试。
+
 ## 未提交 · N11 低亮度屏下指纹（LHBM）整屏亮度升高
 
 - 用户反馈屏幕低亮度时触发屏下指纹识别会导致整屏亮度升高。核对 `drivers/gpu/drm/panel/panel-xiaomi-vermeer-n11.c` 的 `vermeer_n11_send_lhbm_locked()` 后，当 `cur_bl < 0x148`（328）时，基线寄存器 `0xDF`（偏移 `0x4C`）钳位在 `0x051C`（`0x147 << 2`），需要写入 `0x87`（偏移 `0x01`）压暗非指纹区域（Active Area）。旧实现仅更新了 `hlpm`（AOD 下的 `252` 与 `25`）和 `cur_bl >= 0x148`（`0x1FFF`），普通亮屏低亮度（`!hlpm && cur_bl < 0x148`）遗漏更新，保留了 DTBO 默认占位值 `0x0DFF`（bit 12 未置位且系数为 `3583/4095`）。

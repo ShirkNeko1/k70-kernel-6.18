@@ -50,8 +50,10 @@ has($src, 'file = smp_load_acquire(&bootlog)', 'panic uses shared file');
 
 my $worker = substr($src, index($src, '/* The panic writer uses'));
 $worker = substr($worker, 0, index($worker, 'static int bootlog_restart'));
-before(index($worker, 'override_creds(bootlog->f_cred)'), index($worker, 'kernel_write('),
+before(index($worker, 'override_creds(bootlog->f_cred)'), index($worker, 'bootlog_write_direct('),
        'worker enters metadata opener domain before writing');
+has($src, 'bootlog->f_op->write_iter(&kiocb, &iter)',
+    'worker bypasses rw_verify_area SELinux f_cred denial via direct write_iter');
 before(index($worker, 'vfs_fsync('), index($worker, 'revert_creds(old)'),
        'worker syncs in metadata opener domain');
 before(index($worker, 'revert_creds(old)'), index($worker, 'fput(bootlog)'),

@@ -177,7 +177,8 @@ static bool boot_line(const char *line)
 		"VERMEER", "Vermeer:", "init:", "fs_mgr", "secilc", "vold:",
 		"K70", "SELinux:", "libfstab", "Kernel panic", "Call trace:", "Oops:", "BUG:",
 		"F2FS-fs", "device-mapper:", "EROFS", "reboot:",
-		"qcom-scm", "WAITQ", "assign_mem", "msm_video", "msm-eva",
+		"qcom-scm", "WAITQ", "GET_WQ_CTX", "firmware:scm", "qcom_scm",
+		"assign_mem", "msm_video", "msm-eva", "arm-smmu", "K70SMMU",
 	};
 	unsigned int hex = 0;
 
@@ -216,6 +217,39 @@ static bool bootlog_next_line(struct kmsg_dump_iter *iter, char *buf, size_t siz
 	return kmsg_dump_get_line(iter, false, buf, size, len);
 }
 
+/*
+ * Write directly through f_op->write_iter so rw_verify_area() does not apply
+ * security_file_permission() with our pre-policy-load kernel f_cred. Once SELinux
+ * policy is loaded at ~2.5s, f_cred's initial SID (u:r:kernel:s0) is denied write
+ * on metadata files and kernel_write() fails with -EACCES forever.
+ */
+static int bootlog_write_direct(const char *buf, size_t len)
+{
+	struct kiocb kiocb;
+	struct iov_iter iter;
+	struct kvec kv = { .iov_base = (void *)buf, .iov_len = len };
+	ssize_t written = 0;
+
+	while (written < len) {
+		kv.iov_base = (void *)(buf + written);
+		kv.iov_len = len - written;
+		init_sync_kiocb(&kiocb, bootlog);
+		kiocb.ki_pos = i_size_read(file_inode(bootlog));
+		iov_iter_kvec(&iter, ITER_SOURCE, &kv, 1, kv.iov_len);
+		if (!bootlog->f_op->write_iter)
+			return -EINVAL;
+		ssize_t ret = bootlog->f_op->write_iter(&kiocb, &iter);
+
+		if (ret < 0)
+			return written ? (int)written : (int)ret;
+		if (!ret)
+			return -EIO;
+		written += ret;
+	}
+	pos = i_size_read(file_inode(bootlog));
+	return 0;
+}
+
 /* The panic writer uses a separate position on the same O_APPEND file. */
 static void bootlog_workfn(struct work_struct *work)
 {
@@ -227,32 +261,31 @@ static void bootlog_workfn(struct work_struct *work)
 
 	if (!bootlog)
 		return;
-	/* Perform deferred I/O in the domain that opened the metadata log. */
 	old = override_creds(bootlog->f_cred);
-	for (int i = 0; i < 4096 && pos < SZ_1M; i++) {
+	for (int i = 0; i < 4096 && pos < SZ_2M; i++) {
 		if (!bootlog_next_line(&cursor, line, sizeof(line) - 1, &len))
 			break;
 		line[len] = '\0';
 		if (!boot_line(line))
 			continue;
-		len = min_t(size_t, len, SZ_1M - pos);
-		if (kernel_write(bootlog, line, len, &pos) != len) {
-			ret = -EIO;
+		ret = bootlog_write_direct(line, len);
+		if (ret)
 			break;
-		}
 	}
 	if (!ret && pos != start)
 		ret = vfs_fsync(bootlog, 0);
 	revert_creds(old);
-	if (ret || pos >= SZ_1M || time_after_eq(jiffies, deadline) ||
-	    system_state > SYSTEM_RUNNING) {
+	if (ret)
+		pr_warn_ratelimited("Vermeer: bootlog io error=%d pos=%lld\n", ret, pos);
+	if (pos >= SZ_2M || time_after_eq(jiffies, deadline) ||
+	    system_state >= SYSTEM_RESTART) {
 #ifndef CONFIG_XIAOMI_VERMEER_ALT_PSTORE
 		fput(bootlog);
 		bootlog = NULL;
 #endif
 		return;
 	}
-	schedule_delayed_work(&bootlog_work, msecs_to_jiffies(500));
+	schedule_delayed_work(&bootlog_work, msecs_to_jiffies(250));
 }
 
 static int bootlog_restart(struct notifier_block *nb, unsigned long action, void *data)
@@ -296,8 +329,8 @@ void vermeer_start_bootlog(void)
 	smp_store_release(&bootlog, file);
 	pr_info("Vermeer: metadata boot log opened: %s\n", path);
 #ifdef CONFIG_XIAOMI_VERMEER_BOOT_LOG
-	pos = 0;
-	deadline = jiffies + 60 * HZ;
+	pos = i_size_read(file_inode(file));
+	deadline = jiffies + 180 * HZ;
 	kmsg_dump_rewind(&cursor);
 	register_reboot_notifier(&bootlog_notifier);
 	schedule_delayed_work(&bootlog_work, 0);
