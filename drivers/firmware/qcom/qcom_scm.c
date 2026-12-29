@@ -15,6 +15,7 @@
 #include <linux/export.h>
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/firmware/qcom/qcom_tzmem.h>
+#include <linux/idr.h>
 #include <linux/init.h>
 #include <linux/interconnect.h>
 #include <linux/interrupt.h>
@@ -29,6 +30,7 @@
 #include <linux/platform_device.h>
 #include <linux/reset-controller.h>
 #include <linux/sizes.h>
+#include <linux/slab.h>
 #include <linux/types.h>
 #include <dt-bindings/firmware/qcom,scm.h>
 
@@ -51,7 +53,8 @@ struct qcom_scm {
 	struct clk *iface_clk;
 	struct clk *bus_clk;
 	struct icc_path *path;
-	struct completion *waitq_comps;
+	struct idr waitq_idr;
+	spinlock_t waitq_idr_lock;
 	struct reset_controller_dev reset;
 
 	/* control access to the interconnect path */
@@ -2488,12 +2491,50 @@ static int qcom_scm_get_waitq_irq(struct qcom_scm *scm)
 	return irq_create_fwspec_mapping(&fwspec);
 }
 
-static struct completion *qcom_scm_get_completion(struct qcom_scm *scm, u32 wq_ctx)
+static struct completion *qcom_scm_lookup_wq(struct qcom_scm *scm, u32 wq_ctx)
 {
-	if (WARN_ON_ONCE(wq_ctx >= scm->wq_cnt))
-		return ERR_PTR(-EINVAL);
+	struct completion *wq, *existing;
+	unsigned long flags;
+	u32 id = wq_ctx;
+	int err;
 
-	return &scm->waitq_comps[wq_ctx];
+	spin_lock_irqsave(&scm->waitq_idr_lock, flags);
+	wq = idr_find(&scm->waitq_idr, id);
+	spin_unlock_irqrestore(&scm->waitq_idr_lock, flags);
+	if (wq)
+		return wq;
+
+	wq = kzalloc(sizeof(*wq), GFP_ATOMIC);
+	if (!wq)
+		return ERR_PTR(-ENOMEM);
+	init_completion(wq);
+
+	spin_lock_irqsave(&scm->waitq_idr_lock, flags);
+	existing = idr_find(&scm->waitq_idr, id);
+	if (existing) {
+		spin_unlock_irqrestore(&scm->waitq_idr_lock, flags);
+		kfree(wq);
+		return existing;
+	}
+	err = idr_alloc_u32(&scm->waitq_idr, wq, &id, id, GFP_ATOMIC);
+	spin_unlock_irqrestore(&scm->waitq_idr_lock, flags);
+	if (err < 0) {
+		kfree(wq);
+		return ERR_PTR(err);
+	}
+
+	return wq;
+}
+
+static void qcom_scm_waitq_idr_destroy(void *data)
+{
+	struct qcom_scm *scm = data;
+	struct completion *wq;
+	unsigned int id;
+
+	idr_for_each_entry(&scm->waitq_idr, wq, id)
+		kfree(wq);
+	idr_destroy(&scm->waitq_idr);
 }
 
 int qcom_scm_wait_for_wq_completion(struct device *dev, u32 wq_ctx)
@@ -2501,17 +2542,20 @@ int qcom_scm_wait_for_wq_completion(struct device *dev, u32 wq_ctx)
 	struct qcom_scm *scm = dev_get_drvdata(dev);
 	struct completion *wq;
 
-	wq = qcom_scm_get_completion(scm, wq_ctx);
+	if (!scm)
+		return -EPROBE_DEFER;
+
+	wq = qcom_scm_lookup_wq(scm, wq_ctx);
 	if (IS_ERR(wq))
 		return PTR_ERR(wq);
 
+	dev_info(scm->dev, "WAITQ sleep enter wq_ctx=%u\n", wq_ctx);
 	if (!wait_for_completion_timeout(wq, QCOM_SCM_WAITQ_TIMEOUT)) {
 		reinit_completion(wq);
-		dev_err_ratelimited(scm->dev,
-				    "WAITQ completion timeout for wq_ctx=%u\n",
-				    wq_ctx);
+		dev_err(scm->dev, "WAITQ completion timeout for wq_ctx=%u\n", wq_ctx);
 		return -ETIMEDOUT;
 	}
+	dev_info(scm->dev, "WAITQ woken wq_ctx=%u\n", wq_ctx);
 
 	return 0;
 }
@@ -2520,7 +2564,7 @@ static int qcom_scm_waitq_wakeup(struct qcom_scm *scm, unsigned int wq_ctx, u32 
 {
 	struct completion *wq;
 
-	wq = qcom_scm_get_completion(scm, wq_ctx);
+	wq = qcom_scm_lookup_wq(scm, wq_ctx);
 	if (IS_ERR(wq))
 		return PTR_ERR(wq);
 
@@ -2541,19 +2585,23 @@ static irqreturn_t qcom_scm_irq_handler(int irq, void *data)
 	do {
 		ret = scm_get_wq_ctx(&wq_ctx, &flags, &more_pending);
 		if (ret) {
-			dev_err(scm->dev, "GET_WQ_CTX SMC call failed: %d\n", ret);
+			dev_err(scm->dev, "qcom-scm GET_WQ_CTX SMC call failed: %d\n", ret);
 			goto out;
 		}
 
 		if (flags != QCOM_SMC_WAITQ_FLAG_WAKE_ONE &&
 		    flags != QCOM_SMC_WAITQ_FLAG_WAKE_ALL) {
-			dev_err(scm->dev, "Invalid flags received for wq_ctx: %u\n", flags);
+			dev_err(scm->dev, "qcom-scm Invalid flags wq_ctx=%u flags=%u\n", wq_ctx, flags);
 			goto out;
 		}
 
+		dev_info(scm->dev, "qcom-scm WAITQ irq wake wq_ctx=%u flags=%u more=%u\n",
+			 wq_ctx, flags, more_pending);
 		ret = qcom_scm_waitq_wakeup(scm, wq_ctx, flags);
-		if (ret)
+		if (ret) {
+			dev_err(scm->dev, "qcom-scm WAITQ wakeup failed wq_ctx=%u ret=%d\n", wq_ctx, ret);
 			goto out;
+		}
 	} while (more_pending);
 
 out:
@@ -2604,7 +2652,6 @@ static int qcom_scm_probe(struct platform_device *pdev)
 	struct qcom_tzmem_pool_config pool_config;
 	struct qcom_scm *scm;
 	int irq, ret;
-	int i;
 
 	scm = devm_kzalloc(&pdev->dev, sizeof(*scm), GFP_KERNEL);
 	if (!scm)
@@ -2673,13 +2720,11 @@ static int qcom_scm_probe(struct platform_device *pdev)
 
 	ret = qcom_scm_query_waitq_count(scm);
 	scm->wq_cnt = ret < 0 ? QCOM_SCM_DEFAULT_WAITQ_COUNT : ret;
-	scm->waitq_comps = devm_kcalloc(&pdev->dev, scm->wq_cnt, sizeof(*scm->waitq_comps),
-					GFP_KERNEL);
-	if (!scm->waitq_comps)
-		return -ENOMEM;
-
-	for (i = 0; i < scm->wq_cnt; i++)
-		init_completion(&scm->waitq_comps[i]);
+	spin_lock_init(&scm->waitq_idr_lock);
+	idr_init(&scm->waitq_idr);
+	ret = devm_add_action_or_reset(&pdev->dev, qcom_scm_waitq_idr_destroy, scm);
+	if (ret)
+		return ret;
 
 	irq = qcom_scm_get_waitq_irq(scm);
 	if (irq < 0)
@@ -2697,7 +2742,7 @@ static int qcom_scm_probe(struct platform_device *pdev)
 		if (ret < 0)
 			return dev_err_probe(scm->dev, ret,
 					     "Failed to request qcom-scm irq\n");
-		dev_info(scm->dev, "qcom-scm waitq IRQ %d registered (wq_cnt=%u)\n",
+		dev_info(scm->dev, "qcom-scm waitq IRQ %d registered (wq_cnt=%u, idr dynamic wq)\n",
 			 irq, scm->wq_cnt);
 	}
 
