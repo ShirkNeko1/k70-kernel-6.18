@@ -88,7 +88,9 @@ class BuildMenuTest(unittest.TestCase):
                    'anykernel', 'verify-boot']
             if setting is not None:
                 cmd.append('VERMEER_DEBUG_SU=' + setting)
-            lines = subprocess.check_output(cmd, cwd=ROOT, text=True).splitlines()
+            # Exercise the defaults even when the parent make selected one variant.
+            lines = subprocess.check_output(cmd, cwd=ROOT, text=True,
+                                            env={'PATH': os.environ['PATH']}).splitlines()
             packages = [line.split('/')[-1].strip('\"') for line in lines
                         if line.startswith('sha256sum ') and 'AnyKernel3-' in line]
             self.assertEqual(packages, ['AnyKernel3-vermeer-debug' + ('-sukisu' if su else '')

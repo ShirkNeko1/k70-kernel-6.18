@@ -15,6 +15,20 @@ endif
 $(warning Android may format /data on mount failure; use only for clean installs)
 userdata_args := --allow-userdata-format
 endif
+# Request the feature from Android's formatter without granting permission
+# to format on mount failure. Keep the stock policy in ordinary builds.
+USERDATA_FSCOMPRESS ?= 0
+ifeq ($(USERDATA_FSCOMPRESS),1)
+ifneq ($(GKI_DDK_COMPAT)$(split),11)
+$(error USERDATA_FSCOMPRESS requires the split DDK overlay)
+endif
+ifeq ($(strip $(VENDOR_IMAGE)),)
+$(error USERDATA_FSCOMPRESS requires a matching vendor image)
+endif
+userdata_args += --userdata-fscompress
+else ifneq ($(USERDATA_FSCOMPRESS),0)
+$(error USERDATA_FSCOMPRESS must be 0 or 1)
+endif
 # Keep the recovery loader available when isolating Android boot failures.
 export WLAN_LOAD ?= ready
 WIFI_HAL_LIB ?= $(out)/hal/libwifi-hal.so
@@ -131,7 +145,7 @@ endif
 	@mv $(foreach v,$(init_variants),"$(out)/boot-pack/$(init_$(v))") "$(out)/"
 
 define verify_init
-	PYTHONPATH="$(root)" python3 "$(board)/scripts/verify_boot.py" "$(out)" \
+	PYTHONPATH="$(root)" python3 "$(board)/scripts/verify_boot.py" "$(out)" $(userdata_args) \
 		$(if $(VENDOR_IMAGE),--vendor-image "$(VENDOR_IMAGE)") \
 		$(if $(rom_layout),--stock-init "$(INIT_BOOT_BASE)") $(args_$(1)) \
 		$(if $(args_$(1)),--symvers "$(symvers)") \

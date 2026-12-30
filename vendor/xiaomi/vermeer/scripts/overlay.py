@@ -527,33 +527,71 @@ def vendor_config(image, root):
     return read("/etc/init/hw/init.qcom.rc").decode(), read("/etc/fstab.qcom").decode()
 
 
-def userdata_policy(text, stock, allow_format):
-    def entry(source):
-        rows = [line for line in source.splitlines()
-                if line.split('#', 1)[0].split()[1:3] == ['/data', 'f2fs']]
-        if len(rows) != 1 or len(rows[0].split()) != 5:
-            raise ValueError("Expected one unambiguous F2FS /data entry")
-        device, _, _, opts, flags = rows[0].split()
-        if not device.endswith('/by-name/userdata') or 'inlinecrypt' not in opts.split(','):
-            raise ValueError("Unsupported userdata device or mount options")
-        return rows[0], flags.split(',')
+def userdata_rows(text):
+    return [fields for line in text.splitlines()
+            if (fields := line.partition('#')[0].split())[1:2] == ['/data']]
 
-    line, current = entry(text)
-    _, original = entry(stock)
-    for key in ('fileencryption', 'metadata_encryption', 'keydirectory'):
-        values = [f for f in current if f.startswith(key + '=')]
-        if len(values) != 1 or values != [f for f in original if f.startswith(key + '=')]:
-            raise ValueError(f"Incompatible userdata {key}")
-    # Keep the tested kernel mount options and only import fs_mgr policy.
+
+def userdata_mount_options(base, stock):
+    # Import only GC and discard switches. The F2FS and MIFS rows can
+    # differ even when both names resolve to the same filesystem driver.
+    options = base.split(',')
+    source = stock.split(',')
+    for group in (('discard', 'nodiscard'), ('gc_merge', 'nogc_merge'), ('atgc',)):
+        selected = [opt for opt in source if opt.partition('=')[0] in group]
+        if not selected:
+            continue
+        if len(selected) != 1 or selected[0] not in group:
+            raise ValueError(f"Invalid ROM userdata {group[0]} policy")
+        options = [opt for opt in options if opt not in group]
+        options.append(selected[0])
+    return ','.join(options)
+
+
+def userdata_policy(text, stock, allow_format, fscompress=False):
+    # The overlay supplies tested mount options. Only add the alternate name
+    # when the ROM authorizes the same device and encryption policy for it.
+    base = userdata_rows(text)
+    original = userdata_rows(stock)
+    for row in base + original:
+        if (len(row) != 5 or not row[0].endswith('/by-name/userdata') or
+                'inlinecrypt' not in row[3].split(',')):
+            raise ValueError("Unsupported userdata device or mount options")
+    types = [row[2] for row in original]
+    if len(base) != 1 or base[0][2] != 'f2fs' or types not in (['f2fs'], ['f2fs', 'mifs']):
+        raise ValueError("Expected F2FS /data with at most one MIFS fallback")
+
+    device, _, _, opts, flags = base[0]
+    current = flags.split(',')
+    if 'formattable' in current or 'checkpoint=block' in current:
+        raise ValueError("Unexpected base userdata policy")
     policy = ['check', 'quota', 'checkpoint=fs']
     if allow_format:
         policy.append('formattable')
-    if 'formattable' in current or 'checkpoint=block' in current:
-        raise ValueError("Unexpected base userdata policy")
-    if any(original.count(flag) != 1 for flag in policy):
-        raise ValueError("Missing or ambiguous ROM userdata policy")
-    extra = ''.join(',' + flag for flag in policy if flag not in current)
-    return text.replace(line, line.rstrip() + extra, 1)
+    for row in original:
+        if row[0] != original[0][0]:
+            raise ValueError("Mismatched ROM userdata devices")
+        source = row[4].split(',')
+        for key in ('fileencryption', 'metadata_encryption', 'keydirectory'):
+            values = [f for f in current if f.startswith(key + '=')]
+            if len(values) != 1 or values != [f for f in source if f.startswith(key + '=')]:
+                raise ValueError(f"Incompatible userdata {key}")
+        if 'checkpoint=block' in source or any(source.count(flag) != 1 for flag in policy):
+            raise ValueError("Missing or ambiguous ROM userdata policy")
+
+    # fscompress belongs to fs_mgr. It only requests a feature at mkfs
+    # time and must never imply formattable or become a mount option.
+    if fscompress:
+        if any(flag.split('=', 1)[0] == 'fscompress' for flag in current):
+            raise ValueError("Unexpected base userdata fscompress flag")
+        policy.append('fscompress')
+    flags += ''.join(',' + flag for flag in policy if flag not in current)
+    entries = [' '.join((device, '/data', row[2], userdata_mount_options(opts, row[3]), flags))
+               for row in original]
+    lines = text.splitlines()
+    index = next(i for i, line in enumerate(lines) if line.partition('#')[0].split() == base[0])
+    lines[index:index + 1] = entries
+    return '\n'.join(lines) + '\n'
 
 
 def configure_init(text, *, bundled=False):
@@ -628,7 +666,7 @@ def configure_camera_preview(path, props):
 
 
 def patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2, vendor_image,
-                 allow_userdata_format, rom_layout):
+                 allow_userdata_format, rom_layout, userdata_fscompress):
     # System init owns debug.renderengine.*. Select the default before
     # SurfaceFlinger primes image textures, preserving an explicit backend.
     system_rc = root / "hevc-init.rc"
@@ -700,10 +738,11 @@ def patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix,
     rc = root / "init.qcom.rc"
     fstab = root / "fstab.qcom"
     if vendor_image:
-        fstab.write_text(userdata_policy(fstab.read_text(), stock, allow_userdata_format))
+        fstab.write_text(userdata_policy(fstab.read_text(), stock, allow_userdata_format,
+                                         userdata_fscompress))
     else:
-        if allow_userdata_format:
-            raise ValueError("Formatting requires a matching vendor image")
+        if allow_userdata_format or userdata_fscompress:
+            raise ValueError("Userdata format policy requires a matching vendor image")
         init = rc.read_text()
     rc.write_text(configure_init(init, bundled=not vendor_image))
 
@@ -883,7 +922,7 @@ on property:sys.boot_completed=1 && property:ro.product.device=vermeer && proper
 
 
 def main(out, aod, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2, modules, vendor_image,
-         allow_userdata_format, rom_layout):
+         allow_userdata_format, rom_layout, userdata_fscompress):
     sources = {Path(m).name: out / "vendor-modules" / m for m in modules}
     if len(sources) != len(modules):
         raise ValueError("Duplicate vendor module names")
@@ -900,7 +939,7 @@ def main(out, aod, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2
             raise RuntimeError("Cannot preserve EROFS ownership")
         labels(root)
         patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2,
-                     vendor_image, allow_userdata_format, rom_layout)
+                     vendor_image, allow_userdata_format, rom_layout, userdata_fscompress)
         snpe = root / "lib64" / SNPE_LIB
         snpe.write_bytes(disable_snpe_spin(snpe.read_bytes()))
         if vendor_image and OS402 in (root / 'build.prop').read_text().splitlines():
@@ -1003,6 +1042,8 @@ if __name__ == "__main__":
     parser.add_argument("--qc2", type=Path, required=True)
     parser.add_argument("--vendor-image", type=Path)
     parser.add_argument("--rom-layout", action="store_true")
+    parser.add_argument("--userdata-fscompress", action="store_true",
+                        help="Request F2FS compression when Android creates userdata")
     parser.add_argument("--allow-userdata-format", action="store_true",
                         help="Allow Android to format userdata on mount failure (data loss risk)")
     parser.add_argument("modules", nargs="+")

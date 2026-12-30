@@ -21,8 +21,17 @@ struct bio {
         struct block_device *bi_bdev;
         struct { sector_t bi_sector; unsigned bi_size; } bi_iter;
         enum { REQ_OP_READ, REQ_OP_WRITE, REQ_OP_DISCARD } op;
+        bool bi_skip_dm_default_key;
 };
 static bool vermeer_recovery, vermeer_skyward_verified, vermeer_android_ready;
+static bool vermeer_twrp_verified;
+enum { BLK_CRYPTO_KEY_TYPE_HW_WRAPPED = 2, BLK_ENCRYPTION_MODE_AES_256_XTS = 1 };
+struct blk_crypto_config { unsigned key_type, crypto_mode, data_unit_size; };
+struct blk_crypto_key { struct blk_crypto_config crypto_cfg; };
+struct bio_crypt_ctx { const struct blk_crypto_key *bc_key; };
+static const struct bio_crypt_ctx *crypt_ctx;
+#define bio_crypt_ctx(bio) crypt_ctx
+#define bio_should_skip_dm_default_key(bio) ((bio)->bi_skip_dm_default_key)
 static char payload[4096];
 static struct { unsigned bv_len; } segment = {4096};
 #define bio_iovec(b) segment
@@ -67,12 +76,13 @@ sed -n '/^static bool vermeer_recovery_args(/,/^}/p
 /^static bool vermeer_android_recovery(/,/^}/p
 /^static bool vermeer_android_merge(/,/^}/p
 /^static bool vermeer_protected_partition(/,/^}/p
+/^static bool vermeer_twrp_encrypted_write(/,/^}/p
 /^static bool bio_writes_vermeer_protected_partition(/,/^}/p' \
     drivers/platform/xiaomi/vermeer/storage.c
 cat <<'C'
 static void test_android_merge(void)
 {
-        struct bio b = { &partition, { 64, 4096 }, REQ_OP_WRITE };
+        struct bio b = { &partition, { 64, 4096 }, REQ_OP_WRITE, false };
         /* Other Android records in the same block need not be zero. */
         const u8 saved[4096] = { 2, 0xb0, 0x0a, 0x74, 0x56, 0, 1,
                                  [128] = 1, [192] = 1, [4095] = 0x55 };
@@ -150,7 +160,7 @@ int main(void)
         error = -12;
         assert(next_free_minor(&minor) == error && minor == 1);
         vermeer_skyward_verified = false;
-        struct bio b = { &partition, { 0, 4096 }, REQ_OP_WRITE };
+        struct bio b = { &partition, { 0, 4096 }, REQ_OP_WRITE, false };
         assert(bio_writes_vermeer_protected_partition(&b));
         strcpy(payload, "boot-recovery");
         assert(bio_writes_vermeer_protected_partition(&b));
@@ -249,6 +259,63 @@ int main(void)
         partition.bd_meta_info = &data;
         partition.protected = true;
         assert(bio_writes_vermeer_protected_partition(&b));
+        struct blk_crypto_key key = { { 2, 1, 4096 } };
+        struct bio_crypt_ctx ctx = { NULL };
+        vermeer_twrp_verified = true;
+        assert(bio_writes_vermeer_protected_partition(&b));
+        crypt_ctx = &ctx;
+        assert(bio_writes_vermeer_protected_partition(&b));
+        ctx.bc_key = &key;
+        assert(!bio_writes_vermeer_protected_partition(&b));
+        b.op = REQ_OP_DISCARD;
+        assert(bio_writes_vermeer_protected_partition(&b));
+        b.op = REQ_OP_WRITE;
+        b.bi_iter.bi_size = 512;
+        assert(bio_writes_vermeer_protected_partition(&b));
+        b.bi_iter.bi_size = 4096;
+        b.bi_iter.bi_sector = 1;
+        assert(bio_writes_vermeer_protected_partition(&b));
+        b.bi_iter.bi_sector = 0;
+        key.crypto_cfg.key_type = 1;
+        assert(bio_writes_vermeer_protected_partition(&b));
+        key.crypto_cfg.key_type = 2;
+        key.crypto_cfg.crypto_mode = 0;
+        assert(bio_writes_vermeer_protected_partition(&b));
+        key.crypto_cfg.crypto_mode = 1;
+        key.crypto_cfg.data_unit_size = 512;
+        assert(bio_writes_vermeer_protected_partition(&b));
+        key.crypto_cfg.data_unit_size = 4096;
+        b.bi_bdev = &disk;
+        b.bi_iter.bi_sector = 128;
+        assert(bio_writes_vermeer_protected_partition(&b));
+        b.bi_bdev = &partition;
+        b.bi_iter.bi_sector = 0;
+        crypt_ctx = NULL;
+        b.bi_skip_dm_default_key = true;
+        assert(!bio_writes_vermeer_protected_partition(&b));
+        b.op = REQ_OP_DISCARD;
+        assert(bio_writes_vermeer_protected_partition(&b));
+        b.op = REQ_OP_WRITE;
+        b.bi_iter.bi_size = 512;
+        assert(bio_writes_vermeer_protected_partition(&b));
+        b.bi_iter.bi_size = 4096;
+        b.bi_iter.bi_sector = 1;
+        assert(bio_writes_vermeer_protected_partition(&b));
+        b.bi_iter.bi_sector = 0;
+        crypt_ctx = &ctx;
+        ctx.bc_key = NULL;
+        assert(bio_writes_vermeer_protected_partition(&b));
+        crypt_ctx = NULL;
+        b.bi_bdev = &disk;
+        b.bi_iter.bi_sector = 128;
+        assert(bio_writes_vermeer_protected_partition(&b));
+        b.bi_bdev = &partition;
+        b.bi_iter.bi_sector = 0;
+        vermeer_twrp_verified = false;
+        assert(bio_writes_vermeer_protected_partition(&b));
+        b.bi_skip_dm_default_key = false;
+        assert(bio_writes_vermeer_protected_partition(&b));
+        crypt_ctx = NULL;
         vermeer_skyward_verified = true;
         assert(!bio_writes_vermeer_protected_partition(&b));
         b.op = REQ_OP_DISCARD;
@@ -354,3 +421,75 @@ C
 } | "${HOSTCC:-cc}" -Wall -Wextra -Werror -std=gnu11 -x c - -o "$bin"
 "$bin"
 echo 'Skyward COW node tests passed'
+
+# Only feed in-memory tables and superblocks to the read-only formatter guard.
+"${HOSTCC:-cc}" -Wall -Wextra -Werror -std=gnu11 -x c - -o "$bin" <<'C'
+#include <assert.h>
+#define main unused_device_entry
+#include "vendor/xiaomi/vermeer/recovery/check_userdata.c"
+#undef main
+
+int main(void)
+{
+        union {
+                struct dm_ioctl io;
+                unsigned char bytes[4096];
+        } table = { .io = { .data_start = sizeof(struct dm_ioctl), .data_size = 4096,
+                            .target_count = 1, .flags = DM_ACTIVE_PRESENT_FLAG } };
+        struct dm_target_spec *t = (void *)(table.bytes + table.io.data_start);
+        const dev_t mapped = makedev(253, 9), raw = makedev(259, 33);
+        const uint64_t size = 8ULL << 30;
+        char *params = (char *)(t + 1);
+        unsigned char data[8192] = {0}, *sb = data + 1024;
+        uint64_t blocks = htole64(size / BLOCK);
+        uint32_t mask = htole32(ORIGINAL);
+
+        table.io.dev = mapped;
+        t->length = size / 512;
+        strcpy(t->target_type, "default-key");
+        strcpy(params, "aes-xts-plain64 - 0 259:33 0 4 allow_discards "
+                       "sector_size:4096 iv_large_sectors wrappedkey_v0");
+#define VALID() valid_table(&table.io, sizeof(table), mapped, raw, size)
+        assert(VALID());
+        assert(!valid_table(&table.io, sizeof(table), raw, raw, size));
+        assert(!valid_table(&table.io, sizeof(table), mapped, makedev(259,34), size));
+        table.io.data_size = sizeof(table.io) + 1;
+        assert(!VALID());
+        table.io.data_size = sizeof(table);
+        table.io.target_count = 2;
+        assert(!VALID());
+        table.io.target_count = 1;
+        table.io.flags |= DM_INACTIVE_PRESENT_FLAG;
+        assert(!VALID());
+        table.io.flags = DM_ACTIVE_PRESENT_FLAG | DM_SUSPEND_FLAG;
+        assert(!VALID());
+        table.io.flags = DM_ACTIVE_PRESENT_FLAG;
+        t->length--;
+        assert(!VALID());
+        t->length++;
+        t->sector_start = 8;
+        assert(!VALID());
+        t->sector_start = 0;
+        assert(VALID());
+        *strstr(params, "wrappedkey_v0") = 0;
+        assert(!VALID());
+
+        memcpy(sb, "\x10\x20\xf5\xf2", 4);
+        sb[16] = 12;
+        sb[20] = 9;
+        memcpy(sb + 36, &blocks, sizeof(blocks));
+        memcpy(sb + 2180, &mask, sizeof(mask));
+        memcpy(sb + BLOCK, sb, BLOCK - 1024);
+        assert(valid_superblocks(data, size, ORIGINAL));
+        assert(!valid_superblocks(data, size - BLOCK, ORIGINAL));
+        assert(!valid_superblocks(data, size, COMPRESSED));
+        sb[2181] |= 0x20;
+        assert(!valid_superblocks(data, size, COMPRESSED));
+        sb[BLOCK + 2181] |= 0x20;
+        assert(valid_superblocks(data, size, COMPRESSED));
+        assert(!valid_superblocks(data, size, ORIGINAL));
+        return 0;
+}
+C
+"$bin"
+echo 'Vermeer wrapped userdata preflight tests passed'

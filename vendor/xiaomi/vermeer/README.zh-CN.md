@@ -30,6 +30,8 @@ make -f build.mk "${args[@]}" verify-boot verify-modules
 3. [overlay.py](scripts/overlay.py) 在临时目录提取基础 EROFS，按 `release_modules` 选择并去除模块调试段，更新 HAL、属性、挂载表和 init 配置，再生成 `OUT_DIR/gki-ddk-assets/vendor-overlay.erofs`。
 4. [verify_modules.py](scripts/verify_modules.py) 从 EROFS 逐个读回 `.ko`，与同一构建使用 `llvm-strip --strip-debug` 处理后的文件逐字节比对。随后检查 `vermagic` 的内核版本、`aarch64`、`modversions` 和导入符号 CRC，拒绝重复提供者或找不到的导入。`verify-boot` 再核对启动镜像携带的 DTB 和覆盖层。
 
+有配套 `vendor.img` 时，`overlay.py` 逐条读取 `/etc/fstab.qcom` 的 `/data` 挂载选项。仅从第四列导入 `discard` 或 `nodiscard`、`gc_merge` 或 `nogc_merge` 及 `atgc`，缺省时沿用板级值。重复、冲突或带值的同名开关会导致构建失败。加密、配额、检查点和格式化权限由第五列的独立校验控制。`verify-boot` 将覆盖层中的 `/data` 条目与同版输入生成的结果逐项比对。
+
 ## 十个构建目录与二十二个发布模块
 
 表中省略 `.ko` 后缀。两份 IPA 快照能分别生成同名模块，打包清单指定每个文件的来源。不要把两个构建目录的产物简单合并。
@@ -93,6 +95,8 @@ RC0 使用 SM8550 DesignWare 分离窗口，DBI 从 `0x60000000` 开始，ATU �
 配套的原厂 `init_boot.img` 和 `vendor_boot.img` 启用原厂挂载布局并保留 Boot Control 服务。提供同版本 `vendor.img` 时检查 Composer 和 Boot Control 服务路径及 VINTF。其同目录的 `system-init.rc` 用于保留原厂 APEX 激活次序。OS4.0.2.0 使用原厂版本属性、SELinux 类型与上下文，并补充本板的显示等规则。其他版本若出现服务声明或加密配置不匹配，应先核对目标 ROM 的实际内容。
 
 - F2FS `/data` 必须使用预期的 userdata 设备和 `inlinecrypt`。`fileencryption`、`metadata_encryption`、`keydirectory` 逐项对照 ROM，并引入 `check`、`quota`、`checkpoint=fs`。默认不把 `formattable` 加入 `/data`，不要用格式化选项处理挂载故障。
+- 拆分 DDK 的 `USERDATA_FSCOMPRESS=1` 只在配套 vendor 覆盖层的 `/data` 记录中请求 `fscompress`。该项属于第五列的 Android 文件系统管理标志，第四列仍按原厂的回收策略生成。`verify-boot` 检查两条记录及内置 F2FS 压缩和 LZ4 支持。该开关默认关闭，独立于 `ALLOW_USERDATA_FORMAT`。现有卷和 Recovery 的独立 fstab 不会因此改变。
+- [TWRP 压缩建卷](../../../README.zh-CN.md#vermeer-twrp-压缩建卷)不随安装或开机自动执行。板级驱动固定校验 Recovery 程序、fstab 和 twrp.flags，只接受携带硬件封装 AES-XTS 上下文、或内核 F2FS GC 迁移已加密文件密文时标记 `bi_skip_dm_default_key` 且无加密上下文、并按 4 KiB 对齐的 userdata 写入，保留原始写入、丢弃块和整盘保护。工具独立校验底层设备号、完整映射范围、`wrappedkey_v0`、扇区大小和超级块，使用 `-t 0` 避免在 Recovery 发出丢弃请求。
 - EROFS 解包需要保留属主、权限及 `security.selinux`。脚本在已有 inode 上更新文件，新增文件继承同类文件标签，最后由 `fsck.erofs` 检查。依赖见 [工具说明](../../../tools/erofs/README.md)。
 - 拆分模式把覆盖层加入 vendor_boot 的 platform ramdisk。独立模式在最后一次链接时嵌入内核。内核将其暂存到 `ram15`，当前容量上限为 32 MiB。`GKI_DDK_COMPAT=0` 使用基础 EROFS，无法代表当前模块组合。
 

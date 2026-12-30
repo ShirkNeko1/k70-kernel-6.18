@@ -10,6 +10,28 @@
 | 构建覆盖层、比对模块 | [overlay.py](overlay.py)、[verify_modules.py](verify_modules.py) |
 | 准备 Recovery 包 | [anykernel.py](anykernel.py)、[原生修补器](native/patch_boot.c) |
 | 关闭板级配置抽样编译 | [check_board_off.sh](check_board_off.sh) |
+| F2FS 压缩离线演练 | [f2fs_compression.py](f2fs_compression.py)、[保护测试](test_f2fs_compression.py) |
+
+## F2FS 压缩离线演练
+
+仅供 Linux 主机在隔离目录中验证副本。脚本不会连接手机、挂载文件系统、设置密钥、格式化或回写分区，也不会随内核启动。**生成的文件不能直接刷入 userdata**。手机的 `dm-default-key` 映射与底层分区内容不同，映射层镜像也可能含敏感明文。只用受保护的本地存储，预留至少一份完整镜像的空间。不要上传镜像、密钥或检查日志。
+
+输入必须是未挂载、干净卸载后取得且保持静止的 F2FS 普通文件，可使用合成测试卷。拒绝块设备、符号链接、Android sparse 容器以及无法识别为 F2FS 的密文。仅接受与 OS4.0.2.0.XNKCNXM 对应的单设备 4 KiB 布局和 `0x1499` 特性组合。该组合包括加密、扩展属性、项目配额、配额 inode、verity 和 casefold。其他布局或带超级块校验的卷不适用。
+
+从独立保存的可信备份记录中取得原文件 SHA-256，设为环境变量 `BACKUP_SHA256`。使用受信任的 f2fs-tools 1.16.0，可通过 `--fsck` 指定检查程序。以下命令在仓库根目录运行，示例中的两个文件路径均位于主机。
+
+```bash
+tool=vendor/xiaomi/vermeer/scripts/f2fs_compression.py
+python3 "$tool" inspect original.img
+python3 "$tool" prepare original.img candidate.img --sha256 "${BACKUP_SHA256:?}"
+python3 "$tool" verify original.img candidate.img --sha256 "${BACKUP_SHA256:?}"
+```
+
+- `inspect` 只检查两份超级块、卷大小、检查点首尾和 CRC。仅接受版本相邻的两个检查点和干净的最新检查点。版本相同、非正常卸载、记录错误或出现未知标志时保守退出。该检查不证明备份可恢复。
+- `prepare` 只读打开原件，在输出目录的私有临时目录中复制，核对原始哈希。只在临时副本上运行两次 `fsck.f2fs --dry-run --no-kernel-check`，分别检查改动前后状态。仅在所有检查通过、两处特性从 `0x1499` 变成 `0x3499` 且其余字节完全一致时发布只读文件。目标已存在时失败。异常断电后不要使用残留的 `.f2fs-*` 临时文件。
+- `verify` 独立重新比较原件及未挂载的候选副本，并输出候选 SHA-256。实际读写测试要另复制工作副本，正常挂载也可能更新检查点。校验失败就停止，保留原件。不要用自动修复、格式化或只清除压缩位来回退已写入压缩文件的卷。
+
+**实机限制**。演练只核验磁盘字节和文件系统一致性。还需在可恢复的同版测试环境验证 `wrappedkey_v0`、`inlinecrypt`、元数据加密映射、用户解锁前后 DE/CE 文件读写、原厂检查和重启后完整性。真实设备没有经过恢复演练的独立备份时，保持原卷不动。A/B 两槽共用数据。压缩只应用于启用压缩策略后符合条件的文件，先在隔离测试目录验证新文件和重新挂载后的内容。挂载期压缩计数可能在重启后归零，可用 `F2FS_IOC_GET_COMPRESS_BLOCKS` 核对单个文件。不要批量重写旧文件或释放预留块。
 
 ## 离线分析一次休眠采集
 

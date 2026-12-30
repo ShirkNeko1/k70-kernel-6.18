@@ -2,6 +2,7 @@
 /* Guard the physical partitions during Vermeer first-stage init. */
 #include <crypto/sha2.h>
 #include <linux/bio.h>
+#include <linux/blk-crypto.h>
 #include <linux/delay.h>
 #include <linux/device-mapper.h>
 #include <linux/file.h>
@@ -34,6 +35,7 @@ static bool __init vermeer_ramdisk_file(const char *name, umode_t required)
 bool vermeer_skyward __ro_after_init;
 
 static bool vermeer_skyward_verified __ro_after_init;
+static bool vermeer_twrp_verified __ro_after_init;
 
 /*
  * During sideload, ueventd can still be removing the old dm-N node when
@@ -119,6 +121,7 @@ void vermeer_dm_resumed(struct mapped_device *md)
 static bool __init vermeer_ramdisk_matches(const char *name, const char *hash)
 {
 	struct file *file __free(fput) = filp_open(name, O_RDONLY | O_NOFOLLOW, 0);
+	struct sha256_ctx ctx;
 	u8 expected[SHA256_DIGEST_SIZE], digest[SHA256_DIGEST_SIZE];
 	u8 *buf __free(kfree) = NULL;
 	loff_t pos = 0, size;
@@ -126,14 +129,33 @@ static bool __init vermeer_ramdisk_matches(const char *name, const char *hash)
 	if (IS_ERR(file) || !S_ISREG(file_inode(file)->i_mode))
 		return false;
 	size = i_size_read(file_inode(file));
-	if (size <= 0 || size > SZ_16K)
+	if (size <= 0 || size > SZ_4M)
 		return false;
-	buf = kmalloc(size, GFP_KERNEL);
-	if (!buf || kernel_read(file, buf, size, &pos) != size)
+	buf = kmalloc(min_t(loff_t, SZ_4K, size), GFP_KERNEL);
+	if (!buf)
 		return false;
-	sha256(buf, size, digest);
+	sha256_init(&ctx);
+	while (pos < size) {
+		size_t len = min_t(loff_t, SZ_4K, size - pos);
+
+		if (kernel_read(file, buf, len, &pos) != len)
+			return false;
+		sha256_update(&ctx, buf, len);
+	}
+	sha256_final(&ctx, digest);
 	return !hex2bin(expected, hash, sizeof(expected)) &&
 	       !memcmp(expected, digest, sizeof(digest));
+}
+
+/* Redmi K70 TWRP 3.7.1_12 v9.0 A15 uses its own wrapped-key mount policy. */
+static bool __init vermeer_twrp_matches(void)
+{
+	return vermeer_ramdisk_matches("/system/etc/recovery.fstab",
+			"c47477e2cf957b4d156487e629d7033b0fb943eb56d37dfe2772d4f681203ed6") &&
+	       vermeer_ramdisk_matches("/system/etc/twrp.flags",
+			"9646e944f20bfc4d06b8562d7260945c1b8e60f0322c8c8b35469feb2bd59f66") &&
+	       vermeer_ramdisk_matches("/system/bin/recovery",
+			"41f14799d2604557596e5b26a60f053137fe2c10c4152aa922658e8cc991bb8b");
 }
 
 /* Only the tested Skyward 0.3.0-onyx.1 device profile uses these paths. */
@@ -174,6 +196,10 @@ static int __init vermeer_detect_recovery(void)
 	    vermeer_ramdisk_file("/system/etc/recovery.fstab", 0)) {
 		WRITE_ONCE(vermeer_recovery, true);
 		vermeer_setup_skyward();
+		if (!vermeer_skyward && vermeer_twrp_matches()) {
+			WRITE_ONCE(vermeer_twrp_verified, true);
+			pr_info("Vermeer: TWRP verified, wrapped userdata writes only\n");
+		}
 		pr_info("Vermeer: recovery ramdisk, allowing misc BCB updates\n");
 	}
 	return 0;
@@ -243,6 +269,9 @@ static int vermeer_prepare_misc(void)
 void vermeer_enable_writable_userdata(void)
 {
 	struct device *dev;
+
+	if (READ_ONCE(vermeer_twrp_verified))
+		return;
 
 	dev = class_find_device(&block_class, NULL, "userdata", vermeer_is_partition_named);
 	if (!dev) {
@@ -358,6 +387,32 @@ static bool vermeer_android_merge(struct bio *bio)
 	return !memcmp(data + 7, saved + 7, SZ_4K - 7);
 }
 
+/*
+ * Check the final bio before partition remapping. dm-default-key supplies
+ * the inline key for filesystem metadata, fscrypt supplies it for file
+ * contents, and F2FS GC relocates already-encrypted file blocks as raw
+ * ciphertext with bi_skip_dm_default_key set and no bio_crypt_ctx. A direct
+ * format or discard has neither.
+ */
+static bool vermeer_twrp_encrypted_write(struct bio *bio)
+{
+	const struct bio_crypt_ctx *ctx = bio_crypt_ctx(bio);
+	const struct blk_crypto_config *cfg;
+
+	if (bio_op(bio) != REQ_OP_WRITE ||
+	    (bio->bi_iter.bi_sector & ((SZ_4K >> SECTOR_SHIFT) - 1)) ||
+	    (bio->bi_iter.bi_size & (SZ_4K - 1)))
+		return false;
+	if (!ctx)
+		return bio_should_skip_dm_default_key(bio);
+	if (!ctx->bc_key)
+		return false;
+	cfg = &ctx->bc_key->crypto_cfg;
+	return cfg->key_type == BLK_CRYPTO_KEY_TYPE_HW_WRAPPED &&
+	       cfg->crypto_mode == BLK_ENCRYPTION_MODE_AES_256_XTS &&
+	       cfg->data_unit_size == SZ_4K;
+}
+
 static bool bio_writes_vermeer_protected_partition(struct bio *bio)
 {
 	struct block_device *bdev = bio->bi_bdev;
@@ -371,6 +426,9 @@ static bool bio_writes_vermeer_protected_partition(struct bio *bio)
 		return false;
 	if (bdev_is_partition(bdev)) {
 		/* Keep whole-disk access guarded even in the verified recovery. */
+		if (unlikely(READ_ONCE(vermeer_twrp_verified)) &&
+		    bdev_test_flag(bdev, BD_VERMEER_USERDATA))
+			return !vermeer_twrp_encrypted_write(bio);
 		if (unlikely(READ_ONCE(vermeer_skyward_verified)) &&
 		    bdev_test_flag(bdev, BD_VERMEER_USERDATA))
 			return false;

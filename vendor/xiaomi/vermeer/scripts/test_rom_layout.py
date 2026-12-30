@@ -1,16 +1,24 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Exercise the ROM layout without a local ROM or a device."""
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 
-from overlay import migt_init, charger_monitor, configure_init, preserve_boot_control, restore_ric
+from overlay import (migt_init, charger_monitor, configure_init, preserve_boot_control, restore_ric,
+                     userdata_policy)
 from prepare_init_boot import first_stage_fstab
 
 
 ROOT = Path(__file__).resolve().parents[4]
 SYSTEM = b'system /system erofs ro wait,slotselect,avb=vbmeta_system,logical,first_stage_mount'
+DATA = ('/dev/block/by-name/userdata /data f2fs rw,nosuid,nodev,nodiscard,inlinecrypt '
+        'latemount,wait,fileencryption=xts,keydirectory=/metadata/vold,metadata_encryption=xts')
+F2FS = (DATA.replace('rw,nosuid,nodev,nodiscard,inlinecrypt',
+                     'discard,reserve_root=32768,fsync_mode=nobarrier,inlinecrypt,gc_merge,atgc')
+        + ',check,quota,checkpoint=fs,formattable')
+MIFS = F2FS.replace(' f2fs ', ' mifs ').replace(',atgc', '')
 
 
 class RomLayoutTests(unittest.TestCase):
@@ -60,19 +68,85 @@ class RomLayoutTests(unittest.TestCase):
             def commands(*args):
                 return subprocess.check_output(
                     ['make', '-s', '-n', '-f', 'build.mk', 'verify-boot',
-                     'VERMEER_DEBUG_SU=0', 'ROM_DIR=' + tmp, *args], cwd=ROOT, text=True)
+                     'VERMEER_DEBUG_SU=0', 'ROM_DIR=' + tmp, *args], cwd=ROOT, text=True,
+                    env={'PATH': os.environ['PATH']})
 
             expected = f'--stock-init "{tmp}/init_boot.img"'
             self.assertIn(expected, commands())
             (Path(tmp) / 'system-init.rc').touch()
             self.assertIn(expected, commands())
             self.assertNotIn('--stock-init', commands('VENDOR_BOOT_BASE=', 'INIT_BOOT_BASE='))
+            (Path(tmp) / 'vendor.img').touch()
+            self.assertNotIn('--userdata-fscompress', commands())
+            enabled = commands('USERDATA_FSCOMPRESS=1')
+            self.assertIn('--userdata-fscompress', enabled)
+            self.assertNotIn('--allow-userdata-format', enabled)
 
     def test_preserve_avb_order_and_slot(self):
         metadata = b'/dev/block/by-name/metadata /metadata f2fs noatime wait,formattable,first_stage_mount'
         vendor = b'vendor /vendor erofs ro wait,slotselect,avb=vbmeta,logical,first_stage_mount'
-        stock = b'\n'.join([b'# stock', SYSTEM, metadata, vendor, b''])
+        stock = b'\n'.join([b'# stock', SYSTEM, metadata, metadata.replace(b'f2fs', b'mifs'),
+                            F2FS.encode(), MIFS.encode(), vendor, b''])
         self.assertEqual(first_stage_fstab(stock), stock.replace(b',formattable', b''))
+
+    def test_userdata_fallback(self):
+        expected = (DATA.replace('nodiscard,inlinecrypt', 'inlinecrypt,discard,gc_merge,atgc')
+                    + ',check,quota,checkpoint=fs')
+        stock = F2FS + '\n' + MIFS
+        self.assertEqual(userdata_policy(DATA, F2FS + '\n# ' + MIFS, False), expected + '\n')
+        for allow in (False, True):
+            first = expected + (',formattable' if allow else '')
+            second = first.replace(' f2fs ', ' mifs ').replace(',atgc', '')
+            self.assertEqual(userdata_policy(DATA + '\n# end', stock, allow),
+                             first + '\n' + second + '\n# end\n')
+
+    def test_userdata_fscompress_is_a_formatter_request(self):
+        stock = F2FS + '\n' + MIFS
+        for allow in (False, True):
+            normal = userdata_policy(DATA, stock, allow).splitlines()
+            requested = userdata_policy(DATA, stock, allow, fscompress=True).splitlines()
+            self.assertEqual(requested, [line + ',fscompress' for line in normal])
+            self.assertEqual([line.split()[2] for line in requested], ['f2fs', 'mifs'])
+            for line in requested:
+                opts, flags = (column.split(',') for column in line.split()[3:])
+                self.assertNotIn('fscompress', opts)
+                self.assertEqual(flags.count('fscompress'), 1)
+                self.assertEqual('formattable' in flags, allow)
+        self.assertNotIn('fscompress', userdata_policy(DATA, stock, False))
+
+    def test_userdata_fscompress_keeps_policy_checks(self):
+        for flag in ('fscompress', 'fscompress=1'):
+            with self.assertRaisesRegex(ValueError, 'fscompress'):
+                userdata_policy(DATA + ',' + flag, F2FS, False, fscompress=True)
+        bad = MIFS.replace('metadata_encryption=xts', 'metadata_encryption=other')
+        with self.assertRaisesRegex(ValueError, 'metadata_encryption'):
+            userdata_policy(DATA, F2FS + '\n' + bad, False, fscompress=True)
+
+    def test_userdata_gc_policy_is_per_rom_entry(self):
+        first = F2FS.replace('discard,', 'discard_unit=block,').replace(',gc_merge,atgc', '')
+        second = MIFS.replace('discard,', 'nodiscard,').replace('gc_merge', 'nogc_merge')
+        result = userdata_policy(DATA, first + '\n' + second, False)
+        self.assertEqual([line.split()[3] for line in result.splitlines()],
+                         ['rw,nosuid,nodev,nodiscard,inlinecrypt',
+                          'rw,nosuid,nodev,inlinecrypt,nodiscard,nogc_merge'])
+
+    def test_reject_ambiguous_userdata_mount_options(self):
+        for opt in ('nodiscard', 'discard', 'nogc_merge', 'gc_merge', 'atgc', 'discard=on'):
+            bad = F2FS.replace('inlinecrypt', 'inlinecrypt,' + opt)
+            with self.subTest(opt=opt), self.assertRaisesRegex(ValueError, 'Invalid ROM userdata'):
+                userdata_policy(DATA, bad, False)
+        with self.assertRaisesRegex(ValueError, 'Invalid ROM userdata gc_merge'):
+            userdata_policy(DATA, F2FS + '\n' + MIFS.replace('gc_merge', 'gc_merge,nogc_merge'), False)
+
+    def test_reject_incompatible_mifs(self):
+        for bad in (MIFS + '\n' + MIFS, MIFS.replace('/by-name/', '/wrong/by-name/'),
+                    MIFS.replace('inlinecrypt', 'noatime'), MIFS.replace('xts', 'other'),
+                    MIFS.replace('/metadata/vold', '/other'), MIFS.replace('quota,', ''),
+                    MIFS.replace('checkpoint=fs', 'checkpoint=fs,checkpoint=block')):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                userdata_policy(DATA, F2FS + '\n' + bad, False)
+        with self.assertRaises(ValueError):
+            userdata_policy(DATA, F2FS + '\n' + MIFS.replace(',formattable', ''), True)
 
     def test_reject_incomplete_rom_policy(self):
         for avb in (b'', b'avb=', b'avb=vbmeta,avb=vbmeta_system'):

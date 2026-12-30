@@ -34,6 +34,8 @@ from overlay import (
     migt_init,
     perf_ready_action,
     read_vendor_file,
+    userdata_policy,
+    userdata_rows,
     SF_NAME,
     SF_PQ,
     SF_STOCK,
@@ -169,8 +171,18 @@ def check_data_scan(text):
         raise ValueError("Unexpected OS4 /data relabel placement")
 
 
-def verify_overlay_compat(overlay, out, vendor_image=None):
+def verify_overlay_compat(overlay, out, vendor_image=None, allow_userdata_format=False,
+                          userdata_fscompress=False):
+    if userdata_fscompress and (not vendor_image or overlay != out / "gki-ddk-assets/vendor-overlay.erofs"):
+        raise ValueError("fscompress requires a matching vendor image and DDK overlay")
     if overlay == out / "gki-ddk-assets/vendor-overlay.erofs":
+        if vendor_image:
+            base = read_vendor_file(ASSETS / "vendor-overlay.erofs", "/fstab.qcom").decode()
+            stock = read_vendor_file(vendor_image, "/etc/fstab.qcom").decode()
+            expected = userdata_policy(base, stock, allow_userdata_format, userdata_fscompress)
+            actual = read_vendor_file(overlay, "/fstab.qcom").decode()
+            if userdata_rows(actual) != userdata_rows(expected):
+                raise ValueError("Unexpected second-stage userdata mount policy")
         backend = kiwi_backend(vendor_image)
         if backend and read_vendor_file(overlay, "/lib64/" + KIWI_HAL) != backend:
             raise ValueError("Kiwi HAL differs from selected ROM")
@@ -378,6 +390,8 @@ def main():
     parser.add_argument("--base", type=Path)
     parser.add_argument("--stock-init", type=Path)
     parser.add_argument("--vendor-image", type=Path)
+    parser.add_argument("--allow-userdata-format", action="store_true")
+    parser.add_argument("--userdata-fscompress", action="store_true")
     parser.add_argument("--boot-size", type=int, required=True)
     parser.add_argument("--ksu-init", type=Path)
     parser.add_argument("--ksu-module", type=Path)
@@ -413,10 +427,17 @@ def main():
         raise ValueError("Invalid boot size, kernel payload or zero padding")
     dtb, overlay = boot_dtb(args.dtb, bool(args.stock_init)), args.overlay.read_bytes()
     config = read([args.out / ".config"])
+    if (config.get("CONFIG_F2FS_FS") != "y" or b"mifs\0" not in kernel or
+            b" vermeer_mifs_init_context" not in (args.out / "System.map").read_bytes()):
+        raise ValueError("Missing built-in F2FS or Vermeer mifs mount support")
+    if args.userdata_fscompress and any(config.get(name) != "y" for name in
+                                       ("CONFIG_F2FS_FS_COMPRESSION", "CONFIG_F2FS_FS_LZ4")):
+        raise ValueError("fscompress requires built-in F2FS compression and LZ4")
     verify_overlay_capacity(config, len(overlay))
     verify_wlan(dtb, config)
     verify_labels(args.overlay)
-    verify_overlay_compat(args.overlay, args.out, args.vendor_image)
+    verify_overlay_compat(args.overlay, args.out, args.vendor_image, args.allow_userdata_format,
+                          args.userdata_fscompress)
     if (config.get("CONFIG_LOGO", "n") != "n" or config.get("CONFIG_FONT_8x16") != "y" or
             b"VERMEER   /   KERNEL BOOT LOG\0" not in kernel):
         raise ValueError("Missing Vermeer boot log or unexpected kernel logo")

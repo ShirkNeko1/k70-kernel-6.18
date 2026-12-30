@@ -111,10 +111,28 @@ make -f build.mk ROM_DIR= VENDOR_BOOT_BASE= OUT_DIR=out/standalone verify-boot v
 - ABL 提供当前槽位、initrd 地址和启动参数，Android 通过 `slotselect` 选择分区。官方拆分版保留 Boot Control 和 MiMD 的服务入口。蓝牙由只读覆盖层中的 `/vendor/vm-system/vermeer-btlinux` 提供。`verify-boot` 检查固定槽位参数、两阶段 fstab 和服务布局。
 - 从原厂 vendor_boot 的 `first_stage_ramdisk/fstab.qcom` 生成挂载表，保留逻辑分区的 AVB 标志。打包时去掉板级树中会覆盖 ramdisk 的 DT fstab，官方模式不强制 `androidboot.fstab_suffix`。`persist` 与 `qmcs` 留到第二阶段挂载。
 - `verify-boot` 回读两份首阶段 fstab 并与原厂挂载策略逐字节比对。首阶段移除 `/metadata`、`/data` 和 `qmcs` 的 `formattable`。第二阶段沿用匹配的 F2FS 加密、密钥目录和 `inlinecrypt` 策略。默认 `ALLOW_USERDATA_FORMAT=0`。手工开启格式化选项可能导致挂载失败时丢失全部数据，且会随镜像持续生效。
+- OS4.0.2.0.XNKCNXM 的 fstab 为 `/metadata` 和 `/data` 依次列出 `f2fs`、`mifs`。实际请求的类型以 `fs_mgr` 的挂载记录为准。默认 DDK 构建需要配套的 `vendor.img` 才会在第二阶段恢复 `/data` 的 `mifs` 条目。`verify-boot` 回读并核对这组条目。Vermeer 的 [mifs 挂载入口](drivers/platform/xiaomi/vermeer/mifs.c) 只支持内置 F2FS 能识别的卷。可在 `/proc/filesystems` 检查两个名称，挂载后的类型和统计路径仍为 `f2fs` 和 `/sys/fs/f2fs/`。遇到超级块或解密错误时保留数据并检查 ROM 和加密策略。
+- 第二阶段 `/data` 分别沿用配套 `vendor.img` 中各条目的回收和 discard 策略。OS4.0.2.0.XNKCNXM 的两项都请求 `discard,gc_merge`，仅 `f2fs` 项额外请求 `atgc`。`vold` 若以 `mifs` 挂载，`atgc_enabled=0` 符合该条目的设置。其余内核挂载选项沿用板级配置。
+- 用 `/proc/mounts` 核对 `/data` 的实际选项。若请求 `discard` 后仍显示 `nodiscard`，检查映射设备的 `/sys/class/block/<设备>/queue/discard_max_bytes` 和内核日志。请求 `atgc` 后还需达到 F2FS 的文件系统累计时间阈值（默认 7 天）。检查压缩时查看 `/sys/fs/f2fs/<设备>/features`，设备名取自本次挂载。若未列出 `compression`，仅开启内核压缩支持或添加压缩挂载参数无法启用卷压缩。
+- 如需让 Android 在新建 F2FS 用户卷时请求压缩特性，构建和 `verify-boot` 都传 `USERDATA_FSCOMPRESS=1`（默认 `0`，要求拆分 DDK 和同版 `vendor.img`）。第二阶段两条 `/data` 的第五列都会加上 `fscompress`，不改首阶段或自动格式化权限。安装 ZIP 不会转换旧卷。不要为了启用此标志而打开 `ALLOW_USERDATA_FORMAT`。
+- `getprop vold.has_compress` 用于检查 Android 是否识别创建请求。只有 `/sys/fs/f2fs/<设备>/features` 中的 `compression` 能确认当前挂载卷具备该特性。Recovery 可能使用自己的挂载表和建卷参数，清除数据前要确认实际工具会请求 `-O compression`。建卷后还需单独为目标文件或目录设置压缩策略。
+- [F2FS 压缩离线演练](vendor/xiaomi/vermeer/scripts/README.zh-CN.md#f2fs-压缩离线演练)仅在主机上生成并核对镜像副本。现有文件不会自动压缩。原厂 `fsck.f2fs -O compression` 返回成功也不能证明卷特性已改变。不要对已挂载的 `/data` 运行修复、写回副本或直接修改超级块。
 - Skyward Recovery 通过 `enable_touch_raw` 写入 `0` 选择 Goodix 已使用的直接坐标上报模式，驱动拒绝开启原始帧。`msm_drm.dsi_display0` 只读参数保留引导程序传入的面板名。`verify-boot` 检查 N11 面板在 `/soc/qcom,mdss_mdp@ae00000/` 下的原厂路径和背光上限。
 - [首屏](drivers/platform/xiaomi/vermeer/bootscreen.c) 显示内核版本和最近 44 条日志摘要。蓝、绿、黄、红分别表示信息、就绪、警告和错误。启动画面在用户空间接管显示、挂起或满 30 秒后停止更新。关机日志需要 init 关机标记和可用的显示设备，最多刷新 15 秒。
 - 首屏黑屏时，对照调试版日志中的 `K70DISP: N11`，检查复位、点亮命令和首次亮度更新。分别观察冷启动、热重启和进入 Recovery 的首帧及画面交接。
 - [storage.c](drivers/platform/xiaomi/vermeer/storage.c) 在验证 vendor fstab 前保护 `userdata`，Android 通过校验并解除 `userdata` 写保护后，允许向 `misc` 起点写入单段 4 KiB 的 `boot-recovery` 消息。普通进入 Recovery 可不带参数。系统恢复出厂设置可在 `recovery\n` 后指定 `--wipe_data`、`--format_data` 或 `--prompt_and_wipe_data` 之一，可附带原因、语言、关机和保留 memtag 模式选项。仍拒绝混合清除命令、更新参数及非零 A/B 尾部。若初始 ramdisk 同时包含可执行的 `/system/bin/recovery` 和常规文件 `/system/etc/recovery.fstab`（路径不经过符号链接），允许 Recovery 从 `misc` 分区起点写入最多 4 KiB，以便 Skyward 同步启动控制消息（BCB）。整盘路径仍受保护。实机仍需检查 Boot Control 成功标记、恢复流程和加密数据读写。
+
+### Vermeer TWRP 压缩建卷
+
+仅适用 B 槽的 `6.18.70-android17-6-4k-vermeer-mifs4`、同版 `OS4.0.2.0.XNKCNXM` 和 Redmi K70 TWRP `3.7.1_12-RedmiK70_v9.0_A15`。使用 `KBUILD_BUILD_VERSION=mifs4 USERDATA_FSCOMPRESS=1` 构建并校验。先在 Android 核对系统能正常启动、用户能解锁、`vold.has_compress=1`、槽位已标记成功且无 OTA 合并。安装内核本身不会格式化。TWRP 自带清除按钮不使用这里的建卷流程。
+
+**重建会清除两槽共用的全部用户数据、应用和 USB 调试授权。** 启动镜像备份无法恢复这些数据。先独立保存需要的数据和本槽启动镜像，核对账号验证条件及电量。此操作保留现有元数据加密映射和 `/metadata`，不执行密钥轮换或安全擦除。不要把它用于修复挂载失败、修复解密或转售清机。
+
+[手动建卷脚本](vendor/xiaomi/vermeer/recovery/vermeer-fscompress.sh)和[映射检查程序](vendor/xiaomi/vermeer/recovery/check_userdata.c)独立于安装 ZIP。宿主机使用 `aarch64-linux-gnu-gcc -static -O2 -Wall -Wextra -Werror -s vendor/xiaomi/vermeer/recovery/check_userdata.c -o check_userdata` 编译。在确认目标设备的 TWRP 中将两者放入新建的私有目录 `/tmp/vermeer-fscompress`，核对 SHA-256，给检查程序设置 `0700`。先确认当前映射已挂载并可正常读取。
+
+- 在 Recovery 运行 `sh /tmp/vermeer-fscompress/vermeer-fscompress.sh probe`，只在临时内存卷上试建、写入、卸载和重挂载。未明确指定模式时也只做探测。
+- 仅在明确决定删除全部用户数据后，手动使用同一脚本的 `rebuild-userdata-b` 模式。它要求两份原卷超级块一致、特性为 `0x1499`，再次试建，正常卸载并独占检查映射，在建卷前后检查文件系统。只允许在已验证的 `dm-default-key` 映射上重建为 `0x3499`。禁止改用物理分区路径。检查中断时先确定是否已开始重建，保留现场，避免重复格式化。
+- 成功后重启 Android 并完成初始设置。重新授权调试后核对用户解锁、`ro.crypto.type=file`、`ro.crypto.metadata.enabled=true`、硬件内联加密及实际卷的 `compression`。压缩按文件启用。仅在新建测试目录中为待写文件设置 `+c`，核对压缩计数、跨重启哈希和加密标志。不要递归修改整个数据卷。
 
 ### Skyward 0.3.0-onyx.1
 

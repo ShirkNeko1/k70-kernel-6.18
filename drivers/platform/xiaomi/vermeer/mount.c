@@ -631,8 +631,9 @@ static void vermeer_recovery_firmware(void)
 void vermeer_mount_complete(const char *kernel_dev, const char *target,
 			    const char *kernel_type, unsigned long flags, int ret)
 {
-	bool userdata_mount = !strcmp(target, "/data") &&
-			      kernel_type && !strcmp(kernel_type, "f2fs");
+	bool data_fs = kernel_type && (!strcmp(kernel_type, "f2fs") ||
+				      !strcmp(kernel_type, "mifs"));
+	bool userdata_mount = !strcmp(target, "/data") && data_fs;
 
 	if ((is_global_init(current) || userdata_mount) &&
 	    !(flags & (MS_BIND | MS_REMOUNT | MS_MOVE)))
@@ -645,8 +646,8 @@ void vermeer_mount_complete(const char *kernel_dev, const char *target,
 	}
 	if (task_pid_nr(current) == 1) {
 #if defined(CONFIG_XIAOMI_VERMEER_BOOT_LOG) || defined(CONFIG_XIAOMI_VERMEER_ALT_PSTORE)
-		if (!ret && !strcmp(target, "/metadata") && kernel_type &&
-		    !strcmp(kernel_type, "f2fs") && !(flags & (MS_BIND | MS_RDONLY | MS_REMOUNT | MS_MOVE)))
+		if (!ret && !strcmp(target, "/metadata") && data_fs &&
+		    !(flags & (MS_BIND | MS_RDONLY | MS_REMOUNT | MS_MOVE)))
 			vermeer_start_bootlog();
 #endif
 		{

@@ -116,6 +116,7 @@ before(index($mount, 'if (task_pid_nr(current) == 1)'), index($mount, 'vermeer_s
        'init opens shared boot log');
 has($mount, '!strcmp(target, "/metadata")', 'metadata target');
 has($mount, '!strcmp(kernel_type, "f2fs")', 'f2fs filter');
+has($mount, '!strcmp(kernel_type, "mifs")', 'mifs filter');
 
 has(slurp('drivers/platform/xiaomi/vermeer/Kconfig'),
     "config XIAOMI_VERMEER_ALT_PSTORE\n\tbool", 'Kconfig symbol');

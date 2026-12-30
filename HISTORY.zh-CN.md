@@ -4,6 +4,51 @@
 
 这里按 Git 历史从新到旧索引修改过根目录中文指南的提交。日期取自提交作者。排查时先搜索错误原文或组件名，再用提交号查看当时的文档和实现。旧命令、默认值和实机结果只适用于相应版本。
 
+## 未提交 · mifs4 实机重建压缩 /data、Android 验证与 TWRP GC 写入误拦修复（mifs5 待刷）
+
+- 实机 B 槽在 `6.18.70-android17-6-4k-vermeer-mifs4`、国行 `OS4.0.2.0.XNKCNXM` 与 TWRP `3.7.1_12-RedmiK70_v9.0_A15` 上核对三份启动分区哈希及暂存工具摘要后，确认 `mifs4` 的 `vermeer_twrp_encrypted_write()` 在 TWRP 读写挂载旧 `/data` 时拦截了 `sda29` 写入：TWRP 以 `discard` 挂载发出的 `REQ_OP_DISCARD` 仅记录 `Issue discard(...) failed, ret: -5`（未停止检查点）；但 `f2fs_gc` 迁移已加密文件块时按 `fs/f2fs/data.c` 设置 `bi_skip_dm_default_key` 且不带 `bio_crypt_ctx`（直接搬运密文），被误拦后返回 `-EIO`，触发 `STOP_CP_REASON_WRITE_FAIL`（`reason: 3`），导致 `/data/local/tmp` 不可写。
+- 使用 `tmpfs`（`/dev` 临时目录）作为 `TMPDIR` 执行未修改的 `vermeer-fscompress.sh rebuild-userdata-b` 通过：先正常卸载 `/data`，原卷（`0x1499`）通过 `check_userdata offline` 与 `fsck.f2fs --dry-run`；以完整 `dm-default-key`（`wrappedkey_v0`、4096 字节扇区）和 `make_f2fs -t 0` 重建为 `0x3499`（含 `compression`）；在重建后的加密映射卷上以 `type=mifs`、`inlinecrypt,nodiscard,gc_merge` 挂载并写入 4 MiB `chattr +c` 测试文件，节省 `768` 块，重挂载 SHA-256 一致，清理并再次通过 `check_userdata created` 与 `fsck.f2fs --dry-run`。建卷及测试期间无新增拦截或检查点停止事件，`/metadata/vold/metadata_encryption` 完好保留。
+- 重启进入 Android（B 槽，`boot_count=3`，槽位已标记成功，无 OTA 合并，`Enforcing`，`RUNNING_UNLOCKED`，`vold.has_compress=1`）。三份 B 槽分区哈希与 `mifs4` 清单一致。`vold` 以 `type=mifs` 成功挂载 `/data`（重建后首次 91 ms、当前启动 164 ms），`atgc_enabled=0`，挂载参数含 `gc_merge,discard,inlinecrypt,compress_algorithm=lz4,compress_log_size=2,compress_mode=fs`，卷特性含 `compression`。`dmctl` 确认 `default-key`、`allow_discards`、`sector_size:4096`、`iv_large_sectors`、`wrappedkey_v0`。在 `/data/local/tmp` 新建 `chattr +c` 测试目录与 4 MiB 文件，确认同时带 `c` 和 `E` 标志，`compr_written_block` 增加 256、`compr_saved_block` 增加 768、`compr_new_inode` 增加 2，清缓存回读 SHA-256 一致后清理；`/data/system_de/0` 与 `/data/system_ce/0` 均带 `E` 标志且抽样文件可读；`ksuinit` 已加载 `kernelsu.ko` 并存在 `/data/adb/ksud`。
+- 修复 `drivers/platform/xiaomi/vermeer/storage.c` 中的 `vermeer_twrp_encrypted_write()`：先要求 `REQ_OP_WRITE` 及 4 KiB 对齐，无 `bio_crypt_ctx` 时仅放行 `bio_should_skip_dm_default_key()` 为真的内核 F2FS GC 密文迁移写（仍拦截无上下文的原始写入、`REQ_OP_DISCARD`、未对齐写入、异常空密钥上下文和整盘写入）；同步在 `vendor/xiaomi/vermeer/scripts/test_recovery_misc.sh` 补充覆盖用例，并更新板级说明。
+- `make -f build.mk check-vermeer` 通过 368 项单测（1 项跳过）及全部板级契约，`git diff --check` 通过。使用同版 ROM 构建 `6.18.70-android17-6-4k-vermeer-mifs5` 调试版 + SukiSU（`out/mifs5-debug-sukisu`，`USERDATA_FSCOMPRESS=1`、`ALLOW_USERDATA_FORMAT=0`），`verify-boot`（175 个 SELinux 标签）、`verify-modules`（7 个 WLAN 模块 / 1099 项 CRC、22 个 EROFS 模块 / 3040 项 CRC）及 `check-board-off`（73 个公共对象）全部通过。
+- 实机 B 槽安装 `mifs5` 前，已将 `mifs4` 的 B 槽三份启动分区完整备份到本机备份目录并核对 `recovery_b` 与已验证的 TWRP 一致；主机演练与 TWRP `VERMEER_DRY_RUN=1` 输出的三份镜像哈希完全一致，刷入后独立回读匹配，未切槽、未清除 `/data`、未修改 Recovery 或 `/metadata`。
+- 在 `mifs5` TWRP 中确认 `Vermeer: TWRP verified, wrapped userdata writes only`、`/data`（`dm-9`）带 `compression` 与原生块加密正常挂载；`/data/local/tmp` 写入 4 MiB `chattr +c` 文件（`--------cE----------`）节省 `768` 块，清缓存回读 SHA-256 一致，清理后无 `Stopped filesystem` 或 `blocked protected` 日志。本次短时 TWRP 会话未触发 `f2fs_gc`，该路径实机表现仍待后续在重度占用的加密卷上观察。
+- 重启进入 `mifs5` Android（B 槽，`boot_count=4`，槽位已标记成功，无 OTA 合并，`Enforcing`，`vold.has_compress=1`），三份 B 槽分区哈希与清单一致，`ksuinit` 已加载 `kernelsu.ko`，`vermeer-boot-31.log` 记录 `vold` 以 `type=mifs` 挂载 `/data` 成功（81 ms），`dm-61` 特性含 `compression`，挂载含 `gc_merge,discard,inlinecrypt,compress_algorithm=lz4,compress_log_size=2,compress_mode=fs`，`atgc_enabled=0`，`dmctl` 确认 `wrappedkey_v0` 与 4096 字节扇区，`/data/system_de/0` 抽样文件可读；验收时设备停在锁屏（`RUNNING_LOCKED`），CE 目录解锁读取与 Android 下的 `mifs5` 压缩写入待解锁后确认。小米专有 MIFS 算法仍未恢复。
+
+## 未提交 · mifs3 新卷压缩请求与 B 槽验证
+
+- 基于 `446a7ff81552` 和本地 mifs2 策略，新增拆分 DDK 的 `USERDATA_FSCOMPRESS=1` 选项。默认关闭。启用时仅向第二阶段两条 `/data` 的 Android 标志追加 `fscompress`。保留挂载顺序、加密策略、配额、检查点和格式化保护。`verify-boot` 回读检查，拒绝开关与镜像不符的组合。测试内的独立 Make 调用不再继承外层包型及 ROM 参数。
+- 国行 `OS4.0.2.0.XNKCNXM`、`mifs1` 的 `vold.has_compress=0`。在主机上使用原厂 `make_f2fs` 1.16.0 按 Android 参数对照建卷，特性值分别为 `0x1499` 和带压缩的 `0x3499`。UML 使用板级 mifs 代码，模拟设备树匹配和软件加密回退。在离线转换的副本和新建的压缩卷上通过 mifs 挂载、无密钥拒读、加载测试密钥、F2FS 备用入口和重挂载检查，原厂 fsck 未改变工作副本。
+- 用同版 ROM 构建 `6.18.70-android17-6-4k-vermeer-mifs3` 调试版，启用启动日志、KASAN、SukiSU 和 `USERDATA_FSCOMPRESS=1`，保持 `ALLOW_USERDATA_FORMAT=0`。请求配置和生效配置与 mifs2 均只差版本号。默认和指定模式的 `check-vermeer` 各通过 368 项测试及板级检查。`verify-boot`、`verify-modules` 通过，含 175 个 SELinux 标签、22 个模块和 3040 项 CRC。SukiSU 沿用预编译模块，构建时跳过独立符号检查。
+- 实机 B 槽安装前分别核对三份启动分区备份和设备哈希。AnyKernel3 在主机和 TWRP 中试生成的三份镜像哈希一致，安装后回读一致。无切槽。Android 启动计数从 1223 到 1224，B 槽已标记成功，用户 0 解锁，KernelSU 模块已加载，SELinux 为 Enforcing。设备加密与凭据加密目录抽样文件可重复读取，未做全量文件比较。
+- 此次实机 `vold` 使用 `type=mifs` 挂载映射后的 `/data` 成功，耗时 131 ms。挂载报告 F2FS、`gc_merge,discard,inlinecrypt`，`atgc_enabled=0` 符合 mifs 条目。两挂载点失败计数均为零。映射报告 `default-key`、`wrappedkey_v0` 和 4096 字节扇区，fscrypt 报告原生块加密。`vold.has_compress=1`，现有用户卷没有 `compression`。
+- 在实机独立挂载命名空间中使用 128 MiB 临时内存镜像，按 mifs 挂载并验证 LZ4。4 MiB 重复测试内容写入 256 块、节省 768 块。初次卸载时系统自动解除 loop 关联，重新关联后只读重挂载及 SHA-256 校验通过，临时卷已清理。该测试不覆盖真实用户卷的硬件加密与压缩组合。
+- 当前 B 槽 TWRP 3.7.1_12 RedmiK70 v9.0 A15 的独立 fstab 没有 `fscompress`，程序中有忽略该标志的提示。Recovery 启动日志显示对 userdata 的写入被内核保护拦截。未尝试格式化、清除用户数据或修改 Recovery。
+
+## 未提交 · F2FS 压缩离线副本验证
+
+- 在 `446a7ff81552` 与本地 mifs 改动上对照 ACK 6.18.70。此前只读核对的国行 `OS4.0.2.0.XNKCNXM`、槽 b、`6.18.70-android17-6-4k-vermeer-mifs1` 映射卷两份超级块一致，特性为 `0x1499`。原厂 `fsck.f2fs` 1.16.0 在 QEMU 下对合成卷执行 `-O compression` 返回成功，但整卷哈希未变。
+- 新增主机离线演练脚本。原件只读，校验摘要与检查点，仅向新副本添加两处压缩位。原厂和主机版 1.16.0 检查器生成的候选副本完全一致。另一个经 `sload.f2fs` 写入的镜像包含同版本的两个检查点，按预期拒绝。
+- 在 512 MiB 合成卷上使用本树 F2FS 和 UML 内核验证。UML 单独使用 ACK 的 `lib/kobject_uevent.c`，避免板级休眠跟踪符号依赖。使用临时测试密钥和 fscrypt v2，`inlinecrypt` 走 `blk-crypto-fallback`。加载密钥前，三个加密文件均拒绝读取。加载后旧文件、硬链接和新文件重挂载读回的 SHA-256 均匹配。加密和普通目录各写入一个 4 MiB 重复内容文件，单文件均报告节省 768 个 4 KiB 块。原厂全量检查未改变工作副本。
+- `make -f build.mk check-vermeer` 通过 366 项单测和板级检查，含 12 项离线工具测试。未改变内核、启动流程、挂载策略或实机数据。没有测试真实备份恢复、硬件封装密钥、Android 用户解锁及实机启动。
+
+## 未提交 · mifs2 按原厂条目恢复 /data 垃圾回收和 discard 策略
+
+- `mifs1` 实机确认 `vold` 能以 `mifs` 挂载，但第二阶段两条记录共用了基础覆盖层的 `nodiscard`，也没有请求 `gc_merge`。`overlay.py` 现在从配套 vendor 的 fstab 分别读取每条记录的 discard、GC 合并和 ATGC 开关，拒绝重复或冲突的设置。保留板级其余挂载选项和原有加密、检查点、配额及格式化保护。
+- 国行 `OS4.0.2.0.XNKCNXM` 的 `f2fs` 请求 `discard,gc_merge,atgc`，`mifs` 请求 `discard,gc_merge`。没有修改首阶段挂载表生成规则、F2FS 驱动或压缩特性。
+- `check-vermeer` 共 354 项单测，353 项通过，图形并发测试因缺少 `qemu-aarch64` 跳过。板级契约和 `check-board-off`（73 个公共对象）通过。用新版策略检查 `mifs1` 覆盖层时，校验器按预期拒绝旧的 `/data` 选项。
+- 用同版 ROM 在 `out/mifs2-debug-sukisu` 构建 `6.18.70-android17-6-4k-vermeer-mifs2`，启用调试、启动日志、运行时 KASAN 和 SukiSU。与 `mifs1` 相比，内核配置仅版本号不同。回读 AnyKernel3 包，两份首阶段 fstab 均未变化，第二阶段 fstab 仅 `/data` 两条记录的第四列变化。`verify-boot` 和 `verify-modules` 通过（175 个 SELinux 标签、22 个模块、3040 项 CRC）。未刷机，实际挂载选项、映射设备 discard 支持、解密及 SukiSU 加载仍待实机验证。
+
+## 未提交 · 恢复 Vermeer 的 mifs 挂载兼容入口
+
+- 在 `446a7ff81552` 上对照国行 `OS4.0.2.0.XNKCNXM`。原厂 vendor_boot 和 vendor 的 fstab 对 `/metadata`、`/data` 都按 `f2fs`、`mifs` 排序。`801ece2b6ac4` 引入的基础覆盖层只列了一条 F2FS `/data`。`a1a9163121c5` 的策略合并只处理 F2FS，`fe2b7ca8c096` 保留原厂首阶段布局。仓库历史中未找到独立 MIFS 驱动。
+- 新增板级 `mifs` 名称，在内置 F2FS 注册后按 `xiaomi,vermeer` 匹配。挂载上下文交由原 F2FS 初始化，沿用其超级块、SELinux 类型和磁盘校验。板级挂载诊断识别两个名称。未增加专有磁盘格式支持。
+- DDK 覆盖层按 vendor.img 恢复第二阶段 `/data` 备用项，校验设备、`inlinecrypt`、加密策略、配额和检查点。两项共用板级挂载选项，默认均不允许格式化。`verify-boot` 增加内核入口与覆盖层条目核验。
+- 用同版 ROM 在 `out/mifs-debug-sukisu` 构建 `6.18.70-android17-6-4k-vermeer-mifs1` 调试版，开启启动日志、运行时 KASAN 和 SukiSU。`verify-boot`、`verify-modules`（22 个模块、3040 项 CRC）及 AnyKernel3 载荷回读通过。两阶段均确认双条目和相同加密策略，缺少备用项及格式化参数不符的样本均被拒绝。普通版单独通过配置和挂载相关对象编译。
+- `check-vermeer` 共 352 项单测，351 项通过，图形并发测试因缺少 `qemu-aarch64` 跳过。板级契约、`check-board-off`（73 个公共对象）、主机模拟 VFS 注册与引用计数检查通过。本轮主机验证未操作设备。
+- 用户反馈 `6.18.70-android17-6-4k-vermeer-mifs1` 实机已注册 `mifs`，两组 fstab 双条目均可见。`vold` 以 `mifs` 成功挂载映射后的 `/data`（124 ms），`/metadata` 以 `f2fs` 挂载成功（50 ms），板级挂载统计未记录失败。两个挂载点均报告 F2FS，符合兼容入口的设计。用户未提供本次测试槽位、镜像哈希、解锁后的文件读写或 SukiSU 加载结果。
+- 实机 `/data` 的卷特性未列出 `compression`，压缩计数为零，挂载显示 `nogc_merge,nodiscard`，`atgc_enabled=0`。核对本地 `mifs1` 产物，内核已编入 F2FS 压缩支持。OS4.0.2.0.XNKCNXM 原厂 vendor 的两条 `/data` 记录都指定 `discard,gc_merge`，仅 `f2fs` 条目指定 `atgc`。本版覆盖层沿用基础挂载选项，两条均指定 `nodiscard`，均未请求 `gc_merge` 或 `atgc`。
+
 ## 未提交 · SCM WAITQ 协议按原厂 5.15 对齐与 bootlog SELinux 后断写修复
 
 - 现象：v3 将 ABL 的 SPI 930（flags 1）注册为 IRQ 41 后，实机出现概率性无 panic 硬挂起；同时 `/metadata/vermeer-boot-*.log` 在每次启动约 2.585s（`init: Compiling SELinux policy` 之后）必停写，恰好丢失 `firmware_mnt` 与安全页表 `assign_mem` 风险窗口的日志。
