@@ -6,9 +6,9 @@ import subprocess
 import tempfile
 import unittest
 
-from overlay import (USERDATA_COMPRESS_EXTS, USERDATA_COMPRESS_OPTIONS, migt_init,
-                     charger_monitor, configure_init, preserve_boot_control, restore_ric,
-                     userdata_policy)
+from overlay import (MAINLINE_SYSFS_GENFSCON, USERDATA_COMPRESS_EXTS, USERDATA_COMPRESS_OPTIONS,
+                     apply_mainline_sysfs_genfscon, migt_init, charger_monitor, configure_init,
+                     preserve_boot_control, restore_ric, userdata_policy)
 from prepare_init_boot import first_stage_fstab
 
 
@@ -196,3 +196,18 @@ class RomLayoutTests(unittest.TestCase):
             self.assertNotIn('hardware.mimd@', rc.read_text())
             self.assertIn('/vendor/vm-system/vermeer-btlinux', rc.read_text())
             self.assertEqual((root / 'vermeer-btlinux').read_bytes(), b'bluetooth')
+
+    def test_mainline_sysfs_genfscon(self):
+        self.assertEqual(len(MAINLINE_SYSFS_GENFSCON), 18)
+        for rule in MAINLINE_SYSFS_GENFSCON:
+            self.assertTrue(rule.startswith('(genfscon sysfs "/devices/platform/'))
+            self.assertNotIn('*', rule)
+            self.assertTrue(rule.endswith('((s0) (s0))))'))
+        policy = apply_mainline_sysfs_genfscon('; existing\n')
+        self.assertEqual(apply_mainline_sysfs_genfscon(policy), policy)
+        for rule in MAINLINE_SYSFS_GENFSCON:
+            self.assertEqual(policy.splitlines().count(rule), 1)
+        ucsi = ('(genfscon sysfs "/devices/platform/pmic-glink/pmic_glink.ucsi.0/power_supply/'
+                'ucsi-source-psy-pmic_glink.ucsi.01" (u object_r vendor_sysfs_usb_supply ((s0) (s0))))')
+        self.assertIn(ucsi, MAINLINE_SYSFS_GENFSCON)
+        self.assertEqual(sum('sysfs_wakeup' in rule for rule in MAINLINE_SYSFS_GENFSCON), 17)

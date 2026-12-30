@@ -31,6 +31,7 @@ from overlay import (
     DV_DECODER,
     PLAYBACK_LIBS,
     KALAMA_CODECS,
+    MAINLINE_SYSFS_GENFSCON,
     NATIVE_DISPLAY_FIXED_SHA256,
     charger_monitor,
     hdr_playback_codecs,
@@ -257,6 +258,10 @@ def verify_overlay_compat(overlay, out, vendor_image=None, allow_userdata_format
             raise ValueError("Unexpected OS4 hw/init.target.rc overlay")
         if read_vendor_file(overlay, "/mi_ric.rc") != read_vendor_file(vendor_image, "/etc/init/mi_ric.rc"):
             raise ValueError("OS4 MI_RIC actions differ from the selected ROM")
+        policy = read_vendor_file(overlay, "/vendor_sepolicy.cil").decode().splitlines()
+        missing_genfs = [rule for rule in MAINLINE_SYSFS_GENFSCON if rule not in policy]
+        if missing_genfs:
+            raise ValueError(f"Missing OS4 mainline sysfs genfscon rules: {missing_genfs[0]}")
     camx = subprocess.check_output(["dump.erofs", "--cat", "--path=/camxoverridesettings.txt", overlay])
     starts = [line for line in camx.splitlines() if line.startswith(b"numPCRsBeforeStreamOn=")]
     if starts != [b"numPCRsBeforeStreamOn=1"]:

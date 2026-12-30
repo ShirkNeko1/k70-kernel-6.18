@@ -323,6 +323,51 @@ def os402_properties(template, props):
                        for line in lines) + "\n\n" + marker + graphics_tail(tail))
 
 
+MAINLINE_SYSFS_GENFSCON = (
+    # Mainline 6.18 UCSI power_supply path differs from downstream pmic_glink.
+    '(genfscon sysfs "/devices/platform/pmic-glink/pmic_glink.ucsi.0/power_supply/'
+    'ucsi-source-psy-pmic_glink.ucsi.01" (u object_r vendor_sysfs_usb_supply ((s0) (s0))))',
+    # Mainline 6.18 wakeup sysfs paths corresponding to stock vendor_sepolicy.cil entries
+    # (plus the board display node carrying the vermeer-aod wakeup source).
+    '(genfscon sysfs "/devices/platform/pmic-glink/pmic_glink.ucsi.0/power_supply/'
+    'ucsi-source-psy-pmic_glink.ucsi.01/wakeup" (u object_r sysfs_wakeup ((s0) (s0))))',
+    '(genfscon sysfs "/devices/platform/cnss/wakeup" (u object_r sysfs_wakeup ((s0) (s0))))',
+    '(genfscon sysfs "/devices/platform/fingerprint_goodix/wakeup" (u object_r sysfs_wakeup ((s0) (s0))))',
+    '(genfscon sysfs "/devices/platform/gpio-keys/wakeup" (u object_r sysfs_wakeup ((s0) (s0))))',
+    '(genfscon sysfs "/devices/platform/smp2p-adsp/wakeup" (u object_r sysfs_wakeup ((s0) (s0))))',
+    '(genfscon sysfs "/devices/platform/smp2p-sleepstate/wakeup" (u object_r sysfs_wakeup ((s0) (s0))))',
+    '(genfscon sysfs "/devices/platform/soc/1c00000.pcie/pci0000:00/0000:00:00.0/'
+    '0000:01:00.0/mhi0/wakeup" (u object_r sysfs_wakeup ((s0) (s0))))',
+    '(genfscon sysfs "/devices/platform/soc/1c00000.pcie/pci0000:00/0000:00:00.0/'
+    '0000:01:00.0/wakeup" (u object_r sysfs_wakeup ((s0) (s0))))',
+    '(genfscon sysfs "/devices/platform/soc/32300000.remoteproc/wakeup" (u object_r sysfs_wakeup ((s0) (s0))))',
+    '(genfscon sysfs "/devices/platform/soc/6800000.remoteproc/wakeup" (u object_r sysfs_wakeup ((s0) (s0))))',
+    '(genfscon sysfs "/devices/platform/soc/a600000.dwc3/wakeup" (u object_r sysfs_wakeup ((s0) (s0))))',
+    '(genfscon sysfs "/devices/platform/soc/ac0000.geniqup/a80000.i2c/i2c-2/'
+    '2-0028/wakeup" (u object_r sysfs_wakeup ((s0) (s0))))',
+    '(genfscon sysfs "/devices/platform/soc/ac0000.geniqup/a90000.spi/spi_master/'
+    'spi1/spi1.0/wakeup" (u object_r sysfs_wakeup ((s0) (s0))))',
+    '(genfscon sysfs "/devices/platform/soc/ae00000.display-subsystem/ae94000.dsi/'
+    'ae94000.dsi.0/wakeup" (u object_r sysfs_wakeup ((s0) (s0))))',
+    '(genfscon sysfs "/devices/platform/soc/c400000.spmi/spmi-0/0-00/'
+    'c400000.spmi:pmic@0:pon@1300/c400000.spmi:pmic@0:pon@1300:pwrkey/wakeup" '
+    '(u object_r sysfs_wakeup ((s0) (s0))))',
+    '(genfscon sysfs "/devices/platform/soc/c400000.spmi/spmi-0/0-00/'
+    'c400000.spmi:pmic@0:rtc@6100/rtc/rtc0/alarmtimer.0.auto/wakeup" '
+    '(u object_r sysfs_wakeup ((s0) (s0))))',
+    '(genfscon sysfs "/devices/platform/soc/c400000.spmi/spmi-0/0-00/'
+    'c400000.spmi:pmic@0:rtc@6100/wakeup" (u object_r sysfs_wakeup ((s0) (s0))))',
+)
+
+
+def apply_mainline_sysfs_genfscon(policy_text):
+    existing = set(policy_text.splitlines())
+    missing = [rule for rule in MAINLINE_SYSFS_GENFSCON if rule not in existing]
+    if not missing:
+        return policy_text
+    return policy_text.rstrip() + "\n\n; Mainline 6.18 power_supply and wakeup sysfs labels\n" + "\n".join(missing) + "\n"
+
+
 def configure_os402(root, read, props):
     restore_ric(root, read)
     target = root / "os402-init.qti.kernel.rc"
@@ -345,7 +390,7 @@ def configure_os402(root, read, props):
     base = policy.read_text()
     board_rules = base[base.index("; Link lifecycle, address assignment"):]
     stock = read("/etc/selinux/vendor_sepolicy.cil").decode()
-    policy.write_text(stock + "\n" + board_rules)
+    policy.write_text(apply_mainline_sysfs_genfscon(stock + "\n" + board_rules))
 
     for name, marker in (("vendor_file_contexts", "# Vermeer 6.18 Route-B Graphics Stack"),
                          ("vendor_service_contexts", "# Vermeer 6.18 Route-B AIMapper")):
