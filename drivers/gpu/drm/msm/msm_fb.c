@@ -4,6 +4,8 @@
  * Author: Rob Clark <robdclark@gmail.com>
  */
 
+#include <linux/vermeer_display.h>
+
 #include <drm/drm_crtc.h>
 #include <drm/drm_damage_helper.h>
 #include <drm/drm_file.h>
@@ -26,6 +28,8 @@ struct msm_framebuffer {
 	/* Framebuffer per-plane address, if pinned, else zero: */
 	uint64_t iova[DRM_FORMAT_MAX_PLANES];
 	atomic_t prepare_count;
+	bool secure;
+	bool secure_cam;
 };
 #define to_msm_framebuffer(x) container_of(x, struct msm_framebuffer, base)
 
@@ -79,9 +83,30 @@ void msm_framebuffer_describe(struct drm_framebuffer *fb, struct seq_file *m)
 int msm_framebuffer_prepare(struct drm_framebuffer *fb, bool needs_dirtyfb)
 {
 	struct msm_drm_private *priv = fb->dev->dev_private;
-	struct drm_gpuvm *vm = priv->kms->vm;
 	struct msm_framebuffer *msm_fb = to_msm_framebuffer(fb);
+	struct drm_gpuvm *vm = msm_fb->secure ? priv->kms->sec_vm : priv->kms->vm;
 	int ret, i, n = fb->format->num_planes;
+
+	if (msm_fb->secure_cam) {
+		for (i = 0; i < n; i++) {
+			phys_addr_t phys = 0;
+
+			if (fb->obj[i] && fb->obj[i]->import_attach)
+				phys = k70_dmabuf_secure_phys(fb->obj[i]->import_attach->dmabuf);
+			if (!phys || phys + (u64)fb->obj[i]->size > 0x100000000ULL)
+				return -ERANGE;
+		}
+		if (needs_dirtyfb)
+			refcount_inc(&msm_fb->dirtyfb);
+		if (atomic_inc_return(&msm_fb->prepare_count) > 1)
+			return 0;
+		for (i = 0; i < n; i++)
+			msm_fb->iova[i] = k70_dmabuf_secure_phys(fb->obj[i]->import_attach->dmabuf);
+		return 0;
+	}
+
+	if (!vm)
+		return -EACCES;
 
 	if (needs_dirtyfb)
 		refcount_inc(&msm_fb->dirtyfb);
@@ -104,8 +129,8 @@ int msm_framebuffer_prepare(struct drm_framebuffer *fb, bool needs_dirtyfb)
 void msm_framebuffer_cleanup(struct drm_framebuffer *fb, bool needed_dirtyfb)
 {
 	struct msm_drm_private *priv = fb->dev->dev_private;
-	struct drm_gpuvm *vm = priv->kms->vm;
 	struct msm_framebuffer *msm_fb = to_msm_framebuffer(fb);
+	struct drm_gpuvm *vm = msm_fb->secure ? priv->kms->sec_vm : priv->kms->vm;
 	int i, n = fb->format->num_planes;
 
 	if (needed_dirtyfb)
@@ -115,6 +140,9 @@ void msm_framebuffer_cleanup(struct drm_framebuffer *fb, bool needed_dirtyfb)
 		return;
 
 	memset(msm_fb->iova, 0, sizeof(msm_fb->iova));
+
+	if (msm_fb->secure_cam)
+		return;
 
 	for (i = 0; i < n; i++) {
 		msm_gem_unpin_iova(fb->obj[i], vm);
@@ -137,6 +165,24 @@ const struct msm_format *msm_framebuffer_format(struct drm_framebuffer *fb)
 {
 	struct msm_framebuffer *msm_fb = to_msm_framebuffer(fb);
 	return msm_fb->format;
+}
+
+bool msm_framebuffer_is_secure(struct drm_framebuffer *fb)
+{
+	return fb && to_msm_framebuffer(fb)->secure;
+}
+
+bool msm_framebuffer_is_secure_cam(struct drm_framebuffer *fb)
+{
+	return fb && to_msm_framebuffer(fb)->secure_cam;
+}
+
+phys_addr_t msm_framebuffer_secure_phys(struct drm_framebuffer *fb)
+{
+	if (!IS_ENABLED(CONFIG_XIAOMI_VERMEER) || !fb || !fb->obj[0] ||
+	    !fb->obj[0]->import_attach)
+		return 0;
+	return k70_dmabuf_secure_phys(fb->obj[0]->import_attach->dmabuf);
 }
 
 struct drm_framebuffer *msm_framebuffer_create(struct drm_device *dev,
@@ -228,7 +274,31 @@ static struct drm_framebuffer *msm_framebuffer_init(struct drm_device *dev,
 			goto fail;
 		}
 
+		if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) && bos[i]->import_attach &&
+		    k70_dmabuf_is_secure(bos[i]->import_attach->dmabuf)) {
+			msm_fb->secure = true;
+			if (k70_dmabuf_is_secure_cam(bos[i]->import_attach->dmabuf))
+				msm_fb->secure_cam = true;
+		}
+
 		msm_fb->base.obj[i] = bos[i];
+	}
+
+	if (msm_fb->secure && !kms->sec_vm) {
+		ret = -EACCES;
+		goto fail;
+	}
+	if (msm_fb->secure_cam) {
+		for (i = 0; i < n; i++) {
+			phys_addr_t phys = 0;
+
+			if (bos[i]->import_attach)
+				phys = k70_dmabuf_secure_phys(bos[i]->import_attach->dmabuf);
+			if (!phys || phys + (u64)bos[i]->size > 0x100000000ULL) {
+				ret = -ERANGE;
+				goto fail;
+			}
+		}
 	}
 
 	drm_helper_mode_fill_fb_struct(dev, fb, info, mode_cmd);

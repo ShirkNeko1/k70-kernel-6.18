@@ -1074,6 +1074,52 @@ int qcom_scm_mem_protect_video_var(u32 cp_start, u32 cp_size,
 }
 EXPORT_SYMBOL_GPL(qcom_scm_mem_protect_video_var);
 
+#ifdef CONFIG_XIAOMI_VERMEER
+#include <linux/vermeer_display.h>
+
+#define K70_SCM_MP_CMD_SD_CTRL_SWITCH	0x18
+#define K70_SD_CTRL_DEVID_MDP		0x1a
+
+int k70_scm_mem_protect_sd_ctrl(u32 vmid, const u32 *sids, size_t nr_sids)
+{
+	struct qcom_scm_desc desc = {
+		.svc = QCOM_SCM_SVC_MP,
+		.cmd = K70_SCM_MP_CMD_SD_CTRL_SWITCH,
+		.arginfo = QCOM_SCM_ARGS(4, QCOM_SCM_VAL, QCOM_SCM_RW,
+					 QCOM_SCM_VAL, QCOM_SCM_VAL),
+		.owner = ARM_SMCCC_OWNER_SIP,
+	};
+	struct qcom_scm_res res = {};
+	__le32 *buf __free(qcom_tzmem) = NULL;
+	phys_addr_t pa;
+	size_t sz, i;
+	int ret;
+
+	if (!__scm || !of_machine_is_compatible("xiaomi,vermeer"))
+		return -EOPNOTSUPP;
+	if (!sids || !nr_sids || nr_sids > 12)
+		return -EINVAL;
+
+	sz = nr_sids * sizeof(*buf);
+	buf = qcom_tzmem_alloc(__scm->mempool, sz, GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+
+	for (i = 0; i < nr_sids; i++)
+		buf[i] = cpu_to_le32(sids[i]);
+	pa = qcom_tzmem_to_phys(buf);
+
+	desc.args[0] = K70_SD_CTRL_DEVID_MDP;
+	desc.args[1] = pa;
+	desc.args[2] = sz;
+	desc.args[3] = vmid;
+
+	ret = qcom_scm_call(__scm->dev, &desc, &res);
+	return ret ? : (int)res.result[0];
+}
+EXPORT_SYMBOL_GPL(k70_scm_mem_protect_sd_ctrl);
+#endif
+
 static int __qcom_scm_assign_mem(struct device *dev, phys_addr_t mem_region,
 				 size_t mem_sz, phys_addr_t src, size_t src_sz,
 				 phys_addr_t dest, size_t dest_sz)

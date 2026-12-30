@@ -26,6 +26,7 @@
 #include <linux/vmalloc.h>
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/vermeer_diag.h>
+#include <linux/vermeer_display.h>
 #include <asm/tlbflush.h>
 #include <asm/cacheflush.h>
 #include <linux/uaccess.h>
@@ -1208,6 +1209,8 @@ EXPORT_SYMBOL_GPL(mem_buf_lend);
 #define K70_VMID_CP_PIXEL	0xa
 #define K70_VMID_CP_NON_PIXEL	0xb
 #define K70_VMID_CP_CAMERA	0xd
+#define K70_VMID_CP_SEC_DISPLAY	0x11
+#define K70_VMID_CP_CAMERA_PREVIEW	0x1d
 
 #define K70_PERM_EXEC		0x1
 #define K70_PERM_WRITE		0x2
@@ -1221,11 +1224,15 @@ EXPORT_SYMBOL_GPL(mem_buf_lend);
 #define K70_SEC_FLAG_CP_PIXEL		BIT(2)
 #define K70_SEC_FLAG_CP_NON_PIXEL	BIT(3)
 #define K70_SEC_FLAG_CP_CAMERA		BIT(4)
+#define K70_SEC_FLAG_CP_CAMERA_PREVIEW	BIT(5)
+#define K70_SEC_FLAG_CP_PIXEL_RO	BIT(6)
 #define K70_SEC_FLAG_ALL		(K70_SEC_FLAG_HLOS_READ | \
 					 K70_SEC_FLAG_TZ | \
 					 K70_SEC_FLAG_CP_PIXEL | \
 					 K70_SEC_FLAG_CP_NON_PIXEL | \
-					 K70_SEC_FLAG_CP_CAMERA)
+					 K70_SEC_FLAG_CP_CAMERA | \
+					 K70_SEC_FLAG_CP_CAMERA_PREVIEW | \
+					 K70_SEC_FLAG_CP_PIXEL_RO)
 
 #define K70_SEC_MAX_VMIDS	4
 
@@ -1263,26 +1270,45 @@ static const u32 k70_secure_nonpixel_vmids[] = {
 };
 
 static int k70_secure_pick_vmids(u64 heap_flags, const u32 *def, int nr_def,
-				 u32 *out)
+				 u32 *out, u32 *out_perms)
 {
 	int n = 0;
 
 	if (!(heap_flags & K70_SEC_FLAG_ALL)) {
-		for (n = 0; n < nr_def && n < K70_SEC_MAX_VMIDS; n++)
+		for (n = 0; n < nr_def && n < K70_SEC_MAX_VMIDS; n++) {
 			out[n] = def[n];
+			out_perms[n] = K70_PERM_RW;
+		}
 		return n;
 	}
 
-	if (heap_flags & K70_SEC_FLAG_HLOS_READ)
-		out[n++] = K70_VMID_HLOS;
-	if (heap_flags & K70_SEC_FLAG_TZ)
-		out[n++] = K70_VMID_TZ;
-	if (heap_flags & K70_SEC_FLAG_CP_PIXEL)
-		out[n++] = K70_VMID_CP_PIXEL;
-	if (heap_flags & K70_SEC_FLAG_CP_NON_PIXEL)
-		out[n++] = K70_VMID_CP_NON_PIXEL;
-	if (heap_flags & K70_SEC_FLAG_CP_CAMERA)
-		out[n++] = K70_VMID_CP_CAMERA;
+	if (heap_flags & K70_SEC_FLAG_HLOS_READ) {
+		out[n] = K70_VMID_HLOS;
+		out_perms[n++] = K70_PERM_RWX;
+	}
+	if (heap_flags & K70_SEC_FLAG_TZ) {
+		out[n] = K70_VMID_TZ;
+		out_perms[n++] = K70_PERM_RW;
+	}
+	if (heap_flags & K70_SEC_FLAG_CP_PIXEL) {
+		out[n] = K70_VMID_CP_PIXEL;
+		out_perms[n++] = K70_PERM_RW;
+	} else if (heap_flags & K70_SEC_FLAG_CP_PIXEL_RO) {
+		out[n] = K70_VMID_CP_PIXEL;
+		out_perms[n++] = K70_PERM_READ;
+	}
+	if (heap_flags & K70_SEC_FLAG_CP_NON_PIXEL) {
+		out[n] = K70_VMID_CP_NON_PIXEL;
+		out_perms[n++] = K70_PERM_RW;
+	}
+	if (heap_flags & K70_SEC_FLAG_CP_CAMERA) {
+		out[n] = K70_VMID_CP_CAMERA;
+		out_perms[n++] = K70_PERM_RW;
+	}
+	if (heap_flags & K70_SEC_FLAG_CP_CAMERA_PREVIEW) {
+		out[n] = K70_VMID_CP_CAMERA_PREVIEW;
+		out_perms[n++] = K70_PERM_READ;
+	}
 
 	return n ? n : -EINVAL;
 }
@@ -1429,6 +1455,45 @@ static const struct dma_buf_ops k70_secure_buf_ops = {
 	.release = k70_secure_dma_buf_release,
 };
 
+#ifdef CONFIG_XIAOMI_VERMEER
+bool k70_dmabuf_is_secure(struct dma_buf *dmabuf)
+{
+	return dmabuf && dmabuf->ops == &k70_secure_buf_ops;
+}
+EXPORT_SYMBOL_GPL(k70_dmabuf_is_secure);
+
+bool k70_dmabuf_is_secure_cam(struct dma_buf *dmabuf)
+{
+	struct k70_secure_buffer *buffer;
+	int i;
+
+	if (!k70_dmabuf_is_secure(dmabuf))
+		return false;
+	buffer = dmabuf->priv;
+	if (!buffer)
+		return false;
+	for (i = 0; i < buffer->nr_vmids && i < K70_SEC_MAX_VMIDS; i++) {
+		if (buffer->vmids[i] == K70_VMID_CP_CAMERA_PREVIEW)
+			return true;
+	}
+	return false;
+}
+EXPORT_SYMBOL_GPL(k70_dmabuf_is_secure_cam);
+
+phys_addr_t k70_dmabuf_secure_phys(struct dma_buf *dmabuf)
+{
+	struct k70_secure_buffer *buffer;
+
+	if (!k70_dmabuf_is_secure(dmabuf))
+		return 0;
+	buffer = dmabuf->priv;
+	if (!buffer || !buffer->table.sgl)
+		return 0;
+	return sg_phys(buffer->table.sgl);
+}
+EXPORT_SYMBOL_GPL(k70_dmabuf_secure_phys);
+#endif
+
 /*
  * The Kalama TZ rejects some ACL combinations with -EINVAL.  Explore the
  * plausible protected-vmid sets until one is accepted and remember the
@@ -1499,6 +1564,7 @@ static struct dma_buf *k70_secure_heap_do_allocate(struct dma_heap *heap,
 	struct dma_buf *dmabuf;
 	int i, ret;
 	u32 vmids[K70_SEC_MAX_VMIDS];
+	u32 perms[K70_SEC_MAX_VMIDS];
 	int nr_vmids;
 
 	len = PAGE_ALIGN(len);
@@ -1508,7 +1574,8 @@ static struct dma_buf *k70_secure_heap_do_allocate(struct dma_heap *heap,
 	pr_info("K70SEC: enter heap=%s len=%lu flags=0x%llx\n",
 		dma_heap_get_name(heap), len, heap_flags);
 
-	nr_vmids = k70_secure_pick_vmids(heap_flags, def_vmids, nr_def, vmids);
+	nr_vmids = k70_secure_pick_vmids(heap_flags, def_vmids, nr_def, vmids,
+					 perms);
 	if (nr_vmids <= 0) {
 		pr_err("K70SEC: no vmid heap=%s flags=0x%llx\n",
 		       dma_heap_get_name(heap), heap_flags);
@@ -1524,8 +1591,22 @@ static struct dma_buf *k70_secure_heap_do_allocate(struct dma_heap *heap,
 	buffer->heap = heap;
 	buffer->len = len;
 
-	/* One contiguous region: cam_smmu secure mapping only consumes sg[0]. */
-	buffer->vaddr = alloc_pages_exact(len, GFP_KERNEL | __GFP_ZERO);
+	/*
+	 * One contiguous region: cam_smmu secure mapping only consumes sg[0],
+	 * and DPU SSPP_SRC*_ADDR direct-PA scanout for CP_CAMERA_PREVIEW is
+	 * limited to 32-bit physical addresses (< 4 GiB).
+	 */
+	{
+		gfp_t gfp = GFP_KERNEL | __GFP_ZERO;
+
+		for (i = 0; i < nr_vmids; i++) {
+			if (vmids[i] == K70_VMID_CP_CAMERA_PREVIEW) {
+				gfp |= GFP_DMA32;
+				break;
+			}
+		}
+		buffer->vaddr = alloc_pages_exact(len, gfp);
+	}
 	if (!buffer->vaddr) {
 		pr_err("K70SEC: contiguous alloc failed heap=%s len=%lu\n",
 		       dma_heap_get_name(heap), len);
@@ -1541,8 +1622,7 @@ static struct dma_buf *k70_secure_heap_do_allocate(struct dma_heap *heap,
 
 	for (i = 0; i < nr_vmids; i++) {
 		vm[i].vmid = vmids[i];
-		vm[i].perm = (vmids[i] == K70_VMID_HLOS) ?
-			     K70_PERM_RWX : K70_PERM_RW;
+		vm[i].perm = perms[i];
 	}
 
 	exp_info.exp_name = dma_heap_get_name(heap);
@@ -1565,6 +1645,13 @@ static struct dma_buf *k70_secure_heap_do_allocate(struct dma_heap *heap,
 
 	ret = k70_secure_assign(buffer, &buffer->src_mask, vm, nr_vmids);
 	if (ret) {
+		if (heap_flags & (K70_SEC_FLAG_CP_CAMERA_PREVIEW |
+				  K70_SEC_FLAG_CP_PIXEL_RO)) {
+			k70_xpu_restore_pages(&buffer->table);
+			pr_err("K70SEC: strict assign failed heap=%s flags=0x%llx rc=%d\n",
+			       dma_heap_get_name(heap), heap_flags, ret);
+			goto err_put_dmabuf;
+		}
 		/* Explore the TZ-accepted ACL combinations (see k70_secure_retry). */
 		ret = k70_secure_retry(buffer, vmids, nr_vmids);
 		if (ret) {

@@ -1214,14 +1214,19 @@ static int dpu_plane_virtual_assign_resources(struct drm_crtc *crtc,
 		return -EINVAL;
 
 	fmt = msm_framebuffer_format(plane_state->fb);
-	reqs.yuv = MSM_FORMAT_IS_YUV(fmt);
+	reqs.yuv = MSM_FORMAT_IS_YUV(fmt) ||
+		   msm_framebuffer_is_secure(plane_state->fb);
 	reqs.scale = (plane_state->src_w >> 16 != plane_state->crtc_w) ||
 		(plane_state->src_h >> 16 != plane_state->crtc_h);
 
 	reqs.rot90 = drm_rotation_90_or_270(plane_state->rotation);
 
 	if (drm_rect_width(&r_pipe_cfg->src_rect) == 0) {
-		if (!prev_adjacent_pstate ||
+		bool skip_shared = msm_framebuffer_is_secure(plane_state->fb) ||
+			(prev_adjacent_plane_state &&
+			 msm_framebuffer_is_secure(prev_adjacent_plane_state->fb));
+
+		if (skip_shared || !prev_adjacent_pstate ||
 		    !dpu_plane_try_multirect_shared(pstate, prev_adjacent_pstate, fmt,
 						    dpu_kms->catalog->caps->max_linewidth)) {
 			pipe->sspp = dpu_rm_reserve_sspp(&dpu_kms->rm, global_state, crtc, &reqs);
@@ -1373,10 +1378,30 @@ static void dpu_plane_sspp_update_pipe(struct drm_plane *plane,
 {
 	uint32_t src_flags;
 	struct dpu_plane *pdpu = to_dpu_plane(plane);
+	struct dpu_kms *dpu_kms = _dpu_plane_get_kms(plane);
 	struct drm_plane_state *state = plane->state;
 	struct dpu_plane_state *pstate = to_dpu_plane_state(state);
+	bool sec = false;
+	bool block_dma = false;
 
-	if (layout && pipe->sspp->ops.setup_sourceaddress) {
+	if (dpu_kms->base.sec_vm && pipe->sspp->ops.setup_secure) {
+		bool sec_cam = msm_framebuffer_is_secure_cam(state->fb);
+
+		sec = msm_framebuffer_is_secure(state->fb);
+		if (sec) {
+			bool cam_active = k70_sde_sec_cam_is_active();
+
+			block_dma = (sec_cam != cam_active);
+			if (block_dma)
+				pr_warn_ratelimited("K70SDE-SEC: blocking DMA plane=%u sec_cam=%d cam_active=%d\n",
+						    plane->base.id, sec_cam, cam_active);
+		}
+		pipe->sspp->ops.setup_secure(pipe, sec && !block_dma);
+	}
+
+	if (block_dma && pipe->sspp->ops.setup_solidfill) {
+		pipe->sspp->ops.setup_solidfill(pipe, 0xff000000);
+	} else if (layout && pipe->sspp->ops.setup_sourceaddress) {
 		trace_dpu_plane_set_scanout(pipe, layout);
 		pipe->sspp->ops.setup_sourceaddress(pipe, layout);
 	}
@@ -1414,10 +1439,13 @@ static void dpu_plane_sspp_update_pipe(struct drm_plane *plane,
 		if (rotation & DRM_MODE_ROTATE_90)
 			src_flags |= DPU_SSPP_ROT_90;
 
+		if (block_dma)
+			src_flags |= DPU_SSPP_SOLID_FILL;
+
 		/* update format */
 		pipe->sspp->ops.setup_format(pipe, fmt, src_flags);
 
-		if (pipe->sspp->ops.setup_cdp) {
+		if (pipe->sspp->ops.setup_cdp && !block_dma) {
 			const struct dpu_perf_cfg *perf = pdpu->catalog->perf;
 
 			pipe->sspp->ops.setup_cdp(pipe, fmt,
@@ -1492,13 +1520,20 @@ static void dpu_plane_sspp_atomic_update(struct drm_plane *plane,
 static void _dpu_plane_atomic_disable(struct drm_plane *plane)
 {
 	struct drm_plane_state *state = plane->state;
+	struct dpu_kms *dpu_kms = _dpu_plane_get_kms(plane);
 	struct dpu_plane_state *pstate = to_dpu_plane_state(state);
 	struct dpu_sw_pipe *r_pipe = &pstate->r_pipe;
 
 	trace_dpu_plane_disable(DRMID(plane), false,
 				pstate->pipe.multirect_mode);
 
+	if (dpu_kms->base.sec_vm && pstate->pipe.sspp &&
+	    pstate->pipe.sspp->ops.setup_secure)
+		pstate->pipe.sspp->ops.setup_secure(&pstate->pipe, false);
+
 	if (r_pipe->sspp) {
+		if (dpu_kms->base.sec_vm && r_pipe->sspp->ops.setup_secure)
+			r_pipe->sspp->ops.setup_secure(r_pipe, false);
 		r_pipe->multirect_index = DPU_SSPP_RECT_SOLO;
 		r_pipe->multirect_mode = DPU_SSPP_MULTIRECT_NONE;
 

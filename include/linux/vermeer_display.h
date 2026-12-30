@@ -2,6 +2,7 @@
 #ifndef _LINUX_VERMEER_DISPLAY_H
 #define _LINUX_VERMEER_DISPLAY_H
 
+#include <linux/errno.h>
 #include <linux/types.h>
 
 struct vermeer_dsi_link {
@@ -20,6 +21,7 @@ static inline bool vermeer_boot_screen(struct drm_device *dev) { return false; }
 #endif
 
 struct device;
+struct dma_buf;
 struct dpu_encoder_phys;
 struct workqueue_struct;
 
@@ -27,6 +29,12 @@ typedef void (*vermeer_tearcheck_fn)(struct dpu_encoder_phys *enc, u32 fps,
 				     u32 min_te_fallback_ms);
 
 #ifdef CONFIG_XIAOMI_VERMEER
+bool k70_dmabuf_is_secure(struct dma_buf *dmabuf);
+bool k70_dmabuf_is_secure_cam(struct dma_buf *dmabuf);
+phys_addr_t k70_dmabuf_secure_phys(struct dma_buf *dmabuf);
+int k70_scm_mem_protect_sd_ctrl(u32 vmid, const u32 *sids, size_t nr_sids);
+int k70_arm_smmu_sid_switch(struct device *dev, bool attach);
+int k70_sde_sec_attach(bool attach);
 bool vermeer_dpu_ab30(struct device *dev);
 bool vermeer_vm_bind_bookkeep(void);
 struct workqueue_struct *vermeer_commit_wq(struct device *dev);
@@ -39,6 +47,18 @@ void vermeer_panel_set_aod(bool visible);
 bool vermeer_aod_wait_for_tx(struct dpu_encoder_phys *enc);
 u32 vermeer_aod_tx_waits(void);
 #else
+static inline bool k70_dmabuf_is_secure(struct dma_buf *dmabuf) { return false; }
+static inline bool k70_dmabuf_is_secure_cam(struct dma_buf *dmabuf) { return false; }
+static inline phys_addr_t k70_dmabuf_secure_phys(struct dma_buf *dmabuf) { return 0; }
+static inline int k70_scm_mem_protect_sd_ctrl(u32 vmid, const u32 *sids, size_t nr_sids)
+{
+	return -EOPNOTSUPP;
+}
+static inline int k70_arm_smmu_sid_switch(struct device *dev, bool attach)
+{
+	return -EOPNOTSUPP;
+}
+static inline int k70_sde_sec_attach(bool attach) { return -EOPNOTSUPP; }
 static inline bool vermeer_dpu_ab30(struct device *dev) { return false; }
 static inline bool vermeer_vm_bind_bookkeep(void) { return false; }
 static inline struct workqueue_struct *vermeer_commit_wq(struct device *dev)

@@ -35,6 +35,7 @@
 #include <linux/ratelimit.h>
 #include <linux/slab.h>
 #include <linux/string_choices.h>
+#include <linux/vermeer_display.h>
 
 #include <linux/fsl/mc.h>
 
@@ -841,7 +842,8 @@ static int arm_smmu_init_domain_context(struct arm_smmu_domain *smmu_domain,
 	 * concurrent sessions such as the dynamic wallpaper.
 	 */
 	if (of_device_is_compatible(dev->of_node, "qcom,msm-cvp,context-bank") ||
-	    of_device_is_compatible(dev->of_node, "qcom,msm-vidc,context-bank")) {
+	    of_device_is_compatible(dev->of_node, "qcom,msm-vidc,context-bank") ||
+	    of_device_is_compatible(dev->of_node, "qcom,smmu_sde_sec")) {
 		u32 pool[2];
 		u64 end;
 		bool is_vidc_ns_pixel =
@@ -1207,6 +1209,46 @@ static void arm_smmu_master_install_s2crs(struct arm_smmu_master_cfg *cfg,
 		arm_smmu_write_s2cr(smmu, idx);
 	}
 }
+
+#ifdef CONFIG_XIAOMI_VERMEER
+/*
+ * Match stock qcom_iommu_sid_switch() for Vermeer qcom,smmu_sde_sec_cb:
+ * toggle only SMR.VALID while leaving S2CR intact, followed by dsb st.
+ */
+int k70_arm_smmu_sid_switch(struct device *dev, bool attach)
+{
+	struct arm_smmu_master_cfg *cfg;
+	struct iommu_fwspec *fwspec;
+	struct arm_smmu_device *smmu;
+	int i, idx, ret;
+
+	if (!dev || !of_machine_is_compatible("xiaomi,vermeer"))
+		return -EOPNOTSUPP;
+	cfg = dev_iommu_priv_get(dev);
+	fwspec = dev_iommu_fwspec_get(dev);
+	if (!cfg || !fwspec || !cfg->smmu)
+		return -ENODEV;
+
+	smmu = cfg->smmu;
+	if (!smmu->smrs)
+		return -EOPNOTSUPP;
+
+	ret = arm_smmu_rpm_get(smmu);
+	if (ret < 0)
+		return ret;
+
+	mutex_lock(&smmu->stream_map_mutex);
+	for_each_cfg_sme(cfg, fwspec, i, idx) {
+		smmu->smrs[idx].valid = attach;
+		arm_smmu_write_smr(smmu, idx);
+	}
+	wmb();
+	mutex_unlock(&smmu->stream_map_mutex);
+	arm_smmu_rpm_put(smmu);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(k70_arm_smmu_sid_switch);
+#endif
 
 static int arm_smmu_attach_dev(struct iommu_domain *domain, struct device *dev)
 {

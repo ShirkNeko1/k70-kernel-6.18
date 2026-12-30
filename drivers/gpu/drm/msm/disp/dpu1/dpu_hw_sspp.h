@@ -294,6 +294,13 @@ struct dpu_hw_sspp_ops {
 	void (*setup_cdp)(struct dpu_sw_pipe *pipe,
 			  const struct msm_format *fmt,
 			  bool enable);
+
+	/**
+	 * setup_secure - switch SSPP pipe between secure and non-secure SID
+	 * @pipe: Pointer to software pipe context
+	 * @secure: true to route reads through the secure SMMU context bank
+	 */
+	void (*setup_secure)(struct dpu_sw_pipe *pipe, bool secure);
 };
 
 /**

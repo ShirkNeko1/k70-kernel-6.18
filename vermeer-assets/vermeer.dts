@@ -3958,6 +3958,15 @@
 			phandle = <0xaf>;
 		};
 
+		qcom,smmu_sde_sec_cb {
+			compatible = "qcom,smmu_sde_sec";
+			iommus = <0x35 0x1c01 0x00>;
+			qcom,iommu-dma-addr-pool = <0x20000 0xfffe0000>;
+			qcom,iommu-faults = "non-fatal";
+			qcom,iommu-vmid = <0x0a>;
+			xiaomi,smmu-actlr = <0x01>;
+		};
+
 		display-subsystem@ae00000 {
 			compatible = "qcom,sm8550-mdss";
 			reg = <0x00 0xae00000 0x00 0x1000>;

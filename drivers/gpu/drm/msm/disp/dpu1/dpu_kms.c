@@ -482,6 +482,15 @@ static void dpu_kms_flush_commit(struct msm_kms *kms, unsigned crtc_mask)
 	}
 }
 
+static void dpu_kms_prepare_commit(struct msm_kms *kms,
+				   struct drm_atomic_state *state)
+{
+	struct dpu_kms *dpu_kms = to_dpu_kms(kms);
+
+	if (dpu_kms->base.sec_vm)
+		k70_sde_sec_cam_prepare(dpu_kms->dev, state);
+}
+
 static void dpu_kms_complete_commit(struct msm_kms *kms, unsigned crtc_mask)
 {
 	struct dpu_kms *dpu_kms = to_dpu_kms(kms);
@@ -491,6 +500,9 @@ static void dpu_kms_complete_commit(struct msm_kms *kms, unsigned crtc_mask)
 
 	for_each_crtc_mask(dpu_kms->dev, crtc, crtc_mask)
 		dpu_crtc_complete_commit(crtc);
+
+	if (dpu_kms->base.sec_vm)
+		k70_sde_sec_cam_complete(dpu_kms->dev, crtc_mask);
 
 	DPU_ATRACE_END("kms_complete_commit");
 }
@@ -1086,6 +1098,7 @@ static const struct msm_kms_funcs kms_funcs = {
 	.irq             = dpu_core_irq,
 	.enable_commit   = dpu_kms_enable_commit,
 	.disable_commit  = dpu_kms_disable_commit,
+	.prepare_commit  = dpu_kms_prepare_commit,
 	.check_mode_changed = dpu_kms_check_mode_changed,
 	.flush_commit    = dpu_kms_flush_commit,
 	.wait_flush      = dpu_kms_wait_flush,
@@ -1102,6 +1115,14 @@ static const struct msm_kms_funcs kms_funcs = {
 static void _dpu_kms_mmu_destroy(struct dpu_kms *dpu_kms)
 {
 	struct msm_mmu *mmu;
+
+	if (dpu_kms->base.sec_vm) {
+		k70_sde_sec_cam_disable();
+		mmu = to_msm_vm(dpu_kms->base.sec_vm)->mmu;
+		mmu->funcs->detach(mmu);
+		drm_gpuvm_put(dpu_kms->base.sec_vm);
+		dpu_kms->base.sec_vm = NULL;
+	}
 
 	if (!dpu_kms->base.vm)
 		return;
@@ -1123,6 +1144,7 @@ static int _dpu_kms_mmu_init(struct dpu_kms *dpu_kms)
 		return PTR_ERR(vm);
 
 	dpu_kms->base.vm = vm;
+	dpu_kms->base.sec_vm = msm_kms_init_sec_vm(dpu_kms->dev);
 
 	return 0;
 }

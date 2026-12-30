@@ -25,7 +25,7 @@ def manifest(entries):
 
 
 class HDRPlaybackTest(unittest.TestCase):
-    def test_keep_stock_hdr_without_enabling_protected_composition(self):
+    def test_keep_stock_hdr_and_enable_protected_composition(self):
         props = ("ro.hwui.use_vulkan=true\nro.surface_flinger.has_HDR_display=true\n"
                  "ro.surface_flinger.protected_contents=true\nro.hardware.vulkan=vendor\n"
                  "ro.hardware.egl=vendor\nro.gfx.driver.1=vendor\ngraphics.gpu.profiler.support=true\n"
@@ -33,7 +33,7 @@ class HDRPlaybackTest(unittest.TestCase):
         base = props.replace("=true", "=false") + "# Vermeer 6.18 Route-B Graphics Stack\n"
         result = os402_properties(base, props).splitlines()
         self.assertIn("ro.surface_flinger.has_HDR_display=true", result)
-        self.assertIn("ro.surface_flinger.protected_contents=false", result)
+        self.assertIn("ro.surface_flinger.protected_contents=true", result)
         with self.assertRaises(ValueError):
             os402_properties(base, props + "ro.surface_flinger.has_HDR_display=false\n")
 

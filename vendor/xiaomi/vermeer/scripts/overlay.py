@@ -23,6 +23,7 @@ from camera_compat import (SUPERNIGHT_DISABLED, SUPERNIGHT_MASK, WIDE_FIXED, WID
                            disable_snpe_spin, fix_hdr_cleanup, fix_offlinepostproc_supernight,
                            offlinepostproc_input, preserve_video_stabilization, qnn_input,
                            STREAM_CONFIG, stream_input, use_sat_yuv_hdr)
+from face_unlock import install_face_unlock, patch_allocator_secure_cam
 from hdr_recording import (CHI_SELECTOR_LIB, MAPPER4_LIB, MAPPER5_LIB, chi_selector_input,
                            patch_chi_selector_hdr, patch_composer3_hdr,
                            patch_mapper4_hdr, patch_mapper5_hdr)
@@ -310,6 +311,9 @@ def os402_properties(template, props):
     }
     overrides = {line.partition("=")[0]: line for line in base.splitlines()
                  if line.partition("=")[0] in keys}
+    overrides["ro.surface_flinger.protected_contents"] = (
+        "ro.surface_flinger.protected_contents=true"
+    )
     lines = props.splitlines()
     # Keep the ROM HDR declaration independent of protected composition.
     for key in keys | {"ro.surface_flinger.has_HDR_display"}:
@@ -960,7 +964,8 @@ def main(out, aod, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2
             os.chown(sensor, 0, 0)
             sensor.chmod(0o644)
             allocator = root / 'allocator-service'
-            allocator.write_bytes(allow_hdr_video(allocator.read_bytes()))
+            allocator.write_bytes(patch_allocator_secure_cam(allow_hdr_video(allocator.read_bytes())))
+            install_face_unlock(root)
             mapper4 = root / MAPPER4_LIB
             mapper4.write_bytes(patch_mapper4_hdr(mapper4.read_bytes()))
             mapper5 = root / MAPPER5_LIB

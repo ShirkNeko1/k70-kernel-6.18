@@ -85,6 +85,12 @@ class VideoTest(unittest.TestCase):
         with patch('camera_compat.P010_SHA256', 'invalid'):
             with self.assertRaises(ValueError):
                 allow_hdr_video(original)
+        from face_unlock import SECURE_CAM_SHA256, patch_allocator_secure_cam
+        sec_cam = patch_allocator_secure_cam(fixed)
+        self.assertEqual(hashlib.sha256(sec_cam).hexdigest(), SECURE_CAM_SHA256)
+        self.assertEqual(sec_cam[0xa718], 0x30)
+        with self.assertRaises(ValueError):
+            patch_allocator_secure_cam(sec_cam)
 
     def test_linear_camera_buffers(self):
         with tempfile.TemporaryDirectory() as tmp:

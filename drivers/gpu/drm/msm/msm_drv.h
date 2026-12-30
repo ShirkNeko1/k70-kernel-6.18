@@ -259,6 +259,23 @@ void msm_framebuffer_cleanup(struct drm_framebuffer *fb, bool needed_dirtyfb);
 uint32_t msm_framebuffer_iova(struct drm_framebuffer *fb, int plane);
 struct drm_gem_object *msm_framebuffer_bo(struct drm_framebuffer *fb, int plane);
 const struct msm_format *msm_framebuffer_format(struct drm_framebuffer *fb);
+bool msm_framebuffer_is_secure(struct drm_framebuffer *fb);
+bool msm_framebuffer_is_secure_cam(struct drm_framebuffer *fb);
+phys_addr_t msm_framebuffer_secure_phys(struct drm_framebuffer *fb);
+struct drm_gpuvm *msm_kms_init_sec_vm(struct drm_device *dev);
+#ifdef CONFIG_XIAOMI_VERMEER
+void k70_sde_sec_cam_prepare(struct drm_device *dev, struct drm_atomic_state *state);
+void k70_sde_sec_cam_complete(struct drm_device *dev, unsigned int crtc_mask);
+bool k70_sde_sec_cam_is_active(void);
+void k70_sde_sec_cam_disable(void);
+#else
+static inline void k70_sde_sec_cam_prepare(struct drm_device *dev,
+					   struct drm_atomic_state *state) { }
+static inline void k70_sde_sec_cam_complete(struct drm_device *dev,
+					    unsigned int crtc_mask) { }
+static inline bool k70_sde_sec_cam_is_active(void) { return false; }
+static inline void k70_sde_sec_cam_disable(void) { }
+#endif
 struct drm_framebuffer *msm_framebuffer_create(struct drm_device *dev,
 		struct drm_file *file, const struct drm_format_info *info,
 		const struct drm_mode_fb_cmd2 *mode_cmd);

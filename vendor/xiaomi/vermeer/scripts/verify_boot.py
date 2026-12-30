@@ -10,11 +10,14 @@ import re
 import struct
 import subprocess
 
-from camera_compat import (P010_SHA256, SUPERNIGHT_DISABLED, WIDE_FIXED, EIS_SHA256, LIBRARIES,
+from camera_compat import (SUPERNIGHT_DISABLED, WIDE_FIXED, EIS_SHA256, LIBRARIES,
                            OFFLINEPOSTPROC_LIB, OPENCL_LIB, OS402, QNN_LIB, SNPE_FIXED_SHA256,
                            SNPE_LIB, fix_hdr_cleanup, fix_offlinepostproc_supernight,
                            offlinepostproc_input, qnn_input, STREAM_CONFIG, stream_input,
                            use_sat_yuv_hdr)
+from face_unlock import (FILE_CONTEXT_LINE as FACE_FILE_CONTEXT,
+                         SECURE_CAM_SHA256, SHIM_NAME as FACE_SHIM_NAME,
+                         WRAP_LINE as FACE_WRAP_LINE, WRAP_NAME as FACE_WRAP_NAME)
 from overlay_labels import verify_labels
 from config import read, verify_overlay_capacity
 from hdr_recording import (CHI_SELECTOR_LIB, COMPOSER3_HDR_SHA256, MAPPER4_HDR_SHA256, MAPPER4_LIB,
@@ -268,8 +271,13 @@ def verify_overlay_compat(overlay, out, vendor_image=None, allow_userdata_format
                   if line.startswith(b"MIVISuperNightSupportMask=")]
     if supernight != [SUPERNIGHT_DISABLED.encode()]:
         raise ValueError("Unexpected OS4 MIVI SuperNight mask")
-    if hashlib.sha256(read_vendor_file(overlay, "/allocator-service")).hexdigest() != P010_SHA256:
-        raise ValueError("Unexpected OS4 HDR video allocator")
+    if hashlib.sha256(read_vendor_file(overlay, "/allocator-service")).hexdigest() != SECURE_CAM_SHA256:
+        raise ValueError("Unexpected OS4 HDR video / secure camera allocator")
+    if (not read_vendor_file(overlay, "/" + FACE_SHIM_NAME).startswith(b"\x7fELF") or
+            not read_vendor_file(overlay, "/" + FACE_WRAP_NAME).startswith(b"\x7fELF") or
+            FACE_WRAP_LINE.encode() not in read_vendor_file(overlay, "/composer.rc").splitlines() or
+            FACE_FILE_CONTEXT.encode() not in read_vendor_file(overlay, "/vendor_file_contexts").splitlines()):
+        raise ValueError("Missing OS4 secure camera Composer3 wrapper/shim")
     if (any(line.startswith(b"VideoHdrAvailableConfigurationsForFontCamera=")
             for line in camx.splitlines()) or
             b"isFrontVHdrSupported=TRUE" not in camx.splitlines() or

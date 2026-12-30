@@ -643,7 +643,8 @@ static int qcom_smmu_init_context(struct arm_smmu_domain *smmu_domain,
 	if (of_machine_is_compatible("xiaomi,vermeer") &&
 	    of_device_is_compatible(smmu->dev->of_node, "qcom,sm8550-smmu-500") &&
 	    (of_device_is_compatible(dev->of_node, "qcom,msm-cam-smmu-cb") ||
-	     of_device_is_compatible(dev->of_node, "qcom,msm-cvp,context-bank")) &&
+	     of_device_is_compatible(dev->of_node, "qcom,msm-cvp,context-bank") ||
+	     of_device_is_compatible(dev->of_node, "qcom,smmu_sde_sec")) &&
 	    !of_property_read_u32(dev->of_node, "xiaomi,smmu-actlr", &actlr)) {
 		previous = arm_smmu_cb_read(smmu, cbndx, ARM_SMMU_CB_ACTLR);
 		arm_smmu_cb_write(smmu, cbndx, ARM_SMMU_CB_ACTLR, actlr);

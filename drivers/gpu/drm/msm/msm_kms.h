@@ -154,6 +154,8 @@ struct msm_kms {
 
 	/* mapper-id used to request GEM buffer mapped for scanout: */
 	struct drm_gpuvm *vm;
+	/* optional secure context bank VM (e.g. Vermeer qcom,smmu_sde_sec_cb): */
+	struct drm_gpuvm *sec_vm;
 
 	/* disp snapshot support */
 	struct kthread_worker *dump_worker;
