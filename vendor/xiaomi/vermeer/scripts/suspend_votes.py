@@ -430,8 +430,129 @@ def cpuss_evidence(block):
         f'{k}={n}' if n >= 0 else f'{k}=reset_or_wrap' for k, n in delta.items())
 
 
+def handoff_evidence(block):
+    """Only compare a bank against its own flush. An enable is not a trigger."""
+    for line in block.splitlines():
+        if 'K70XOEdge:' in line:
+            yield '  xo_edge ' + line.split('K70XOEdge:', 1)[1].strip()
+        if 'K70PDCRoutes:' in line:
+            yield '  pdc_routes ' + line.split('K70PDCRoutes:', 1)[1].strip()
+        if 'K70Banks:' not in line:
+            continue
+        row = re.search(r'K70Banks: seq=(\d+) on=([01]) expected=(\w+)/(\w+) '
+                        r'pre=(\w+)/(\w+) post=(\w+)/(\w+) busy=(\w+)/(\w+)\s*$', line)
+        if not row or not all(re.fullmatch(r'0|0x[0-9a-f]{1,8}', w) for w in row.groups()[2:]):
+            yield '  banks=invalid'
+            continue
+        seq, on, *words = row.groups()
+        a, b, x, y, u, v, busy, after = (int(w, 0) for w in words)
+        changed = f'{x ^ u:#x}/{y ^ v:#x}' if on == '1' else 'unknown'
+        yield (f'  banks_seq={seq} missing={a & ~x:#x}/{b & ~y:#x} '
+               f'extra={x & ~a:#x}/{y & ~b:#x} changed={changed} '
+               f'busy={busy:#x}/' + (hex(after) if on == '1' else 'unknown'))
+
+
+def resume_cancel(block):
+    """An Android abort string may be emitted at exit for the same wakeup."""
+    clock = machine_clock(block)
+    if not clock:
+        return
+    seq, entry, flush, end, _ = clock
+    edges = re.findall(r'K70RSCOn: seq=(\d+) flush=(\d+) on=(\d+) ', block)
+    if not edges or len(edges) != block.count('K70RSCOn:'):
+        return
+    intervals = []
+    for n, start, on in edges:
+        start, on = int(start), int(on)
+        if not entry <= start <= on <= end:
+            return
+        if n != seq and not re.search(r'K70Retry: report=' + seq + ' seq=' + n +
+                                      r' base=\d+ open=1 dirty=[01] ret=0 tick=' +
+                                      str(start) + r' .*?source=genpd\b', block):
+            return
+        intervals.append((start, on, n))
+    intervals.sort()
+    if (intervals[-1][0] != flush or intervals[-1][2] != seq or
+            len(set(n for _, _, n in intervals)) != len(edges) or
+            any(a[1] >= b[0] for a, b in zip(intervals, intervals[1:]))):
+        return
+    for match in re.finditer(
+            r'K70TimerPending: id=\d+ gen=\d+ cookie=(\d+) clock=0 creator=\d+ setter=(\d+) '
+            r'fd=(-?\d+) canceled=1 resume_work=1 tick=(\d+) age_ms=\d+ offsets=1 repeat=0 '
+            r'real_delta_ns=(-?\d+) boot_delta_ns=(-?\d+)', block):
+        cookie, setter, fd, tick, real, boot = map(int, match.groups())
+        if not entry <= tick <= end:
+            continue
+        prior = [(on, n) for start, on, n in intervals if start <= tick]
+        if not prior or prior[-1][0] > tick:
+            continue
+        on, origin = prior[-1]
+        abort = re.search(r'Abort: Pending Wakeup Sources: [^\n]*\[timerfd\]', block[match.end():])
+        yield (f'  resume_cancel seq={seq} on_seq={origin} cookie={cookie} setter={setter} fd={fd} '
+               f'after_on_us={(tick-on)/19.2:.1f} wall_step_ns={real-boot} '
+               f'same_attempt_abort={int(bool(abort))}')
+
+
+def collapse_window(block):
+    """Join two independent sequence domains only inside one suspend attempt."""
+    clock = machine_clock(block)
+    edges = re.findall(r'K70CPUSSRaw: seq=(\d+) phase=(late|early) counter=(\d+) '
+                       r'mask=(0x[0-9a-f]+) c4=(?:\d+/){7}\d+ d4=(\d+)\b', block)
+    if not clock or len(edges) != 2 or block.count('K70CPUSSRaw:') != 2:
+        return
+    tcs, entry, flush, end, _ = clock
+    a, b = edges
+    seq = a[0]
+    if (a[1] != 'late' or b[:2] != (seq, 'early') or a[3] != b[3] or
+            not int(a[3], 16) & 0x100 or int(b[4]) <= int(a[4]) or
+            not int(a[2]) <= entry <= flush <= end <= int(b[2])):
+        return
+    aop = re.findall(r'K70AOSSDelta: phase=early seq=(\d+) paired=1 records=(\w+) '
+                     r'rows=(\w+) off=0x1f0 tick=(\d+)', block)
+    if len(aop) != 1 or aop[0][0] != seq or int(aop[0][3]) < int(b[2]):
+        return
+    pdc = re.findall(r'K70PDCWake: phase=(enter|exit) pin=1 spi=481 enabled=1 type=4 '
+                     r'level=1 irq=(\d+) pending=([01])\b', block)
+    pending = 'unknown'
+    if (len(pdc) == 2 and pdc[0][0] == 'enter' and pdc[1][0] == 'exit'
+            and pdc[0][1] == pdc[1][1]):
+        pending = pdc[0][2] + '/' + pdc[1][2]
+    rsc = [line.split(maxsplit=2)[-1] for line in genpd_evidence(block)
+           if line.startswith(f'  genpd_seq={tcs} solver=')]
+    status = rsc[0] if len(rsc) == 1 else 'unknown'
+    yield (f'  collapse seq={seq} tcs={tcs} d4_delta={int(b[4])-int(a[4])} '
+           f'window_ms={(end-entry)/19200:.1f} pdc_pending={pending} '
+           f'aoss_changed={aop[0][1]} ddr_changed={aop[0][2]} tcs_status={status}')
+
+
+def publication_intervals(text):
+    """Frequency and LPM time may overlap. Never count either as a power state."""
+    prev = None
+    for line in text.splitlines():
+        if 'K70DDRSync:' not in line:
+            continue
+        match = re.search(r'K70DDRSync: seq=(\d+) ret=0 modes=(\d+) .*?lpm=(\d+) '
+                          r'freq=(\d+) start=(\d+) end=(\d+)\b', line)
+        if not match:
+            prev = None
+            continue
+        seq, modes, lpm, freq, start, end = map(int, match.groups())
+        if end < start:
+            prev = None
+            continue
+        if (prev and seq > prev[0] and modes == prev[1] and lpm >= prev[2]
+                and freq >= prev[3] and start > prev[5]):
+            elapsed = start - prev[4]
+            yield (f'ddr_interval seq={prev[0]}/{seq} elapsed_ms={elapsed/19200:.3f} '
+                   f'freq_ms={(freq-prev[3])/19200:.3f} lpm_ms={(lpm-prev[2])/19200:.3f}')
+        prev = seq, modes, lpm, freq, start, end
+
+
 def summarize(block):
     yield from cpuss_raw_evidence(block)
+    yield from handoff_evidence(block)
+    yield from resume_cancel(block)
+    yield from collapse_window(block)
     yield from cpuss_evidence(block)
     for match in WIFI.finditer(block):
         yield match[0]
@@ -509,6 +630,7 @@ def summarize(block):
 
 def report(text):
     yield from rx_timing(text)
+    yield from publication_intervals(text)
     for index, block in enumerate(text.split('PM: suspend entry')[1:], 1):
         body, end, _ = block.partition('PM: suspend exit')
         yield f'attempt={index}'

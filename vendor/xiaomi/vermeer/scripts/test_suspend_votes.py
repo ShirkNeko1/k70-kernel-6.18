@@ -9,6 +9,31 @@ LOG = f'PM: suspend entry (s2idle)\n{LATE}\n{EARLY}\nK70FastMC: seq=5 handoff=1 
 
 
 class SuspendVotes(unittest.TestCase):
+    def test_handoff(self):
+        from suspend_votes import handoff_evidence
+        log = 'K70Banks: seq=1 on=1 expected=0x7/0x3 pre=0x3/0x7 post=0x3/0x5 busy=0/0'
+        self.assertEqual(next(handoff_evidence(log)),
+                         '  banks_seq=1 missing=0x4/0x0 extra=0x0/0x4 changed=0x0/0x2 busy=0x0/0x0')
+        self.assertIn('changed=unknown', next(handoff_evidence(log.replace('on=1', 'on=0'))))
+        self.assertIn('invalid', next(handoff_evidence(log.replace('0x7', 'bad'))))
+
+    def test_resume_cancel(self):
+        from suspend_votes import resume_cancel
+        log = """K70TCS: seq=7 dirty=1 ret=0
+K70TCSClock: seq=7 paired=1 entry=1 flush=20 exit=300 post=400
+K70RSCOn: seq=7 flush=20 on=80 valid=0xfff
+K70TimerPending: id=3 gen=2 cookie=4 clock=0 creator=5 setter=5 fd=6 canceled=1 resume_work=1 tick=272 age_ms=0 offsets=1 repeat=0 real_delta_ns=100 boot_delta_ns=100
+Abort: Pending Wakeup Sources: [timerfd]"""
+        self.assertIn('after_on_us=10.0 wall_step_ns=0 same_attempt_abort=1', next(resume_cancel(log)))
+        retry = ('K70Retry: report=7 seq=6 base=5 open=1 dirty=1 ret=0 tick=2 done=0 source=genpd\n'
+                 'K70RSCOn: seq=6 flush=2 on=5 valid=0xfff\n')
+        self.assertIn('on_seq=6', next(resume_cancel(retry + log.replace('tick=272', 'tick=10'))))
+        self.assertFalse(list(resume_cancel(retry + log.replace('tick=272', 'tick=21'))))
+        for bad in ('on=290', 'on=10'):
+            self.assertFalse(list(resume_cancel(log.replace('on=80', bad))))
+        self.assertFalse(list(resume_cancel(log.replace('repeat=0', 'repeat=1'))))
+        self.assertFalse(list(resume_cancel(log.replace('seq=7 flush', 'seq=9 flush'))))
+
     def test_cpuss_raw(self):
         from suspend_votes import cpuss_raw_evidence
 
@@ -36,6 +61,16 @@ class SuspendVotes(unittest.TestCase):
         for bad in (a, pair.replace('seq=4', 'seq=5', 1), pair.replace('0xff', '0', 1)):
             self.assertEqual(parse(bad), '  cpuss=unpaired')
 
+    def test_ddr_publication(self):
+        from suspend_votes import publication_intervals
+
+        a = 'K70DDRSync: seq=3 ret=0 modes=19 counts=0 lpm=0 freq=200 start=300 end=400'
+        b = 'K70DDRSync: seq=5 ret=0 modes=19 counts=0 lpm=0 freq=19400 start=19500 end=19600'
+        self.assertEqual(list(publication_intervals(a + '\n' + b)),
+                         ['ddr_interval seq=3/5 elapsed_ms=1.000 freq_ms=1.000 lpm_ms=0.000'])
+        for bad in (b.replace('19 ', '18 '), 'K70DDRSync: seq=4 ret=-11\n' + b, a):
+            self.assertFalse(list(publication_intervals(a + '\n' + bad)))
+
     def test_genpd_on(self):
         from suspend_votes import genpd_evidence
 
@@ -43,6 +78,20 @@ class SuspendVotes(unittest.TestCase):
 K70TCSClock: seq=9 paired=1 entry=1 flush=20 exit=300 post=400
 K70Retry: report=9 seq=9 base=8 open=1 dirty=1 ret=0 tick=20 done=300 status=0 lost=0 source=genpd
 K70RSCOn: seq=9 flush=20 on=210 solver_cfg=0x1000000/0x1000000 valid=0xfff issued=0x100 complete=0"""
+        from suspend_votes import collapse_window
+        window = log + """
+K70CPUSSRaw: seq=3 phase=late counter=1 mask=0x1ff c4=1/1/1/1/1/1/1/1 d4=6
+K70CPUSSRaw: seq=3 phase=early counter=302 mask=0x1ff c4=1/1/1/1/1/1/1/1 d4=8
+K70AOSSDelta: phase=early seq=3 paired=1 records=0x0 rows=0x0 off=0x1f0 tick=304
+K70PDCWake: phase=enter pin=1 spi=481 enabled=1 type=4 level=1 irq=23 pending=0
+K70PDCWake: phase=exit pin=1 spi=481 enabled=1 type=4 level=1 irq=23 pending=1"""
+        result = next(collapse_window(window))
+        self.assertIn('d4_delta=2', result)
+        self.assertIn('pdc_pending=0/1', result)
+        self.assertIn('tcs_status=issue_edge=0x100', result)
+        for bad in (window + window, window.replace('counter=302', 'counter=299'),
+                    window.replace('seq=3 paired', 'seq=4 paired')):
+            self.assertFalse(list(collapse_window(bad)))
         self.assertEqual(list(genpd_evidence(log)),
                          ['  genpd_seq=9 solver=1/1 issue_edge=0x100 completion_edge=0x0'])
         self.assertIn('no_new_evidence', next(genpd_evidence(log.replace('issued=0x100', 'issued=0'))))
