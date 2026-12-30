@@ -269,6 +269,11 @@ static ssize_t boot_store(struct device *dev,
 	if (val > 0 && booted == 0) {
 		struct msm_cvp_inst *inst;
 
+		if (!msm_cvp_auto_pil) {
+			dprintk(CVP_SESS,
+				"Auto PIL disabled, bypass CVP init at boot\n");
+			return count;
+		}
 		inst = msm_cvp_open(MSM_CORE_CVP, MSM_CVP_BOOT, current);
 		if (!inst) {
 			dprintk(CVP_ERR,

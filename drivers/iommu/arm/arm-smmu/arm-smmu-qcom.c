@@ -409,7 +409,8 @@ static const struct of_device_id qcom_smmu_client_of_match[] __maybe_unused = {
 #define K70_VMID_HLOS		0x3
 #define K70_SEC_PT_MAX_DOMAINS	8
 #define K70_SEC_PT_POOL_PAGES	64
-#define K70_SEC_PT_INIT_PAGES	2
+#define K70_SEC_PT_INIT_PAGES	8
+#define K70_SEC_PT_LOW_WATERMARK	6
 #define K70_SEC_PT_REFILL_START_MS	15000
 #define K70_SEC_PT_REFILL_STEP_MS	20
 
@@ -418,6 +419,7 @@ struct k70_sec_pt_pool {
 	u32 vmid;
 	spinlock_t lock;
 	struct list_head free_pages;
+	unsigned int free_count;
 	unsigned int total_pages;
 };
 
@@ -425,6 +427,7 @@ static struct k70_sec_pt_pool k70_sec_pt_pools[K70_SEC_PT_MAX_DOMAINS];
 static DEFINE_MUTEX(k70_sec_pt_table_lock);
 static struct delayed_work k70_sec_pt_refill_work;
 static bool k70_sec_pt_refill_ready;
+static bool k70_sec_pt_refill_backoff;
 static int k70_sec_pt_rr_index;
 
 static struct k70_sec_pt_pool *k70_sec_pt_find(struct arm_smmu_domain *dom)
@@ -467,6 +470,7 @@ static void *k70_sec_pt_alloc(void *cookie, size_t size, gfp_t gfp)
 	struct arm_smmu_domain *dom = cookie;
 	struct k70_sec_pt_pool *pool = k70_sec_pt_find(dom);
 	struct page *p = NULL;
+	unsigned int free_after, total_after;
 	unsigned long flags;
 
 	if (!pool || size > PAGE_SIZE) {
@@ -478,7 +482,10 @@ static void *k70_sec_pt_alloc(void *cookie, size_t size, gfp_t gfp)
 	if (!list_empty(&pool->free_pages)) {
 		p = list_first_entry(&pool->free_pages, struct page, lru);
 		list_del_init(&p->lru);
+		pool->free_count--;
 	}
+	free_after = pool->free_count;
+	total_after = pool->total_pages;
 	spin_unlock_irqrestore(&pool->lock, flags);
 
 	if (!p && gfpflags_allow_blocking(gfp)) {
@@ -486,13 +493,20 @@ static void *k70_sec_pt_alloc(void *cookie, size_t size, gfp_t gfp)
 		if (p) {
 			spin_lock_irqsave(&pool->lock, flags);
 			pool->total_pages++;
+			total_after = pool->total_pages;
 			spin_unlock_irqrestore(&pool->lock, flags);
 		}
 	}
 
+	if (free_after < K70_SEC_PT_LOW_WATERMARK &&
+	    total_after < K70_SEC_PT_POOL_PAGES &&
+	    READ_ONCE(k70_sec_pt_refill_ready) &&
+	    !READ_ONCE(k70_sec_pt_refill_backoff))
+		mod_delayed_work(system_wq, &k70_sec_pt_refill_work, 0);
+
 	if (!p) {
-		pr_err_ratelimited("K70SMMU-VMID: pool empty for vmid=%#x gfp=%#x\n",
-				   pool->vmid, gfp);
+		pr_err_ratelimited("K70SMMU-VMID: pool empty for vmid=%#x gfp=%#x total=%u\n",
+				   pool->vmid, gfp, total_after);
 		return NULL;
 	}
 
@@ -513,6 +527,7 @@ static void k70_sec_pt_free(void *cookie, void *pages, size_t size)
 	p = virt_to_page(pages);
 	spin_lock_irqsave(&pool->lock, flags);
 	list_add(&p->lru, &pool->free_pages);
+	pool->free_count++;
 	spin_unlock_irqrestore(&pool->lock, flags);
 }
 
@@ -523,9 +538,20 @@ static void k70_sec_pt_refill_workfn(struct work_struct *work)
 	struct page *p;
 	int i, idx = -1;
 
-	/* Pick one pool in round-robin order so all pools grow evenly. */
+	/* Prioritize pools below the atomic watermark before round-robin fill. */
 	mutex_lock(&k70_sec_pt_table_lock);
 	for (i = 0; i < K70_SEC_PT_MAX_DOMAINS; i++) {
+		int slot = (k70_sec_pt_rr_index + i) % K70_SEC_PT_MAX_DOMAINS;
+
+		if (k70_sec_pt_pools[slot].domain &&
+		    READ_ONCE(k70_sec_pt_pools[slot].free_count) < K70_SEC_PT_LOW_WATERMARK &&
+		    READ_ONCE(k70_sec_pt_pools[slot].total_pages) < K70_SEC_PT_POOL_PAGES) {
+			pool = &k70_sec_pt_pools[slot];
+			idx = slot;
+			break;
+		}
+	}
+	for (i = 0; !pool && i < K70_SEC_PT_MAX_DOMAINS; i++) {
 		int slot = (k70_sec_pt_rr_index + i) % K70_SEC_PT_MAX_DOMAINS;
 
 		if (k70_sec_pt_pools[slot].domain &&
@@ -539,18 +565,23 @@ static void k70_sec_pt_refill_workfn(struct work_struct *work)
 		k70_sec_pt_rr_index = (idx + 1) % K70_SEC_PT_MAX_DOMAINS;
 	mutex_unlock(&k70_sec_pt_table_lock);
 
-	if (!pool)
+	if (!pool) {
+		WRITE_ONCE(k70_sec_pt_refill_backoff, false);
 		return;
+	}
 
 	p = k70_sec_pt_alloc_one(pool->vmid, GFP_KERNEL);
 	if (!p) {
+		WRITE_ONCE(k70_sec_pt_refill_backoff, true);
 		queue_delayed_work(system_wq, &k70_sec_pt_refill_work,
 				   msecs_to_jiffies(1000));
 		return;
 	}
+	WRITE_ONCE(k70_sec_pt_refill_backoff, false);
 
 	spin_lock_irqsave(&pool->lock, flags);
 	list_add_tail(&p->lru, &pool->free_pages);
+	pool->free_count++;
 	pool->total_pages++;
 	spin_unlock_irqrestore(&pool->lock, flags);
 
@@ -586,6 +617,7 @@ static void k70_sec_pt_setup(struct arm_smmu_domain *smmu_domain,
 				spin_lock_init(&pool->lock);
 				INIT_LIST_HEAD(&pool->free_pages);
 				pool->vmid = sec_vmid;
+				pool->free_count = 0;
 				pool->total_pages = 0;
 				WRITE_ONCE(pool->domain, smmu_domain);
 				break;
@@ -601,8 +633,9 @@ static void k70_sec_pt_setup(struct arm_smmu_domain *smmu_domain,
 	}
 
 	/*
-	 * Keep synchronous preallocation tiny so early firmware bring-up is not
-	 * flooded with MP_ASSIGN calls; refill serially after a long delay.
+	 * Preallocate enough pages synchronously for the root PGD plus an
+	 * initial atomic mapping (e.g. EVA/Venus 3 MiB ARP); refill the rest
+	 * serially after a delay.
 	 */
 	for (i = 0; i < K70_SEC_PT_INIT_PAGES; i++) {
 		struct page *p = k70_sec_pt_alloc_one(sec_vmid, GFP_KERNEL);
@@ -612,6 +645,7 @@ static void k70_sec_pt_setup(struct arm_smmu_domain *smmu_domain,
 			break;
 		spin_lock_irqsave(&pool->lock, flags);
 		list_add_tail(&p->lru, &pool->free_pages);
+		pool->free_count++;
 		pool->total_pages++;
 		spin_unlock_irqrestore(&pool->lock, flags);
 	}
