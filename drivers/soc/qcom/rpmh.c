@@ -6,7 +6,6 @@
 #include <linux/atomic.h>
 #include <linux/bug.h>
 #include <linux/interrupt.h>
-#include <linux/io.h>
 #include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/list.h>
@@ -48,7 +47,7 @@
 
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
 struct vermeer_arc_source {
-	char sleep[24], wake[24];
+	char sleep[64], wake[64];
 	u32 sleep_updates, wake_updates;
 	bool active;
 };
@@ -110,7 +109,7 @@ static atomic_t k70_susp_flush_cnt = ATOMIC_INIT(0);
 static int k70_susp_flush_seen;
 static char k70_susp_rpmh_buf[448];
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
-enum { ARC_CX, ARC_MX, ARC_EBI, ARC_COUNT };
+enum { ARC_CX, ARC_MX, ARC_EBI, ARC_XO, ARC_COUNT };
 static u32 arc_addr[ARC_COUNT];
 static const char * const fabric_names[] = { "CN0", "SH0", "SN0", "MC0", "MC4", "SH5" };
 /* Preserve K70Extra accounting for the DCVS commands. */
@@ -198,16 +197,10 @@ static struct vermeer_tcs_status {
 	unsigned int tagged;
 } last_tcs;
 
-/* Channel 0 completion bits are wake (0) and sleep (1). */
-static int vermeer_channel(struct rpmh_ctrlr *ctrlr)
-{
-	void __iomem *reg = ctrlr_to_drv(ctrlr)->vermeer_complete;
-
-	return reg ? (int)(readl_relaxed(reg) & 3) : -1;
-}
-
+/* APPS uses genpd and a single channel. CHN_TCS_COMPLETE is a
+ * channel-switch handshake and cannot verify this sleep sequence.
+ */
 struct vermeer_slot_set {
-	int channel;
 	struct vermeer_slot values[ARRAY_SIZE(fabric_names)][2];
 };
 static struct vermeer_slot_set sleep_entry, machine_exit;
@@ -219,7 +212,6 @@ static bool machine_open;
 struct vermeer_psci_sample {
 	u64 begin, end;
 	u32 state, valid, issued, complete;
-	int channel;
 	unsigned int cpu;
 	int seq;
 };
@@ -227,7 +219,7 @@ struct vermeer_psci_sample {
 struct vermeer_flush {
 	struct vermeer_psci_sample sample;
 	u64 tick, done;
-	int seq, base, result, channel, exit_channel;
+	int seq, base, result;
 	u32 status;
 	bool dirty, open, from_pd;
 	unsigned int cpu;
@@ -240,7 +232,6 @@ static void vermeer_sample_set(struct rpmh_ctrlr *ctrlr, struct vermeer_slot_set
 	unsigned int i, j;
 
 	memset(set, 0, sizeof(*set));
-	set->channel = vermeer_channel(ctrlr);
 	if (last_tcs.result || !vermeer_mc_addr)
 		return;
 	for (i = 0; i < ARRAY_SIZE(fabric_names); i++) {
@@ -309,7 +300,6 @@ void vermeer_psci_return(unsigned int cpu, u32 state, u64 begin, u64 end)
 				edge.complete |= bit;
 		}
 	}
-	edge.channel = vermeer_channel(ctrlr);
 	psci_edge = edge;
 	if (retry_count) {
 		struct vermeer_flush *f = &retries[(retry_head - 1) % ARRAY_SIZE(retries)];
@@ -363,10 +353,6 @@ static noinline void vermeer_report_slots(struct rpmh_ctrlr *ctrlr, int seq)
 	for (i = 0; i < count; i++) {
 		const struct vermeer_psci_sample *p = &log[i].sample;
 
-		if (log[i].channel >= 0)
-			pr_info("K70RSCComplete: seq=%d flush=%d psci=%d exit=%d ret=%d\n",
-				log[i].seq, log[i].channel, p->begin ? p->channel : -1,
-				log[i].exit_channel, log[i].result);
 		if (p->begin)
 			pr_info("K70PSCIRetry: seq=%d cpu=%u state=%#x begin=%llu end=%llu valid=%#x issued=%#x complete=%#x\n",
 				p->seq, p->cpu, p->state, p->begin, p->end,
@@ -551,8 +537,6 @@ void vermeer_mc_window(bool entering)
 			vermeer_sample_set(ctrlr, &machine_exit);
 			exit_seq = seq;
 			retries[(retry_head - 1) % ARRAY_SIZE(retries)].done = exit_tick;
-			retries[(retry_head - 1) % ARRAY_SIZE(retries)].exit_channel =
-				machine_exit.channel;
 		}
 	}
 #endif
@@ -582,6 +566,7 @@ void k70_rpmh_register_ctrlr(struct rpmh_ctrlr *ctrlr)
 			arc_addr[ARC_CX] = cmd_db_read_addr("cx.lvl");
 			arc_addr[ARC_MX] = cmd_db_read_addr("mx.lvl");
 			arc_addr[ARC_EBI] = cmd_db_read_addr("ebi.lvl");
+			arc_addr[ARC_XO] = k70_xo_addr;
 		}
 #endif
 		k70_apps_ctrlr = ctrlr;
@@ -682,6 +667,16 @@ void k70_dump_rpmh_sleep_votes(void)
 	k70_mc_failures = 0;
 	k70_format_rpmh_locked(ctrlr, buf, sizeof(buf));
 	spin_unlock_irqrestore(&ctrlr->cache_lock, flags);
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
+	{
+		struct rsc_drv *drv = ctrlr_to_drv(ctrlr);
+
+		pr_info("K70RSCGenpd: seq=%d fresh=%d busy=%d flush_failed=%d off=%d on=%d\n",
+			scnt, fresh, atomic_xchg(&drv->vermeer_busy, 0),
+			atomic_xchg(&drv->vermeer_failed, 0), atomic_xchg(&drv->vermeer_off, 0),
+			atomic_xchg(&drv->vermeer_on, 0));
+	}
+#endif
 	if (fresh) {
 		pr_info("K70RPMH(in_susp#%d): %s\n", scnt, snapshot);
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
@@ -692,7 +687,7 @@ void k70_dump_rpmh_sleep_votes(void)
 			scnt, ctrlr_to_drv(ctrlr)->id, dev_name(ctrlr_to_drv(ctrlr)->dev),
 			vermeer_mc_addr);
 		for (int i = 0; i < ARC_COUNT; i++) {
-			static const char * const names[] = { "cx", "mx", "ebi" };
+			static const char * const names[] = { "cx", "mx", "ebi", "xo" };
 
 			const struct vermeer_arc_source *src = &tcs.arc[i].source;
 			const struct fabric_snapshot *f = &tcs.fabric;
@@ -1262,7 +1257,6 @@ exit:
 			unsigned int n;
 
 			*f = (struct vermeer_flush) {
-				.channel = sleep_entry.channel, .exit_channel = -1,
 				.tick = flush_tick, .seq = atomic_read(&k70_susp_flush_cnt),
 				.base = entry_seq, .open = machine_open,
 				.from_pd = from_pd, .cpu = raw_smp_processor_id(),

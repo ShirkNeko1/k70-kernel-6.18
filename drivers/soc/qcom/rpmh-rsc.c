@@ -1022,11 +1022,26 @@ static int rpmh_rsc_pd_callback(struct notifier_block *nfb,
 {
 	struct rsc_drv *drv = container_of(nfb, struct rsc_drv, genpd_nb);
 
-	/* We don't need to lock as genpd on/off are serialized */
-	if ((action == GENPD_NOTIFY_PRE_OFF) &&
-	    (rpmh_rsc_ctrlr_is_busy(drv) || rpmh_flush(&drv->client, true)))
-		return NOTIFY_BAD;
+	/* genpd serializes the transitions. Preserve the busy veto before flush. */
+	if (action == GENPD_NOTIFY_PRE_OFF) {
+		bool busy = rpmh_rsc_ctrlr_is_busy(drv);
 
+		if (busy || rpmh_flush(&drv->client, true)) {
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
+			if (pm_suspend_target_state == PM_SUSPEND_TO_IDLE)
+				atomic_inc(busy ? &drv->vermeer_busy : &drv->vermeer_failed);
+#endif
+			return NOTIFY_BAD;
+		}
+	}
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
+	if (pm_suspend_target_state == PM_SUSPEND_TO_IDLE) {
+		if (action == GENPD_NOTIFY_OFF)
+			atomic_inc(&drv->vermeer_off);
+		else if (action == GENPD_NOTIFY_ON)
+			atomic_inc(&drv->vermeer_on);
+	}
+#endif
 	return NOTIFY_OK;
 }
 
@@ -1184,16 +1199,6 @@ static int rpmh_rsc_probe(struct platform_device *pdev)
 	else
 		drv->regs = rpmh_rsc_reg_offset_ver_2_7;
 
-#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
-	if (drv->ver.major == 3 && drv->id == 2 &&
-	    of_machine_is_compatible("xiaomi,vermeer")) {
-		struct resource *res = platform_get_resource_byname(pdev, IORESOURCE_MEM, drv_id);
-
-		/* Kalama 5.15 RSC_DRV_CHN_TCS_COMPLETE. Never clear sticky bits. */
-		if (res && res->start == 0x17a20000 && resource_size(res) >= 0x498)
-			drv->vermeer_complete = drv->base + 0x494;
-	}
-#endif
 	ret = rpmh_probe_tcs_config(pdev, drv);
 	if (ret)
 		return ret;
@@ -1220,6 +1225,13 @@ static int rpmh_rsc_probe(struct platform_device *pdev)
 	solver_config = readl_relaxed(drv->base + drv->regs[DRV_SOLVER_CONFIG]);
 	solver_config &= DRV_HW_SOLVER_MASK << DRV_HW_SOLVER_SHIFT;
 	solver_config = solver_config >> DRV_HW_SOLVER_SHIFT;
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
+	if (drv->id == 2 && of_machine_is_compatible("xiaomi,vermeer"))
+		dev_info(&pdev->dev, "K70RSCMode: version=%u.%u solver=%u hw_channel=%d genpd=%d\n",
+			 drv->ver.major, drv->ver.minor, solver_config,
+			 of_property_present(dn, "qcom,hw-channel"),
+			 !solver_config && !!pdev->dev.pm_domain);
+#endif
 	if (!solver_config) {
 		if (pdev->dev.pm_domain) {
 			ret = rpmh_rsc_pd_attach(drv, &pdev->dev);
