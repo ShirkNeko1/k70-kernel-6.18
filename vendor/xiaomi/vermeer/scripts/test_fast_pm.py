@@ -525,6 +525,7 @@ int main(void)
 typedef uint32_t u32;
 typedef uint64_t u64;
 #define __iomem
+#define U64_MAX UINT64_MAX
 #define BIT(n) (1u << (n))
 #define ARRAY_SIZE(a) (sizeof(a)/sizeof(*a))
 static unsigned char regs[65536];
@@ -544,6 +545,11 @@ int main(void) {
     configs[8].count_rc = configs[8].residency_rc = -1;
     cpuss_read(8, &s);
     assert(reads == 5 && !s.count[3] && !s.ticks[2]);
+    u64 raw;
+    assert(!cpuss_raw_count(8, &raw) && !cpuss_raw_count(7, &raw) && reads == 5);
+    configs[8].count_rc = configs[0].count_rc = -EINVAL;
+    assert(cpuss_raw_count(8, &raw) && raw == 0x8118);
+    assert(cpuss_raw_count(0, &raw) && raw == 0x80d8 && reads == 7);
     return 0;
 }
 """)

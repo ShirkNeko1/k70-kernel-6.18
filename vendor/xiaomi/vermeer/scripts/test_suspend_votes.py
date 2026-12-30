@@ -9,6 +9,17 @@ LOG = f'PM: suspend entry (s2idle)\n{LATE}\n{EARLY}\nK70FastMC: seq=5 handoff=1 
 
 
 class SuspendVotes(unittest.TestCase):
+    def test_cpuss_raw(self):
+        from suspend_votes import cpuss_raw_evidence
+
+        a = 'K70CPUSSRaw: seq=3 phase=late counter=1 mask=0x183 c4=1/3/0/0/0/0/0/5 d4=2'
+        b = 'K70CPUSSRaw: seq=3 phase=early counter=4 mask=0x183 c4=2/3/0/0/0/0/0/1 d4=5'
+        self.assertEqual(list(cpuss_raw_evidence(a + '\n' + b)),
+                         ['  cpuss_raw seq=3 enable=unknown cpu0_c4=1 cpu1_c4=unchanged '
+                          'cpu7_c4=reset_or_wrap d4=3'])
+        for bad in (a, a + b.replace('seq=3', 'seq=2'), a + b.replace('183', '181')):
+            self.assertEqual(list(cpuss_raw_evidence(bad)), ['  cpuss_raw=unpaired'])
+
     def test_cpuss(self):
         a = ('K70CPUSS: seq=4 phase=late counter=1 cfg_rc=0/0 cfg=8/4 '
              'd4=4 d4_ticks=100 cpu_mask=0xff c4_sum=3')

@@ -57,6 +57,20 @@ static void cpuss_read(unsigned int idx, struct cpuss_sample *sample)
 	}
 }
 
+/*
+ * The v1 counter bank is normal-world MMIO in MiCode. SCM is used for
+ * config words only. On -EINVAL expose just the raw C4/D4 count words,
+ * never substitute a made-up enable mask or touch protected config MMIO.
+ * A stationary value with unknown config cannot prove zero entries.
+ */
+static bool cpuss_raw_count(unsigned int idx, u64 *value)
+{
+	if (configs[idx].count_rc != -EINVAL)
+		return false;
+	*value = readq_relaxed(seq_base + 0x80d8 + idx * 8);
+	return *value != U64_MAX;
+}
+
 static int cpuss_show(struct seq_file *s, void *unused)
 {
 	unsigned int i;
@@ -64,12 +78,16 @@ static int cpuss_show(struct seq_file *s, void *unused)
 	for (i = 0; i <= CLUSTER_IDX; i++) {
 		const struct cpuss_cfg *cfg = &configs[i];
 		struct cpuss_sample v;
+		u64 raw;
 
 		cpuss_read(i, &v);
 		seq_printf(s, "idx=%u cfg_rc=%d/%d cfg=%#x/%#x count=%llu/%llu/%llu/%llu ticks=%llu/%llu/%llu\n",
 			   i, cfg->count_rc, cfg->residency_rc, cfg->counts, cfg->residency,
 			   v.count[0], v.count[1], v.count[2], v.count[3],
 			   v.ticks[0], v.ticks[1], v.ticks[2]);
+		if (cpuss_raw_count(i, &raw))
+			seq_printf(s, "raw_idx=%u %s=%llu enable=unknown\n",
+				   i, i == CLUSTER_IDX ? "d4" : "c4", raw);
 	}
 	return 0;
 }
@@ -81,7 +99,8 @@ void vermeer_cpuss_boundary(const char *phase, u32 seq)
 	struct cpuss_sample v;
 	unsigned int i;
 	u32 mask = 0;
-	u64 total = 0;
+	u64 total = 0, raw[CLUSTER_IDX + 1] = {};
+	u32 raw_mask = 0;
 
 	if (!seq_base)
 		return;
@@ -92,6 +111,16 @@ void vermeer_cpuss_boundary(const char *phase, u32 seq)
 		total += readq_relaxed(seq_base + 0x80d8 + i * 8);
 	}
 	cpuss_read(CLUSTER_IDX, &v);
+	for (i = 0; i <= CLUSTER_IDX; i++) {
+		if (cpuss_raw_count(i, &raw[i]))
+			raw_mask |= BIT(i);
+		else
+			raw[i] = 0;
+	}
+	if (raw_mask)
+		pr_info("K70CPUSSRaw: seq=%u phase=%s counter=%llu mask=%#x c4=%llu/%llu/%llu/%llu/%llu/%llu/%llu/%llu d4=%llu\n",
+			seq, phase, arch_timer_read_counter(), raw_mask, raw[0], raw[1],
+			raw[2], raw[3], raw[4], raw[5], raw[6], raw[7], raw[8]);
 	pr_info("K70CPUSS: seq=%u phase=%s counter=%llu cfg_rc=%d/%d cfg=%#x/%#x d1=%llu d2d=%llu d3=%llu d4=%llu d2_ticks=%llu d4_ticks=%llu cpu_mask=%#x c4_sum=%llu\n",
 		seq, phase, arch_timer_read_counter(), cfg->count_rc, cfg->residency_rc,
 		cfg->counts, cfg->residency, v.count[0], v.count[1], v.count[2],
@@ -102,7 +131,8 @@ static int __init vermeer_cpuss_init(void)
 {
 	unsigned int i;
 
-	if (!of_machine_is_compatible("xiaomi,vermeer") || num_possible_cpus() != CLUSTER_IDX)
+	if (!of_machine_is_compatible("xiaomi,vermeer") ||
+	    !of_machine_is_compatible("qcom,sm8550") || num_possible_cpus() != CLUSTER_IDX)
 		return 0;
 	if (!qcom_scm_is_available()) {
 		pr_info("K70CPUSS: SCM unavailable\n");

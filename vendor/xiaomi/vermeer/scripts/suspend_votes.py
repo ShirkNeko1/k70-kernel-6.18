@@ -345,6 +345,33 @@ def context(block):
                 yield f'  subsystem={name} entries={count} sleep_ms={ms} window_ms={ticks / 19200:.1f}'
 
 
+def cpuss_raw_evidence(block):
+    rows = re.findall(r'K70CPUSSRaw: seq=(\d+) phase=(late|early) counter=(\d+) '
+                      r'mask=(\w+) c4=([\d/]+) d4=(\d+)\b', block)
+    if not rows:
+        return
+    if (len(rows) != 2 or rows[0][:2] != (rows[1][0], 'late') or rows[1][1] != 'early'
+            or int(rows[0][2]) >= int(rows[1][2]) or rows[0][3] != rows[1][3]):
+        yield '  cpuss_raw=unpaired'
+        return
+    try:
+        mask = int(rows[0][3], 0)
+        a, b = [list(map(int, r[4].split('/') + [r[5]])) for r in rows]
+        if len(a) != 9 or len(b) != 9 or not 0 < mask <= 0x1ff:
+            raise ValueError
+    except ValueError:
+        yield '  cpuss_raw=invalid'
+        return
+    fields = []
+    for i, (old, new) in enumerate(zip(a, b)):
+        if mask & (1 << i):
+            name = 'd4' if i == 8 else f'cpu{i}_c4'
+            delta = new - old
+            value = delta if delta > 0 else ('unchanged' if not delta else 'reset_or_wrap')
+            fields.append(f'{name}={value}')
+    yield f'  cpuss_raw seq={rows[0][0]} enable=unknown ' + ' '.join(fields)
+
+
 def cpuss_evidence(block):
     rows = re.findall(r'K70CPUSS: seq=(\d+) phase=(late|early) ([^\n]+)', block)
     if not rows:
@@ -378,6 +405,7 @@ def cpuss_evidence(block):
 
 
 def summarize(block):
+    yield from cpuss_raw_evidence(block)
     yield from cpuss_evidence(block)
     for match in WIFI.finditer(block):
         yield match[0]
