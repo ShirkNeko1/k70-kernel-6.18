@@ -379,11 +379,16 @@ QCRIL 构造日志使用带日期、PID 和 TID 的 logcat threadtime 格式，�
 
 调试版的 `K70CPUSS` 按 `seq` 配对 late 和 early。debugfs 根目录的 `vermeer_cpuss` 中 0–7 为 CPU，8 为集群。count 四列按 C1/C2D/C3/C4 或 D1/D2D/D3/D4 排列，ticks 为 C2/C3/C4 或 D2/占位/D4。仅解释 cfg_rc 成功且 cfg 对应位启用的列，c4_sum 只汇总 cpu_mask 中的核。D4 增长只证明集群进入过该状态。`K70DDRPublish` 的三类掩码分别标明 freqsync 前后 LPM、频率及其他行的变化，decreased 表示可能清零或回绕。统计发布时刻由固件决定。
 
+`suspend_votes.py` 用硬件时间窗口配对独立编号的 CPUSS、AOSS 和 RSC 记录。查看 `collapse` 中的 D4 增量、PDC pending、统计变化掩码和 TCS 证据。`no_new_evidence` 表示采样未捕获新执行边沿，无法排除两次读取之间已完成的命令。`ddr_interval` 对比相邻有效 freqsync 的经过时间、频点累计时间和 LPM 时间。频点累计正常也不能证明 LPM 已启用。
+
 调试版按以下顺序核对深睡证据。
 
 - 当 `cfg_rc=-22` 时，检查 `K70CPUSSSCM` 和 debugfs 的 `scm_idx`。两列依次为计数和驻留配置。仅在 seen=1 时解释固件 status，-2 表示参数无效，-3 表示地址无效。驱动仅在启动时跟踪本任务的配置读取。
 - 对计数配置返回 -EINVAL 的行，`K70CPUSSRaw` 与 `raw_idx` 单列 v1 计数区的原始值。mask 位 0–7 对应各 CPU C4，位 8 对应集群 D4。仅比较同一启动、同一 seq、相同掩码和有序时间戳的 late/early。未增长可能是计数器没开，下降可能是复位或回绕。配置失败时无法判定使能或驻留时间。首次实机验证应保留可恢复的旧镜像，确认计数窗口可读。
 - `K70DDRBetween` 比较上一次成功同步后和本次同步前的同布局表。对照 `K70DDRPublish` 和 `K70AOPSync`。前者可跨多个挂起周期。频率驻留增长只证明频点统计在刷新。
+- `K70Banks` 记录 DRV2 的 sleep/wake 使能掩码。每个值的低、高 16 位依次对应该组的两个 TCS。调试版在 genpd 提交后回读，若已分配的命令缺失则返回错误并标记下次重写。on=0 时忽略 post。用 `suspend_votes.py` 检查 missing、extra 和 changed；busy 表示采样瞬间忙的 TCS 编号位图。
+- `K70XOEdge` 的位 0/1 对应 XO 睡眠和唤醒命令，valid 只覆盖两端使能且地址、数据、消息类型一致的槽。issued 和 complete 只统计新置位。检查 `K70PDCRoutes` 的 mismatch 和 first_pin 定位已启用且有 Linux 映射的 PDC 路由与 SPI 镜像不一致的情况。
+- `resume_cancel` 将实时钟取消通知与同轮最近一次已配对的 genpd ON 对齐，on_seq 标识重试轮次。wall_step_ns 为实时时钟与启动时钟偏移增量之差。same_attempt_abort 只说明同轮随后有 timerfd 中止记录，不能单独证明该描述符唤醒了硬件或导致下一轮失败。
 - `K70RSCOn` 在同一次 genpd 关闭请求后的首次 ON 采样。solver_cfg 为刷新与恢复时的原始配置，位 24 表示 solver 配置。valid、issued、complete 按 CN0、SH0、SN0、MC0、MC4、SH5 排列，每组低位 sleep、高位 wake。只把相同命令上的状态位上升作为新证据。通知可能来自回滚，缺行可能因锁竞争。`K70PDCWake` 的 pending 是上级中断瞬时状态，负数为查询错误，零也可能是中断已处理。
 - `K70TimerPending` 中 offsets=1 时对比 real_delta_ns 和 boot_delta_ns。相等表示实时时钟相对单调时钟的偏移增量可由累计睡眠解释。差值还可能包含校时或采样误差。repeat=1 表示上次取消仍待消费，不计算实时时钟偏移差。结合激活 tick 和最后一次 flush 判断时序。
 
