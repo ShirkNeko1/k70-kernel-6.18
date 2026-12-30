@@ -118,6 +118,9 @@ struct rsc_ver {
  * @dev:                RSC device.
  */
 struct rsc_drv {
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
+	void __iomem *vermeer_complete;
+#endif
 #ifdef CONFIG_QCOM_DCVS_FP
 	u32 vermeer_fast_slot;
 #endif

@@ -12,6 +12,7 @@ struct resource;
 struct qmp;
 struct vermeer_votes;
 void vermeer_pd_boundary(const char *phase);
+void vermeer_freqsync(struct vermeer_votes *v, bool acquired);
 void vermeer_ddr_boundary(struct vermeer_votes *v, const char *phase);
 void vermeer_snapshot_votes(struct vermeer_votes *v, bool resume);
 struct vermeer_votes *

@@ -135,6 +135,26 @@ K70Slot: seq=1 bcm=MC0 wake=0 enabled=1/1 expected=0x50000 addr=0x50000/0x50000 
                                    ('dirty=0 ret=0','dirty=0 ret=-1','unverified')]:
             self.assertIn(expected, next(slot_evidence(block.replace(old, new))))
 
+    def test_channel_evidence(self):
+        from suspend_votes import channel_evidence
+        block = """K70TCSClock: seq=4 paired=1 entry=1 flush=2 exit=5 post=6
+K70TCS: seq=4 dirty=0 ret=0
+K70RSCComplete: seq=4 flush=1 psci=3 exit=1 ret=0"""
+        result = ' '.join(channel_evidence(block))
+        self.assertIn('sleep=completion_edge', result)
+        self.assertIn('wake=no_new_evidence', result)
+        self.assertNotIn('completion_edge', ' '.join(channel_evidence(block.replace('psci=3', 'psci=-1'))))
+        for bad in [block + '\n' + block.splitlines()[-1], block.replace('paired=1', 'paired=0'),
+                    block.replace('ret=0', 'ret=-1'), block.replace('exit=1', 'exit=-1')]:
+            self.assertEqual(list(channel_evidence(bad)), ['  rsc_channel=unpaired'])
+
+    def test_resume_context(self):
+        from suspend_votes import wake_context
+        rows = ['K70DDRSync: seq=1 ret=-110', 'K70TimerPending: id=3 gen=1 unknown',
+                'K70RSCComplete: seq=4 flush=0 psci=-1 exit=3 ret=0',
+                'K70PSCIStats: cpu=6 core=1 shallow=0 deep=1 other=0 runtime_cluster=0']
+        self.assertCountEqual([line.strip() for line in wake_context('\n'.join(rows))], rows)
+
     def test_alarm_cookie(self):
         from suspend_votes import wake_context
         block = """K70Alarm: ms=12 delta_us=40 type=1 source=timerfd cookie=2 setter=22 uid=1000 reject=1

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include <linux/init.h>
 #include <linux/irq.h>
+#include <linux/irqdomain.h>
+#include <linux/of_irq.h>
 #include <linux/percpu.h>
 #include <clocksource/arm_arch_timer.h>
 #include <linux/of.h>
@@ -69,26 +71,60 @@ static void vermeer_attempt(void)
 /* SM8550 cluster states in vermeer.dts. Observe the actual PSCI request,
  * including shallow cluster fallback. Never print in the idle callback.
  */
-static DEFINE_PER_CPU(u64, cluster_entry);
+struct cluster_stats {
+	u64 begin;
+	atomic_t core, shallow, deep, other, runtime;
+};
+static DEFINE_PER_CPU(struct cluster_stats, cluster_stats);
 
 static void vermeer_cluster_enter(void *unused, unsigned int cpu, unsigned int state,
 				  bool s2idle)
 {
-	if (s2idle && (state == 0x41000044 || state == 0x4100c344))
-		this_cpu_write(cluster_entry, arch_timer_read_counter());
+	if (s2idle || pm_suspend_target_state == PM_SUSPEND_TO_IDLE)
+		this_cpu_write(cluster_stats.begin, arch_timer_read_counter());
 }
 
 static void vermeer_cluster_exit(void *unused, unsigned int cpu, unsigned int state,
 				 bool s2idle)
 {
-	u64 start;
+	struct cluster_stats *st = this_cpu_ptr(&cluster_stats);
+	u64 start = st->begin;
 
-	if (!s2idle || (state != 0x41000044 && state != 0x4100c344))
+	if (!start)
 		return;
-	start = this_cpu_read(cluster_entry);
-	this_cpu_write(cluster_entry, 0);
-	if (start)
+	st->begin = 0;
+	if (!s2idle) {
+		if (state == 0x41000044 || state == 0x4100c344)
+			atomic_inc(&st->runtime);
+		return;
+	}
+	if (state == 0x41000044 || state == 0x4100c344) {
 		vermeer_psci_return(cpu, state, start, arch_timer_read_counter());
+		atomic_inc(state == 0x41000044 ? &st->shallow : &st->deep);
+	} else {
+		atomic_inc(state == 0x40000004 ? &st->core : &st->other);
+	}
+}
+
+/* Count returns independently of cache_lock and the final flush pairing.
+ * The tracepoint does not supply firmware success or residency.
+ */
+static void vermeer_cluster_stats(bool report)
+{
+	unsigned int cpu;
+
+	for_each_possible_cpu(cpu) {
+		struct cluster_stats *st = per_cpu_ptr(&cluster_stats, cpu);
+		int core = atomic_xchg(&st->core, 0);
+		int shallow = atomic_xchg(&st->shallow, 0);
+		int deep = atomic_xchg(&st->deep, 0);
+		int other = atomic_xchg(&st->other, 0);
+		int runtime = atomic_xchg(&st->runtime, 0);
+
+		if (report && (core || shallow || deep || other || runtime))
+			pr_info("K70PSCIStats: cpu=%u core=%d shallow=%d deep=%d other=%d runtime_cluster=%d\n",
+				cpu, core, shallow, deep, other, runtime);
+	}
 }
 
 static void __init vermeer_cluster_init(void)
@@ -106,6 +142,7 @@ static void __init vermeer_cluster_init(void)
 }
 #else
 static inline void vermeer_cluster_init(void) {}
+static inline void vermeer_cluster_stats(bool report) {}
 #endif
 
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_IRQ_DOMAIN_HIERARCHY)
@@ -116,19 +153,39 @@ static void vermeer_wake_route(void)
 {
 	unsigned int irq = pm_wakeup_irq();
 	struct irq_data *d;
+	struct device_node *arb = NULL;
 	int pin = -1;
 
 	rcu_read_lock();
 	for (d = irq ? irq_get_irq_data(irq) : NULL; d; d = d->parent_data) {
 		struct irq_chip *chip = irq_data_get_irq_chip(d);
 
-		if (chip && chip->name && !strcmp(chip->name, "PDC")) {
+		if (!chip || !chip->name)
+			continue;
+		if (d->domain && !strcmp(chip->name, "pmic_arb")) {
+			arb = of_node_get(irq_domain_get_of_node(d->domain));
+			break;
+		}
+		if (!strcmp(chip->name, "PDC")) {
 			pin = d->hwirq;
 			break;
 		}
 	}
 	rcu_read_unlock();
-	pr_info("K70WakeRoute: irq=%u pdc_pin=%d\n", irq, pin);
+	/* SPMI uses a chained handler, not irq_data.parent_data. */
+	if (arb) {
+		struct of_phandle_args args;
+		int idx = of_property_match_string(arb, "interrupt-names", "periph_irq");
+
+		if (idx >= 0 && !of_irq_parse_one(arb, idx, &args)) {
+			if (args.args_count == 2 &&
+			    of_device_is_compatible(args.np, "qcom,sm8550-pdc"))
+				pin = args.args[0];
+			of_node_put(args.np);
+		}
+		of_node_put(arb);
+	}
+	pr_info("K70WakeRoute: irq=%u pdc_pin=%d spmi=%d\n", irq, pin, !!arb);
 }
 #else
 static inline void vermeer_wake_route(void) {}
@@ -154,11 +211,13 @@ static int vermeer_prepare_late(void)
 	vermeer_cn0_s2idle(true);
 	vermeer_xo_s2idle(true);
 	vermeer_dsp_s2idle(true);
+	vermeer_cluster_stats(false);
 	return 0;
 }
 
 static void vermeer_restore_early(void)
 {
+	vermeer_cluster_stats(true);
 	vermeer_wake_route();
 	vermeer_dsp_s2idle(false);
 	vermeer_xo_s2idle(false);

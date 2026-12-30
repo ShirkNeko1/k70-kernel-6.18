@@ -1184,6 +1184,16 @@ static int rpmh_rsc_probe(struct platform_device *pdev)
 	else
 		drv->regs = rpmh_rsc_reg_offset_ver_2_7;
 
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
+	if (drv->ver.major == 3 && drv->id == 2 &&
+	    of_machine_is_compatible("xiaomi,vermeer")) {
+		struct resource *res = platform_get_resource_byname(pdev, IORESOURCE_MEM, drv_id);
+
+		/* Kalama 5.15 RSC_DRV_CHN_TCS_COMPLETE. Never clear sticky bits. */
+		if (res && res->start == 0x17a20000 && resource_size(res) >= 0x498)
+			drv->vermeer_complete = drv->base + 0x494;
+	}
+#endif
 	ret = rpmh_probe_tcs_config(pdev, drv);
 	if (ret)
 		return ret;

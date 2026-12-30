@@ -158,6 +158,29 @@ def machine_clock(block):
         return seq, a, b, c, d
 
 
+def channel_evidence(block):
+    """Only compare channel 0 inside the final verified machine window."""
+    if 'K70RSCComplete:' not in block:
+        return
+    clock = machine_clock(block)
+    if not clock:
+        yield '  rsc_channel=unpaired'
+        return
+    seq = clock[0]
+    prefix = f'K70RSCComplete: seq={seq} '
+    rows = re.findall(prefix + r'flush=([0-3]) psci=(-1|[0-3]) exit=([0-3]) ret=0\b', block)
+    if block.count(prefix) != 1 or len(rows) != 1:
+        yield '  rsc_channel=unpaired'
+        return
+    initial, psci, end = map(int, rows[0])
+    rising = end & ~initial
+    if psci >= 0:
+        rising |= psci & ~initial
+    for bit, label in ((2, 'sleep'), (1, 'wake')):
+        status = 'completion_edge' if rising & bit else 'no_new_evidence'
+        yield f'  rsc_channel=0 seq={seq} {label}={status}'
+
+
 def psci_evidence(block):
     """Correlate the last RSC flush and the return before genpd resume."""
     if 'K70PSCI:' not in block:
@@ -263,7 +286,8 @@ def slot_evidence(block):
 
 def wake_context(block):
     for tag in ('K70PCIeClk', 'K70TCSExec', 'K70WakeRoute', 'K70AOP',
-                'K70Alarm', 'K70Timer', 'K70Touch', 'K70LinkFail', 'K70AOSSClients'):
+                'K70AOPSync', 'K70DDRSync', 'K70DDRSyncLPM', 'K70PSCIStats', 'K70PSCIRetry',
+                'K70RSCComplete', 'K70TimerPending', 'K70Alarm', 'K70Timer', 'K70Touch', 'K70LinkFail', 'K70AOSSClients'):
         for line in re.findall(tag + r': [^\n]+', block):
             yield '  ' + line
     for cookie in set(re.findall(r'K70Alarm: .*?source=timerfd cookie=([1-9]\d*) ', block)):
@@ -300,6 +324,7 @@ def summarize(block):
     for match in WIFI.finditer(block):
         yield match[0]
     yield from interval_evidence(block)
+    yield from channel_evidence(block)
     yield from slot_evidence(block)
     yield from wake_context(block)
     yield from display_steps(block)

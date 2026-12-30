@@ -8,6 +8,9 @@ ifeq ($(CONFIG_DRM_MSM)$(CONFIG_DRM_MSM_KMS)$(CONFIG_DRM_CLIENT)$(CONFIG_FONT_8x
 obj-y += bootscreen.o
 endif
 obj-$(CONFIG_XIAOMI_VERMEER_DEBUG) += debug.o
+ifeq ($(CONFIG_TIMERFD)$(CONFIG_TRACEPOINTS)$(CONFIG_PM_SLEEP),yyy)
+obj-$(CONFIG_XIAOMI_VERMEER_DEBUG) += timerfd.o
+endif
 ifeq ($(CONFIG_XIAOMI_VERMEER_DCVS),y)
 obj-$(CONFIG_XIAOMI_VERMEER_DEBUG) += dcvs-debug.o
 endif

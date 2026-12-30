@@ -4,6 +4,11 @@
 
 这里按 Git 历史从新到旧索引修改过根目录中文指南的提交。日期取自提交作者。排查时先搜索错误原文或组件名，再用提交号查看当时的文档和实现。旧命令、默认值和实机结果只适用于相应版本。
 
+## 未提交 · AOP 恢复同步及睡眠序列取证
+
+- 对照 MiCode 5.15 `7fad87dc178d` 的 `soc_sleep_stats.c`。原有待机采样只查 DRV 投票，DDR freqsync 依赖手动读取 debugfs。保留同步前被动读数，增加恢复后有间隔的同步、表布局复核和独立计数回读。
+- 按同版本 `rpmh-rsc.c` 的 v3 偏移只读通道完成位。补充各次重试的 PSCI 记录、按 CPU 独立统计及 SPMI 级联解析。通过现有 timerfd 和唤醒源跟踪点关联激活来源。未改 PCIe 时钟交接、Wi-Fi 唤醒、定时器或 BCM 投票策略。硬件执行与统计刷新待新实机日志核实。
+
 ## 未提交 · EROFS 打包日志
 
 - 核对 [erofs-utils 1.9 的 libzstd 初始化](https://github.com/erofs/erofs-utils/blob/v1.9/lib/compressor_libzstd.c)，fitblk 和未对齐压缩提示不受 `-E48bit` 控制。成功打包后仅过滤两条固定提示，保留原有 Zstd 级别、压缩簇、ram15 容量限制及校验。

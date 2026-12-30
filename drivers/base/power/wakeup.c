@@ -26,6 +26,7 @@
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
 #define CREATE_TRACE_POINTS
 #include <trace/events/vermeer_timerfd_ws.h>
+#include <linux/vermeer_diag.h>
 #undef CREATE_TRACE_POINTS
 #endif
 
@@ -865,6 +866,10 @@ void pm_get_active_wakeup_sources(char *pending_wakeup_source, size_t max)
 	srcuidx = srcu_read_lock(&wakeup_srcu);
 	list_for_each_entry_rcu_locked(ws, &wakeup_sources, entry) {
 		if (ws->active && len < max) {
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_TIMERFD) && defined(CONFIG_TRACEPOINTS)
+			if (!strcmp(ws->name, "[timerfd]"))
+				vermeer_timerfd_pending(ws->id, READ_ONCE(ws->active_count));
+#endif
 			if (!active)
 				len += scnprintf(pending_wakeup_source, max,
 						"Pending Wakeup Sources: ");

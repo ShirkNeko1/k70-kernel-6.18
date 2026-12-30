@@ -6,6 +6,7 @@
 #include <linux/types.h>
 
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_TIMERFD)
+void vermeer_timerfd_pending(int id, unsigned long gen);
 struct alarm;
 u64 vermeer_alarm_owner(struct alarm *alarm, int *setter, u32 *uid);
 #endif

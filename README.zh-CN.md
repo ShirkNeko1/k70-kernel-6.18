@@ -363,8 +363,11 @@ QCRIL 构造日志使用带日期、PID 和 TID 的 logcat threadtime 格式，�
 调试版可在同轮日志中检查以下记录，配合 `vendor/xiaomi/vermeer/scripts/suspend_votes.py` 解析。
 
 - `K70PSCI` 在集群 PSCI 调用返回后、genpd 恢复前读取同次 flush 的槽。状态 `0x41000044` 和 `0x4100c344` 对应 DT 中的两级集群请求。按 CN0、SH0、SN0、MC0、MC4、SH5 顺序，每项占两位，低位睡眠、高位唤醒。仅解读 valid 中有效位的 issued、complete 新变化。锁繁忙、无新 flush 或时序不匹配时可以没有记录。调用时长不能当作硬件驻留。
-- `K70WakeRoute` 记录首次唤醒 IRQ 及其 PDC 父中断号，-1 表示未找到该路由。路由存在不能证明 PDC 睡眠序列完成。
-- `K70AOP` 的 valid 为 1 时，count_up 和 reset_or_wrap 的位 0、1、2 分别对应 AOSD、CXSD 和 DDR。ddr_changed 是 DDR 表变化的行掩码。被动快照无变化时，在清醒状态核对原有 `K70FreqSync` 的 QMP 结果和同步后驻留，避免将未更新的统计判成未休眠。
+- `K70PSCIStats` 按 CPU 统计 s2idle 域空闲调用返回次数，core 为单核请求，shallow 和 deep 为两级集群请求，runtime_cluster 单列同期非 s2idle 的集群返回。跟踪点不提供固件返回码。`K70PSCIRetry` 保留最近八次 flush 中成功配对的样本，最后一次可能与 `K70PSCI` 重复。
+- `K70RSCComplete` 读取 Vermeer APPS DRV2 v3 的通道 0 完成位。按同一 `K70Retry` 的 seq、open=1、ret=0 和有效 done 核对 flush、psci、exit。-1 表示缺样，位 1 为睡眠，位 0 为唤醒。只有从 0 到 1 的变化支持相应阶段在本次窗口完成。驱动不清位，连续置位或全零均无法判定。
+- `K70WakeRoute` 记录首次唤醒 IRQ 及 PDC 引脚。spmi=1 表示沿 PMIC 仲裁器的 periph_irq 解析级联路由，-1 表示未找到引脚。路由存在不能证明 PDC 睡眠序列完成。
+- `K70TimerPending` 将仍活跃的 [timerfd] 唤醒源 ID、激活代次与同步 epoll 通知关联。用 cookie 对照 `K70Timer`，用同次启动的进程表查 setter。age_ms 是激活至采样的时长，canceled=1 表示时钟变更通知。碰撞、非同步激活或过期记录显示 unknown。日志限速，缺行不能排除定时器参与。
+- `K70AOP` 的 valid 为 1 时，count_up 和 reset_or_wrap 的位 0、1、2 分别对应 AOSD、CXSD 和 DDR。ddr_changed 是 DDR 表变化的行掩码。调试版在累计挂起时间至少一秒且 DRV 查询成功的恢复周期，于 PM_POST_SUSPEND 尝试一次 DDR freqsync。成功后至少间隔 30 秒，失败后退避 300 秒，debugfs 同步忙时跳过。没有定时唤醒。用 `K70DDRSync` 的 counts、durations 行掩码和 `K70DDRSyncLPM` 观察同步前后变化，empty 标出计数为零的有效频率行。用 `K70AOPSync` 与同轮 early 和 post_suspend 比较独立的三条记录。ret=0 不能证明统计更新。被动快照无变化时，在清醒状态核对原有 `K70FreqSync` 的 QMP 结果和同步后驻留，避免将未更新的统计判成未休眠。
 
 分析 RPMh 执行证据时，保留 K70TCSClock、K70SlotExit、K70DDRTable、K70Slot、K70TCS、K70Vote、K70Boundary 和 K70XO。用 suspend_votes.py 核对命令槽状态是否变化。定位熄屏唤醒还需 K70Timer、K70Alarm、K70Touch、K70LinkFail 及完整的 PM 入口和出口。
 

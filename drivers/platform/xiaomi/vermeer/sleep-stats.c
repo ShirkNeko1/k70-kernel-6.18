@@ -154,7 +154,9 @@ struct vermeer_votes {
 	struct qmp *qmp;
 	struct mutex lock;
 	u32 seq;
-	bool pending;
+	bool pending, sync_due;
+	s64 sleep_base;
+	u64 next_sync;
 	u32 records[3 * RECORD_SIZE / 4], rows[20][4];
 	int saved_off;
 	u32 saved_seq;
@@ -175,6 +177,115 @@ static int vote_offset(void __iomem *base)
 	if (off > MSG_SIZE - DRV_COUNT * sizeof(u32))
 		return -EINVAL;
 	return off;
+}
+
+/* The ACK debugfs read and the PM notifier share the same AOP transaction.
+ * A transport ACK alone says nothing about the freshness of MSG RAM.
+ */
+struct vermeer_ddr_row {
+	u32 name, count;
+	u64 ticks;
+};
+
+static int vermeer_read_ddr(struct vermeer_votes *v, struct vermeer_ddr_row *rows,
+			    int off)
+{
+	unsigned int i, modes = (off - 0xc0) / 16;
+
+	for (i = 0; i < modes; i++) {
+		void __iomem *p = v->base + 0xc0 + i * 16;
+
+		rows[i].name = readl(p);
+		rows[i].count = readl(p + 4);
+		rows[i].ticks = readq(p + 8);
+	}
+	return vote_offset(v->base) == off ? 0 : -EAGAIN;
+}
+
+/* These counters are independent of the DDR table. Compare them with
+ * K70Boundary and K70AOSS(post_suspend) to catch a delayed publication.
+ */
+static void vermeer_synced_counts(struct vermeer_votes *v)
+{
+	void __iomem *p = v->base + 0x48;
+
+	if (msg_offset(readl(v->base + 4)) != 0x48 ||
+	    readl(p) != 0x64736f61 || readl(p + RECORD_SIZE) != 0x64737863 ||
+	    (readl(p + 2 * RECORD_SIZE) & 0xffffff) != 0x726464)
+		return;
+	pr_info("K70AOPSync: seq=%u aosd=%u cxsd=%u ddr=%u\n", v->seq,
+		readl(p + 4), readl(p + RECORD_SIZE + 4), readl(p + 2 * RECORD_SIZE + 4));
+}
+
+/* Called after devices and IRQs have resumed. Never block suspend entry,
+ * request an extra wakeup or resubmit a failed mailbox request in a loop.
+ */
+void vermeer_freqsync(struct vermeer_votes *v, bool acquired)
+{
+	struct vermeer_ddr_row before[20], after[20];
+	u64 now, start, freq = 0, lpm = 0;
+	u32 counts = 0, durations = 0, empty = 0;
+	int i, off, ret, modes;
+
+	if (!v || !v->sync_due)
+		return;
+	v->sync_due = false;
+	/* Consume this cycle even if a debugfs reader owns the mailbox. */
+	if (!acquired)
+		return;
+	now = ktime_get_boottime_ns();
+	if (now < v->next_sync)
+		return;
+	guard(mutex)(&v->lock);
+	off = vote_offset(v->base);
+	if (off < 0) {
+		ret = off;
+		goto failed;
+	}
+	modes = (off - 0xc0) / 16;
+	ret = vermeer_read_ddr(v, before, off);
+	if (ret)
+		goto failed;
+	start = arch_timer_read_counter();
+	ret = qmp_send(v->qmp, "{class: ddr, action: freqsync}");
+	if (ret)
+		goto failed;
+	ret = vermeer_read_ddr(v, after, off);
+	if (ret)
+		goto failed;
+	for (i = 0; i < modes; i++) {
+		u32 type = (after[i].name >> 8) & 0xff;
+
+		if (before[i].name != after[i].name) {
+			ret = -EAGAIN;
+			goto failed;
+		}
+		if (before[i].count != after[i].count)
+			counts |= BIT(i);
+		if (before[i].ticks != after[i].ticks)
+			durations |= BIT(i);
+		if (type == 1 && after[i].name >> 16) {
+			freq += after[i].ticks;
+			if (!after[i].count)
+				empty |= BIT(i);
+		} else if (!type) {
+			lpm += after[i].ticks;
+		}
+	}
+	for (i = 0; i < modes; i++)
+		if (!(after[i].name & 0xff00))
+			pr_info("K70DDRSyncLPM: seq=%u row=%d name=%#x count=%u/%u ticks=%llu/%llu\n",
+				v->seq, i, after[i].name, before[i].count, after[i].count,
+				before[i].ticks, after[i].ticks);
+	vermeer_synced_counts(v);
+	v->next_sync = now + 30ULL * NSEC_PER_SEC;
+	pr_info("K70DDRSync: seq=%u ret=0 modes=%d counts=%#x durations=%#x empty=%#x lpm=%llu freq=%llu start=%llu end=%llu\n",
+		v->seq, modes, counts, durations, empty, lpm, freq, start,
+		arch_timer_read_counter());
+	return;
+failed:
+	v->next_sync = now + 300ULL * NSEC_PER_SEC;
+	pr_info("K70DDRSync: seq=%u ret=%d\n", v->seq, ret);
 }
 
 static int read_votes(struct vermeer_votes *v, u32 *words, const char *phase)
@@ -243,8 +354,16 @@ void vermeer_snapshot_votes(struct vermeer_votes *v, bool resume)
 
 	if (resume && !v->pending)
 		return;
-	if (!resume)
+	if (!resume) {
 		v->seq++;
+		v->sync_due = false;
+		v->sleep_base = ktime_mono_to_any(0, TK_OFFS_BOOT);
+	} else {
+		s64 slept = ktime_mono_to_any(0, TK_OFFS_BOOT);
+
+		/* Skip early aborts, including time spent awake in callbacks. */
+		v->sync_due = slept - v->sleep_base >= NSEC_PER_SEC;
+	}
 	v->pending = !resume;
 #if defined(CONFIG_INET) && defined(CONFIG_TRACEPOINTS)
 	/* jiffies excludes suspended time. Bound both the window and log volume. */
@@ -262,6 +381,7 @@ void vermeer_snapshot_votes(struct vermeer_votes *v, bool resume)
 	off = read_votes(v, words, phase);
 	end = arch_timer_read_counter();
 	if (off < 0) {
+		v->sync_due = false;
 		pr_info("K70DRV: seq=%u phase=%s counter=%llu ticks=%llu err=%d\n",
 			v->seq, phase, end, end - start, off);
 		return;
@@ -279,10 +399,11 @@ vermeer_sleep_debugfs(struct device *dev, struct dentry *root, void __iomem *bas
 {
 	struct vermeer_votes *v;
 
-	if (IS_ERR_OR_NULL(root) || !of_machine_is_compatible("xiaomi,vermeer") ||
+	if (!of_machine_is_compatible("xiaomi,vermeer") ||
 	    res->start != MSG_BASE || resource_size(res) < MSG_SIZE)
 		return NULL;
-	debugfs_create_file("vermeer_sleep", 0400, root, base, &vermeer_sleep_fops);
+	if (!IS_ERR_OR_NULL(root))
+		debugfs_create_file("vermeer_sleep", 0400, root, base, &vermeer_sleep_fops);
 	if (IS_ERR_OR_NULL(qmp))
 		return NULL;
 	v = devm_kzalloc(dev, sizeof(*v), GFP_KERNEL);
@@ -291,7 +412,8 @@ vermeer_sleep_debugfs(struct device *dev, struct dentry *root, void __iomem *bas
 	v->base = base;
 	v->qmp = qmp;
 	mutex_init(&v->lock);
-	debugfs_create_file("drvs_ddr_votes", 0400, root, v, &vermeer_votes_fops);
+	if (!IS_ERR_OR_NULL(root))
+		debugfs_create_file("drvs_ddr_votes", 0400, root, v, &vermeer_votes_fops);
 	return v;
 }
 

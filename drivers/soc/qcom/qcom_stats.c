@@ -9,6 +9,7 @@
 #include <linux/device.h>
 #include <linux/io.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/seq_file.h>
@@ -231,6 +232,10 @@ static void qcom_ddr_stats_print(struct seq_file *s, struct ddr_stats_entry *dat
 	}
 }
 
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_STATS)
+static DEFINE_MUTEX(vermeer_freq_lock);
+#endif
+
 static int qcom_ddr_stats_show(struct seq_file *s, void *d)
 {
 	struct ddr_stats_entry data[DDR_STATS_MAX_NUM_MODES];
@@ -248,7 +253,7 @@ static int qcom_ddr_stats_show(struct seq_file *s, void *d)
 		return -EINVAL;
 
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_STATS)
-	/* Observe only the existing debugfs sync. Never send one from suspend. */
+	guard(mutex)(&vermeer_freq_lock);
 	if (observe) {
 		memcpy_fromio(prior, reg + DDR_STATS_ENTRY_START_ADDR, sizeof(*prior) * entry_count);
 		start = arch_timer_read_counter();
@@ -479,6 +484,15 @@ static int k70_stats_pm_notify(struct notifier_block *nb,
 		vermeer_lpass_finish();
 #endif
 		k70_dump_rpmh_sleep_votes();
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_STATS)
+		if (k70_soc_stats && k70_soc_stats->votes) {
+			bool acquired = mutex_trylock(&vermeer_freq_lock);
+
+			vermeer_freqsync(k70_soc_stats->votes, acquired);
+			if (acquired)
+				mutex_unlock(&vermeer_freq_lock);
+		}
+#endif
 		if (k70_syscore_ran) {
 			k70_syscore_ran = 0;
 			pr_info("K70PD_SUSP: %s\n", k70_pd_susp_buf);

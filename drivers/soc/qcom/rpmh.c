@@ -6,6 +6,7 @@
 #include <linux/atomic.h>
 #include <linux/bug.h>
 #include <linux/interrupt.h>
+#include <linux/io.h>
 #include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/list.h>
@@ -197,7 +198,16 @@ static struct vermeer_tcs_status {
 	unsigned int tagged;
 } last_tcs;
 
+/* Channel 0 completion bits are wake (0) and sleep (1). */
+static int vermeer_channel(struct rpmh_ctrlr *ctrlr)
+{
+	void __iomem *reg = ctrlr_to_drv(ctrlr)->vermeer_complete;
+
+	return reg ? (int)(readl_relaxed(reg) & 3) : -1;
+}
+
 struct vermeer_slot_set {
+	int channel;
 	struct vermeer_slot values[ARRAY_SIZE(fabric_names)][2];
 };
 static struct vermeer_slot_set sleep_entry, machine_exit;
@@ -206,9 +216,18 @@ static int entry_seq, exit_seq;
 static bool machine_open;
 
 /* cache_lock protects the retry history. Drain only from the PM reporter. */
+struct vermeer_psci_sample {
+	u64 begin, end;
+	u32 state, valid, issued, complete;
+	int channel;
+	unsigned int cpu;
+	int seq;
+};
+
 struct vermeer_flush {
+	struct vermeer_psci_sample sample;
 	u64 tick, done;
-	int seq, base, result;
+	int seq, base, result, channel, exit_channel;
 	u32 status;
 	bool dirty, open, from_pd;
 	unsigned int cpu;
@@ -221,6 +240,7 @@ static void vermeer_sample_set(struct rpmh_ctrlr *ctrlr, struct vermeer_slot_set
 	unsigned int i, j;
 
 	memset(set, 0, sizeof(*set));
+	set->channel = vermeer_channel(ctrlr);
 	if (last_tcs.result || !vermeer_mc_addr)
 		return;
 	for (i = 0; i < ARRAY_SIZE(fabric_names); i++) {
@@ -250,12 +270,6 @@ static bool vermeer_same_command(const struct vermeer_slot *a,
 /* Sample before genpd resume can reuse sleep/wake slots. Never wait on
  * a competing flush. Bits 2*i and 2*i+1 are sleep/wake for fabric_names[i].
  */
-struct vermeer_psci_sample {
-	u64 begin, end;
-	u32 state, valid, issued, complete;
-	unsigned int cpu;
-	int seq;
-};
 static struct vermeer_psci_sample psci_edge;
 
 void vermeer_psci_return(unsigned int cpu, u32 state, u64 begin, u64 end)
@@ -295,7 +309,14 @@ void vermeer_psci_return(unsigned int cpu, u32 state, u64 begin, u64 end)
 				edge.complete |= bit;
 		}
 	}
+	edge.channel = vermeer_channel(ctrlr);
 	psci_edge = edge;
+	if (retry_count) {
+		struct vermeer_flush *f = &retries[(retry_head - 1) % ARRAY_SIZE(retries)];
+
+		if (f->seq == edge.seq)
+			f->sample = edge;
+	}
 out:
 	spin_unlock_irqrestore(&ctrlr->cache_lock, flags);
 }
@@ -305,7 +326,7 @@ static noinline void vermeer_report_slots(struct rpmh_ctrlr *ctrlr, int seq)
 {
 	/* Keep the three PM_POST_SUSPEND snapshots off the kernel stack. */
 	static struct vermeer_slot_set before, after, edge;
-	struct vermeer_flush log[ARRAY_SIZE(retries)];
+	static struct vermeer_flush log[ARRAY_SIZE(retries)];
 	struct vermeer_psci_sample psci;
 	unsigned int count, lost;
 	u64 start, flush, end, post;
@@ -339,6 +360,18 @@ static noinline void vermeer_report_slots(struct rpmh_ctrlr *ctrlr, int seq)
 			log[i].result, log[i].tick, log[i].done, log[i].status, i ? 0 : lost,
 			log[i].from_pd ? "genpd" : "cpu_pm", log[i].cpu,
 			dev_name(ctrlr_to_drv(ctrlr)->dev));
+	for (i = 0; i < count; i++) {
+		const struct vermeer_psci_sample *p = &log[i].sample;
+
+		if (log[i].channel >= 0)
+			pr_info("K70RSCComplete: seq=%d flush=%d psci=%d exit=%d ret=%d\n",
+				log[i].seq, log[i].channel, p->begin ? p->channel : -1,
+				log[i].exit_channel, log[i].result);
+		if (p->begin)
+			pr_info("K70PSCIRetry: seq=%d cpu=%u state=%#x begin=%llu end=%llu valid=%#x issued=%#x complete=%#x\n",
+				p->seq, p->cpu, p->state, p->begin, p->end,
+				p->valid, p->issued, p->complete);
+	}
 	pr_info("K70TCSClock: seq=%d paired=%d entry=%llu flush=%llu exit=%llu post=%llu\n",
 		seq, paired, start, flush, end, post);
 	if (paired && psci.seq == seq && psci.begin >= flush && psci.end <= end)
@@ -518,6 +551,8 @@ void vermeer_mc_window(bool entering)
 			vermeer_sample_set(ctrlr, &machine_exit);
 			exit_seq = seq;
 			retries[(retry_head - 1) % ARRAY_SIZE(retries)].done = exit_tick;
+			retries[(retry_head - 1) % ARRAY_SIZE(retries)].exit_channel =
+				machine_exit.channel;
 		}
 	}
 #endif
@@ -1227,6 +1262,7 @@ exit:
 			unsigned int n;
 
 			*f = (struct vermeer_flush) {
+				.channel = sleep_entry.channel, .exit_channel = -1,
 				.tick = flush_tick, .seq = atomic_read(&k70_susp_flush_cnt),
 				.base = entry_seq, .open = machine_open,
 				.from_pd = from_pd, .cpu = raw_smp_processor_id(),

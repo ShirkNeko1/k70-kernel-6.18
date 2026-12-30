@@ -982,6 +982,50 @@ ddr_mhz=200 cp=1 count=1 ticks=100
                 self.assertEqual('ACK snapshot' in r.stdout, available)
                 self.assertEqual('ddr_stats rc=0' in r.stdout, available)
 
+    def test_timer_source_generation(self):
+        src = (ROOT / 'drivers/platform/xiaomi/vermeer/timerfd.c').read_text()
+        self.execute(r"""
+#include <stdio.h>
+#include <string.h>
+typedef int pid_t;
+typedef unsigned long long u64;
+typedef long long s64;
+#define DEFINE_PER_CPU(type, name) type name
+#define DEFINE_RAW_SPINLOCK(name) int name
+#define this_cpu_ptr(p) (p)
+#define raw_spin_lock_irqsave(l,f) ((void)(l), (f)=0)
+#define raw_spin_unlock_irqrestore(l,f) ((void)(f))
+#define ARRAY_SIZE(a) (sizeof(a)/sizeof(*(a)))
+#define pm_suspend_target_state 1
+#define PM_SUSPEND_TO_IDLE 1
+#define ktime_get_boottime_ns() 10000000ULL
+#define div_u64(a,b) ((a)/(b))
+#define NSEC_PER_MSEC 1000000
+static char line[256];
+#define pr_info_ratelimited(...) snprintf(line, sizeof(line), __VA_ARGS__)
+""" + src[src.index('struct timer_origin {'):src.index('static int __init')] + r"""
+int main(void) {
+    timer_event(NULL, "fire", 17, 1, 11, 12, 7, 0, 0);
+    timer_source_event(NULL, 9, true, 3);
+    timer_event(NULL, "notified", 17, 1, 11, 12, 7, 0, 0);
+    vermeer_timerfd_pending(9, 3);
+    assert(strstr(line, "cookie=17 clock=1 creator=11 setter=12 fd=7 canceled=0"));
+    vermeer_timerfd_pending(9, 4);
+    assert(strstr(line, "unknown"));
+    timer_source_event(NULL, 9, false, 3);
+    vermeer_timerfd_pending(9, 3);
+    assert(strstr(line, "unknown"));
+    timer_event(NULL, "clock_change", 18, 0, 11, 12, 7, 0, 0);
+    timer_source_event(NULL, 9, true, 4);
+    vermeer_timerfd_pending(9, 4);
+    assert(strstr(line, "canceled=1"));
+    timer_source_event(NULL, 137, true, 4);
+    vermeer_timerfd_pending(9, 4);
+    assert(strstr(line, "unknown"));
+    return 0;
+}
+""")
+
     def test_drv_votes(self):
         src = (ROOT / 'drivers/platform/xiaomi/vermeer/sleep-stats.c').read_text()
         self.execute(r"""
@@ -999,7 +1043,14 @@ static char output[2048];
 #define BIT(i) (1u << (i))
 #define pr_info(...) seq_printf(NULL, __VA_ARGS__)
 static u32 mem[256];
-static int calls, error, change, words;
+typedef unsigned long long u64;
+typedef long long s64;
+static u64 mock_time;
+#define NSEC_PER_SEC 1000000000LL
+#define ktime_get_boottime_ns() mock_time
+#define ktime_mono_to_any(mono, offs) mock_time
+static u64 readq(void *p) { u64 v; memcpy(&v, p, 8); return v; }
+static int calls, error, change, words, syncs;
 static u32 readl(void *p) {
     assert((uintptr_t)p - (uintptr_t)mem <= sizeof(mem)-4);
     if ((u32 *)p >= mem + 0x1f0/4)
@@ -1007,6 +1058,12 @@ static u32 readl(void *p) {
     return *(u32 *)p;
 }
 static int qmp_send(void *qmp, const char *msg) {
+    if (!strcmp(msg, "{class: ddr, action: freqsync}")) {
+        syncs++;
+        mem[0xc8/4]++;
+        mem[0xbc/4] += change;
+        return error;
+    }
     assert(!strcmp(msg, "{class: ddr, res: drvs_ddr_votes}"));
     calls++;
     mem[0xbc/4] += change;
@@ -1061,6 +1118,36 @@ int main(void) {
     assert(strstr(output, "err=-110") && !strstr(output, "words="));
     vermeer_snapshot_votes(&v, true);
     assert(calls == 5);
+    vermeer_freqsync(&v, true);
+    assert(!syncs);
+    v.sync_due = true;
+    vermeer_freqsync(&v, false);
+    assert(!v.sync_due && !syncs);
+    output[0] = 0;
+    error = 0;
+    mem[0xbc/4] = 2;
+    mem[0xd0/4] = 0x10100;
+    mem[1] = 0xf0048;
+    mem[0x48/4] = 0x64736f61;
+    mem[0x68/4] = 0x64737863;
+    mem[0x88/4] = 0x20726464;
+    mem[0x8c/4] = 7;
+    vermeer_snapshot_votes(&v, false);
+    mock_time += NSEC_PER_SEC;
+    vermeer_snapshot_votes(&v, true);
+    assert(!syncs && v.sync_due);
+    vermeer_freqsync(&v, true);
+    assert(strstr(output, "aosd=0 cxsd=0 ddr=7"));
+    assert(syncs == 1 && strstr(output, "durations=0x1 empty=0x2 lpm=1"));
+    v.sync_due = true;
+    vermeer_freqsync(&v, true);
+    assert(syncs == 1);
+    mock_time += 30 * NSEC_PER_SEC;
+    v.sync_due = true;
+    change = 1;
+    vermeer_freqsync(&v, true);
+    assert(syncs == 2 && strstr(output, "ret=-11"));
+    assert(v.next_sync == mock_time + 300 * NSEC_PER_SEC);
     return 0;
 }
 """)
