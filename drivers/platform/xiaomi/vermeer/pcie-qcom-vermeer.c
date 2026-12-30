@@ -7,6 +7,7 @@
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/pci.h>
+#include <linux/pm_runtime.h>
 #include <linux/soc/qcom/vermeer_pcie.h>
 #include <linux/moduleparam.h>
 #include <linux/mutex.h>
@@ -280,6 +281,58 @@ bool vermeer_pcie_is_kiwi_cnss(struct device *dev)
 	       !pci_domain_nr(ep->bus) && !strcmp(dev_driver_string(dev), "cnss_pci");
 }
 EXPORT_SYMBOL_GPL(vermeer_pcie_is_kiwi_cnss);
+
+/*
+ * WCN7850 patch/NVM download shares the radio with Kiwi. Keep a bound,
+ * running WLAN out of runtime M3 through BT setup only. Do not bring up
+ * WLAN on behalf of BT or hold a PCI lock across firmware loading.
+ */
+struct pci_dev *vermeer_bt_setup_begin(void)
+{
+	struct pci_dev *ep;
+	unsigned long flags;
+	bool running;
+	int ret;
+
+	if (!of_machine_is_compatible("xiaomi,vermeer"))
+		return NULL;
+	ep = pci_get_domain_bus_and_slot(0, 1, PCI_DEVFN(0, 0));
+	if (!ep)
+		return NULL;
+	if (!device_trylock(&ep->dev))
+		goto put;
+	if (!vermeer_pcie_is_kiwi_cnss(&ep->dev) || !device_is_bound(&ep->dev) ||
+	    !pci_is_enabled(ep) || pci_channel_offline(ep) || vermeer_pcie_rc0_blocked())
+		goto unlock;
+	spin_lock_irqsave(&ep->dev.power.lock, flags);
+	running = pm_runtime_enabled(&ep->dev) && ep->dev.power.runtime_auto;
+	spin_unlock_irqrestore(&ep->dev.power.lock, flags);
+	if (!running)
+		goto unlock;
+	ret = pm_runtime_resume_and_get(&ep->dev);
+	dev_info(&ep->dev, "KiwiCoex BT setup runtime get=%d\n", ret);
+	if (ret >= 0) {
+		device_unlock(&ep->dev);
+		return ep;
+	}
+unlock:
+	device_unlock(&ep->dev);
+put:
+	pci_dev_put(ep);
+	return NULL;
+}
+EXPORT_SYMBOL_GPL(vermeer_bt_setup_begin);
+
+void vermeer_bt_setup_end(struct pci_dev *ep)
+{
+	if (!ep)
+		return;
+	pm_runtime_mark_last_busy(&ep->dev);
+	pm_runtime_put_autosuspend(&ep->dev);
+	dev_info(&ep->dev, "KiwiCoex BT setup runtime put\n");
+	pci_dev_put(ep);
+}
+EXPORT_SYMBOL_GPL(vermeer_bt_setup_end);
 
 bool vermeer_pcie_clocks_restored(void)
 {

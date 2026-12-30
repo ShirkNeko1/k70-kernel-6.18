@@ -411,6 +411,139 @@ class FastPM(unittest.TestCase):
                             '-', '-o', exe], input=COMMON + source, text=True, check=True)
             subprocess.run([exe], cwd=tmp, check=True)
 
+    def test_bt_setup_vote(self):
+        board = (ROOT / 'drivers/platform/xiaomi/vermeer/pcie-qcom-vermeer.c').read_text()
+        body = board[board.index('struct pci_dev *vermeer_bt_setup_begin('):
+                     board.index('bool vermeer_pcie_clocks_restored(')]
+        self.execute(r"""
+struct device { struct { bool runtime_auto; } power; };
+struct pci_dev { struct device dev; };
+static struct pci_dev mock_ep;
+static int refs, locks, pins, fault, busy;
+#define of_machine_is_compatible(x) (fault != 1)
+#define pci_get_domain_bus_and_slot(...) (fault == 2 ? NULL : (++refs, &mock_ep))
+#define device_trylock(d) (fault != 3 && ++locks)
+#define device_unlock(d) (--locks)
+#define vermeer_pcie_is_kiwi_cnss(d) (fault != 4)
+#define device_is_bound(d) (fault != 5)
+#define pci_is_enabled(p) (fault != 6)
+#define pci_channel_offline(p) (fault == 7)
+#define vermeer_pcie_rc0_blocked() (fault == 8)
+#define spin_lock_irqsave(l,f) ((f)=1)
+#define spin_unlock_irqrestore(l,f) assert(f)
+#define pm_runtime_enabled(d) (fault != 9)
+#define pm_runtime_resume_and_get(d) (fault == 11 ? -EIO : (++pins, 0))
+#define dev_info(...)
+#define pm_runtime_mark_last_busy(d) (++busy)
+#define pm_runtime_put_autosuspend(d) (--pins)
+#define pci_dev_put(p) (--refs)
+""" + body + r"""
+int main(void) {
+    for (fault=0; fault<=11; fault++) {
+        mock_ep.dev.power.runtime_auto = fault != 10;
+        struct pci_dev *held = vermeer_bt_setup_begin();
+        assert(!locks && !!held == !fault && pins == !fault && refs == !fault);
+        vermeer_bt_setup_end(held);
+        assert(!refs && !pins && busy == 1);
+    }
+}
+""")
+
+    def test_kiwi_crash_recovery(self):
+        src = (ROOT / 'vendor/xiaomi/vermeer/modules/network/wlan/platform/cnss2/pci.c').read_text()
+        body = src[src.index('static int cnss_rc0_restart_wlan('):
+                   src.index('static int cnss_qca6290_ramdump(')]
+        body += src[src.index('bool cnss_vermeer_wiphy_stopped('):
+                    src.index('EXPORT_SYMBOL_GPL(cnss_vermeer_wiphy_stopped)')]
+        self.execute(r"""
+struct device { struct device *parent; struct {int runtime_error;} power; };
+struct pci_dev { struct device dev; };
+struct mhi_controller { int pending_pkts,dev_wake,st_worker; };
+struct cnss_plat_data {
+    int driver_state,event_work,pm_suspend_in_progress,kiwi_restarting,power_up_error,pwrseq_managed;
+};
+struct cnss_pci_data {
+    struct pci_dev *pci_dev;
+    struct cnss_plat_data *plat_priv;
+    struct mhi_controller *mhi_ctrl;
+    int default_state,vermeer_host_stopped,vermeer_isolated_sleep,vermeer_dma_pending;
+    int qmi_send_usage_count,vermeer_l1_users,vermeer_ecam_wakes,vermeer_force_idle;
+    int mhi_state,remap_window,vermeer_rc0,pci_link_state;
+};
+enum { CNSS_SHUTDOWN_DEVICE, CNSS_PCI_PROBE_DONE, CNSS_IN_REBOOT,
+       CNSS_IN_SUSPEND_RESUME, CNSS_DRIVER_RECOVERY, CNSS_DRIVER_UNLOADING,
+       CNSS_FW_READY, CNSS_MHI_POWER_ON };
+static struct cnss_plat_data board;
+static struct cnss_pci_data p;
+static int fault,refs,parent_refs,freeze_count,locks,bus,reset,gate,active,tries;
+#define current_work() (&board.event_work)
+#define test_bit(i,x) (*(x)&(1<<(i)))
+#define cnss_rc0_restarting(priv) board.kiwi_restarting
+#define pm_runtime_get_if_active(d) (!fault ? ++refs : (fault==1 ? -EINVAL : 0))
+#define pm_runtime_resume_and_get(d) (fault==2 ? -EIO : (++parent_refs,0))
+#define pm_runtime_get_noresume(d) (++refs)
+#define __pm_runtime_disable(d,r) (assert(!(r) && parent_refs), ++freeze_count)
+#define pm_runtime_enable(d) (--freeze_count)
+#define pm_runtime_put_noidle(d) (--refs)
+#define pm_runtime_put(d) (--parent_refs)
+#define pci_dev_trylock(d) (++tries && fault!=3 && ++locks)
+#define pci_dev_unlock(d) (--locks)
+#define usleep_range(a,b) assert(tries<=3)
+#define mutex_lock(m) (++bus)
+#define mutex_unlock(m) (--bus)
+#define atomic_read(p) (*(p))
+#define completion_done(p) (*(p))
+#define work_busy(w) (fault==4)
+#define pci_is_enabled(p) (fault!=5)
+#define cnss_rc0_inaccessible(p) (fault==6)
+#define cnss_rc0_stop_dma(p) (assert(locks && bus && refs), fault==7 ? -EBUSY : 0)
+#define vermeer_pcie_restart_wlan(d,s) (++reset, fault==8 ? -EIO : 0)
+#define pm_runtime_set_active(d) (assert(freeze_count && reset), ++active, fault==9 ? -EIO : 0)
+#define cnss_rc0_block_mhi_io(p,b) (gate=(b))
+#define cnss_pr_info(...) ((void)stage)
+#define vermeer_pcie_is_kiwi_cnss(d) true
+#define pm_suspend_target_state 1
+#define PM_SUSPEND_TO_IDLE 1
+#define cnss_get_pci_priv(d) (&p)
+#define PCI_LINK_DOWN 0
+#define cnss_is_device_powered_on(pl) (fault!=0)
+#define cnss_rc0_isolated_idle(p) (fault==2)
+""" + body + r"""
+int main(void) {
+    struct device parent = {};
+    struct pci_dev ep = {.dev.parent=&parent};
+    struct mhi_controller mhi = {};
+    board.driver_state=3;
+    board.kiwi_restarting=board.pwrseq_managed=1;
+    p = (struct cnss_pci_data){.pci_dev=&ep,.plat_priv=&board,.mhi_ctrl=&mhi,
+         .default_state=1,.vermeer_host_stopped=1,.vermeer_force_idle=1,.vermeer_rc0=1};
+    for (fault=0; fault<=11; fault++) {
+        reset=active=tries=0;
+        gate=1;
+        mhi.pending_pkts=fault==10;
+        int ret=cnss_rc0_restart_wlan(&p);
+        assert(!bus && !locks && !refs && !parent_refs && !freeze_count);
+        assert((!ret)==(fault<2 || fault==11));
+        assert(!!ret==gate);
+        assert(reset==(fault<2 || fault==8 || fault==9 || fault==11));
+        assert(active==(fault==1 || fault==9 || fault==11));
+    }
+    fault=0;
+    board.power_up_error=-EBUSY;
+    assert(!cnss_vermeer_wiphy_stopped(&ep.dev));
+    board.kiwi_restarting=0;
+    assert(cnss_vermeer_wiphy_stopped(&ep.dev));
+    p.vermeer_dma_pending=1;
+    assert(!cnss_vermeer_wiphy_stopped(&ep.dev));
+    fault=1;
+    assert(!cnss_vermeer_wiphy_stopped(&ep.dev));
+    fault=2;
+    assert(cnss_vermeer_wiphy_stopped(&ep.dev));
+    board.driver_state |= 1<<CNSS_DRIVER_RECOVERY;
+    assert(!cnss_vermeer_wiphy_stopped(&ep.dev) && !bus);
+}
+""")
+
     def test_kiwi_wow_rx_window(self):
         wlan = ROOT / 'vendor/xiaomi/vermeer/modules/network/wlan/qcacld-3.0'
         header = (wlan / 'components/dp/core/inc/wlan_dp_rx_thread.h').read_text()

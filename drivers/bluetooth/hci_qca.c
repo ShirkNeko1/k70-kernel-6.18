@@ -32,6 +32,7 @@
 #include <linux/regulator/consumer.h>
 #include <linux/serdev.h>
 #include <linux/vermeer_diag.h>
+#include <linux/soc/qcom/vermeer_pcie.h>
 #include <linux/string_choices.h>
 #include <linux/mutex.h>
 #include <linux/unaligned.h>
@@ -1935,7 +1936,7 @@ static int qca_configure_hfp_offload(struct hci_dev *hdev)
 	return 0;
 }
 
-static int qca_setup(struct hci_uart *hu)
+static int qca_setup_controller(struct hci_uart *hu)
 {
 	struct hci_dev *hdev = hu->hdev;
 	struct qca_data *qca = hu->priv;
@@ -2114,6 +2115,20 @@ out:
 	hci_devcd_register(hdev, hci_coredump_qca, qca_dmp_hdr, NULL);
 
 	return ret;
+}
+
+static int qca_setup(struct hci_uart *hu)
+{
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+	if (hu->serdev && qca_soc_type(hu) == QCA_WCN7850) {
+		struct pci_dev *ep = vermeer_bt_setup_begin();
+		int ret = qca_setup_controller(hu);
+
+		vermeer_bt_setup_end(ep);
+		return ret;
+	}
+#endif
+	return qca_setup_controller(hu);
 }
 
 static const struct hci_uart_proto qca_proto = {

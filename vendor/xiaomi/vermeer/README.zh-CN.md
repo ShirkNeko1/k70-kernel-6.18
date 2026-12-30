@@ -13,6 +13,8 @@
 
 调试版 Kiwi 的 `VERMEER_KIWI_FAST_PM=1` 同时传给 CNSS 与 qcacld。板级 DRV 下，RX 投递线程在 WoW 应答后、HIF 挂起前停止。快速路径收到 DRV_ENABLE 应答后沿用挂起前的 1 ms L1SS 等待预算，出现唤醒请求或硬件禁止条件即退出。回退时将 FAST_PM 和 MODE1 均设为 0，使用同轮内核和模块。详见[挂起时序](kiwi-fast-pm.zh-CN.md)。
 
+Kiwi 共存与恢复测试要使用同轮内核、CNSS2 和 qcacld 模块。Wi-Fi 已绑定并允许运行时电源管理时，检查 WCN7850 初始化前后是否出现配对的 `KiwiCoex BT setup runtime get=0` 和 `runtime put`。Wi-Fi 关闭时单独开启蓝牙不应启动 WLAN。若出现 RDDM，保留 `Kiwi RDDM before reset`、`WLAN reset returned` 的 stage、重初始化结果及下一次 phy0 挂起记录。确认 Wi-Fi 重连、蓝牙音频、联网待机、闹钟及唤醒。
+
 ## 构建与核验
 
 打包覆盖层时，erofs-utils 1.9 的 Zstd 初始化会固定输出两条关于 fitblk 和未对齐压缩的提示。`overlay.py` 仅在 mkfs 成功时略去这两条原文，其他诊断照常输出。失败时保留完整标准错误。压缩参数、磁盘布局、fsck 与 SELinux 标签校验不变。

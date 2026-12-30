@@ -39,6 +39,8 @@ int vermeer_pcie_restart_wlan(struct pci_dev *ep, struct pci_saved_state *state)
 int vermeer_pcie_hold_reset_on_remove(struct pci_dev *ep);
 bool vermeer_pcie_rc0_blocked(void);
 bool vermeer_pcie_is_kiwi_cnss(struct device *dev);
+struct pci_dev *vermeer_bt_setup_begin(void);
+void vermeer_bt_setup_end(struct pci_dev *ep);
 bool vermeer_pcie_reset_isolated(struct pci_dev *ep);
 bool vermeer_pcie_clocks_restored(void);
 int vermeer_pcie_check_link(struct device *dev, void __iomem *parf, void __iomem *status);

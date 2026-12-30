@@ -4909,25 +4909,48 @@ static int cnss_rc0_restart_wlan(struct cnss_pci_data *priv)
 	struct cnss_plat_data *plat = priv->plat_priv;
 	struct pci_dev *pdev = priv->pci_dev;
 	struct mhi_controller *ctrl = priv->mhi_ctrl;
-	int ret = -EBUSY;
+	struct device *parent = pdev->dev.parent;
+	const char *stage = "ownership";
+	bool frozen = false;
+	int ret = -EBUSY, status, tries;
 
 	if (current_work() != &plat->event_work || !ctrl || !priv->default_state ||
 	    !READ_ONCE(priv->vermeer_host_stopped) ||
 	    !test_bit(CNSS_SHUTDOWN_DEVICE, &plat->driver_state))
-		return -EBUSY;
-	/* A failed runtime resume can leave RPM suspended with an error
-	 * despite RC0 being in D0. Pin it without issuing another M0 request.
+		goto report;
+
+	/* HIF teardown may have forbidden RPM with the endpoint still
+	 * suspended. A zero get_if_active is independent of runtime_error.
+	 * Resume the parent only. Never send M0 to the crashed firmware.
 	 */
-	if (pm_runtime_get_if_active(&pdev->dev) <= 0) {
-		if (!READ_ONCE(pdev->dev.power.runtime_error))
-			return -EBUSY;
+	status = pm_runtime_get_if_active(&pdev->dev);
+	cnss_pr_info("Kiwi RDDM before reset pin=%d rpm=%d err=%d dstate=%d\n",
+		     status, READ_ONCE(pdev->dev.power.runtime_status),
+		     READ_ONCE(pdev->dev.power.runtime_error), pdev->current_state);
+	if (status <= 0) {
+		stage = "parent";
+		if (!parent || !cnss_rc0_restarting(priv))
+			goto report;
+		ret = pm_runtime_resume_and_get(parent);
+		if (ret < 0)
+			goto report;
 		pm_runtime_get_noresume(&pdev->dev);
-		pm_runtime_barrier(&pdev->dev);
+		__pm_runtime_disable(&pdev->dev, false);
+		frozen = true;
 	}
-	if (!pci_dev_trylock(pdev))
-		goto put;
+	ret = -EBUSY;
+	stage = "pci-lock";
+	for (tries = 0; !pci_dev_trylock(pdev); tries++) {
+		if (tries == 3)
+			goto put;
+		usleep_range(2000, 3000);
+	}
+	stage = "quiesce";
 	mutex_lock(&priv->bus_lock);
-	if (priv->vermeer_isolated_sleep || priv->vermeer_dma_pending ||
+	if (!cnss_rc0_restarting(priv) || !READ_ONCE(priv->vermeer_host_stopped) ||
+	    !test_bit(CNSS_SHUTDOWN_DEVICE, &plat->driver_state) ||
+	    test_bit(CNSS_IN_SUSPEND_RESUME, &plat->driver_state) ||
+	    priv->vermeer_isolated_sleep || priv->vermeer_dma_pending ||
 	    priv->qmi_send_usage_count || priv->vermeer_l1_users ||
 	    atomic_read(&priv->vermeer_ecam_wakes) ||
 	    !completion_done(&priv->vermeer_force_idle) ||
@@ -4939,6 +4962,7 @@ static int cnss_rc0_restart_wlan(struct cnss_pci_data *priv)
 	    READ_ONCE(plat->pm_suspend_in_progress) || cnss_rc0_inaccessible(priv))
 		goto unlock;
 
+	stage = "dma";
 	ret = cnss_rc0_stop_dma(priv);
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
 	/* The reset image predates the experiment. Reconcile the parent
@@ -4948,6 +4972,7 @@ static int cnss_rc0_restart_wlan(struct cnss_pci_data *priv)
 		/* MHI MMIO is deliberately blocked here. Use only the PCI
 		 * core's paired configuration rollback after DMA verification.
 		 */
+		stage = "l1ss";
 		ret = cnss_rc0_link_unavailable(priv) ? -ENOLINK :
 			vermeer_pcie_l1ss(pdev, false);
 		priv->l1_fault = !!ret;
@@ -4959,10 +4984,14 @@ static int cnss_rc0_restart_wlan(struct cnss_pci_data *priv)
 		cnss_pr_info("KiwiLink paired L1SS restore ret=%d\n", ret);
 	}
 #endif
-	if (!ret)
+	if (!ret) {
+		stage = "reset";
 		ret = vermeer_pcie_restart_wlan(pdev, priv->default_state);
-	if (!ret && READ_ONCE(pdev->dev.power.runtime_error))
+	}
+	if (!ret && (frozen || READ_ONCE(pdev->dev.power.runtime_error))) {
+		stage = "rpm";
 		ret = pm_runtime_set_active(&pdev->dev);
+	}
 	if (!ret) {
 		priv->remap_window = 0;
 		cnss_rc0_block_mhi_io(priv, false);
@@ -4971,8 +5000,17 @@ unlock:
 	mutex_unlock(&priv->bus_lock);
 	pci_dev_unlock(pdev);
 put:
+	if (frozen)
+		pm_runtime_enable(&pdev->dev);
 	pm_runtime_put_noidle(&pdev->dev);
-	cnss_pr_info("Kiwi RDDM WLAN reset returned %d\n", ret);
+	if (frozen)
+		pm_runtime_put(parent);
+report:
+	cnss_pr_info("Kiwi RDDM WLAN reset returned %d stage=%s frozen=%d rpm=%d err=%d dstate=%d worker=%d host=%d shutdown=%d\n",
+		     ret, stage, frozen, READ_ONCE(pdev->dev.power.runtime_status),
+		     READ_ONCE(pdev->dev.power.runtime_error), pdev->current_state,
+		     current_work() == &plat->event_work, READ_ONCE(priv->vermeer_host_stopped),
+		     test_bit(CNSS_SHUTDOWN_DEVICE, &plat->driver_state));
 	return ret;
 }
 
@@ -6170,6 +6208,41 @@ static bool cnss_rc0_isolated_idle(struct cnss_pci_data *priv)
 	       !timer_pending(&priv->boot_debug_timer) &&
 	       vermeer_pcie_reset_isolated(priv->pci_dev);
 }
+
+#ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+/* The crashed HDD instance holds its SSR transition until reinit. Permit
+ * cfg80211 to leave it alone only after a terminal, verified shutdown.
+ * The PCI suspend callback independently validates isolation and IRQs.
+ */
+bool cnss_vermeer_wiphy_stopped(struct device *dev)
+{
+	struct cnss_pci_data *priv;
+	struct cnss_plat_data *plat;
+	bool stopped;
+
+	if (!dev || !vermeer_pcie_is_kiwi_cnss(dev) ||
+	    pm_suspend_target_state != PM_SUSPEND_TO_IDLE)
+		return false;
+	priv = cnss_get_pci_priv(to_pci_dev(dev));
+	if (!priv || !priv->vermeer_rc0 || !priv->plat_priv)
+		return false;
+	plat = priv->plat_priv;
+	mutex_lock(&priv->bus_lock);
+	stopped = plat->pwrseq_managed && READ_ONCE(plat->power_up_error) < 0 &&
+		  !READ_ONCE(plat->kiwi_restarting) && READ_ONCE(priv->vermeer_host_stopped) &&
+		  test_bit(CNSS_SHUTDOWN_DEVICE, &plat->driver_state) &&
+		  !test_bit(CNSS_DRIVER_RECOVERY, &plat->driver_state) &&
+		  !test_bit(CNSS_DRIVER_UNLOADING, &plat->driver_state) &&
+		  !test_bit(CNSS_FW_READY, &plat->driver_state) &&
+		  ((!cnss_is_device_powered_on(plat) &&
+		    !test_bit(CNSS_MHI_POWER_ON, &priv->mhi_state) &&
+		    !priv->vermeer_dma_pending && priv->pci_link_state == PCI_LINK_DOWN) ||
+		   cnss_rc0_isolated_idle(priv));
+	mutex_unlock(&priv->bus_lock);
+	return stopped;
+}
+EXPORT_SYMBOL_GPL(cnss_vermeer_wiphy_stopped);
+#endif
 
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
 static bool vermeer_wow_fast = IS_ENABLED(VERMEER_KIWI_FAST_PM);

@@ -301,6 +301,7 @@ extern int cnss_pci_force_wake_request_sync(struct device *dev, int timeout);
 extern int cnss_pci_force_wake_request(struct device *dev);
 extern int cnss_pci_is_device_awake(struct device *dev);
 #ifdef CONFIG_PCIE_QCOM_VERMEER_DRV
+bool cnss_vermeer_wiphy_stopped(struct device *dev);
 bool cnss_vermeer_lock_m0(struct device *dev);
 void cnss_vermeer_unlock_m0(struct device *dev);
 #endif

@@ -27,6 +27,9 @@
 /* Include files */
 
 #include <linux/pm.h>
+#if defined(CONFIG_PCIE_QCOM_VERMEER_DRV) && defined(QCA_WIFI_KIWI)
+#include "cnss2.h"
+#endif
 #include <linux/wait.h>
 #include <linux/cpu.h>
 #include "osif_sync.h"
@@ -2719,10 +2722,24 @@ static int _wlan_hdd_cfg80211_resume_wlan(struct wiphy *wiphy)
 	return errno;
 }
 
+static bool hdd_kiwi_stopped(struct wiphy *wiphy)
+{
+#if defined(CONFIG_PCIE_QCOM_VERMEER_DRV) && defined(QCA_WIFI_KIWI)
+	struct hdd_context *hdd_ctx = wiphy_priv(wiphy);
+
+	return hdd_ctx && cnss_vermeer_wiphy_stopped(hdd_ctx->parent_dev);
+#else
+	return false;
+#endif
+}
+
 int wlan_hdd_cfg80211_resume_wlan(struct wiphy *wiphy)
 {
 	struct osif_psoc_sync *psoc_sync;
 	int errno;
+
+	if (hdd_kiwi_stopped(wiphy))
+		return 0;
 
 	errno = osif_psoc_sync_op_start(wiphy_dev(wiphy), &psoc_sync);
 	if (errno)
@@ -3075,6 +3092,9 @@ int wlan_hdd_cfg80211_suspend_wlan(struct wiphy *wiphy,
 	struct osif_psoc_sync *psoc_sync;
 	int errno;
 	struct hdd_context *hdd_ctx = wiphy_priv(wiphy);
+
+	if (hdd_kiwi_stopped(wiphy))
+		return 0;
 
 	errno = wlan_hdd_validate_context(hdd_ctx);
 	if (0 != errno) {
