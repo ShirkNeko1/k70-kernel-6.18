@@ -1171,9 +1171,16 @@ int main(void) {
     assert(strstr(line, "canceled=1 resume_work=0"));
     timer_event(NULL, "notified", 18, 0, 11, 12, 7, 0, 0);
     timer_event(NULL, "resume_change", 18, 0, 11, 12, 7, 0, 0);
+    timer_event(NULL, "resume_offsets", 18, 0, 11, 12, 7, 200, 198);
     timer_source_event(NULL, 10, true, 5);
     vermeer_timerfd_pending(10, 5);
     assert(strstr(line, "canceled=1 resume_work=1 tick=192000"));
+    assert(strstr(line, "offsets=1 repeat=0 real_delta_ns=200 boot_delta_ns=198"));
+    timer_event(NULL, "resume_change", 18, 0, 11, 12, 7, 0, 0);
+    timer_event(NULL, "resume_repeat", 18, 0, 11, 12, 7, 0, 400);
+    timer_source_event(NULL, 10, true, 6);
+    vermeer_timerfd_pending(10, 6);
+    assert(strstr(line, "offsets=0 repeat=1"));
     timer_source_event(NULL, 137, true, 4);
     vermeer_timerfd_pending(9, 4);
     assert(strstr(line, "unknown"));

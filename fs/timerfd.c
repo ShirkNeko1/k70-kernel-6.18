@@ -59,6 +59,7 @@ struct timerfd_ctx {
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
 	/* Keep attribution across fd passing and tracing started after settime. */
 	u64 cookie;
+	ktime_t boot_offset;
 	pid_t creator;
 	pid_t setter;
 	int setter_fd;
@@ -172,6 +173,9 @@ static void timerfd_notify_clock_change(bool resume)
 			continue;
 		spin_lock_irqsave(&ctx->wqh.lock, flags);
 		if (ctx->moffs != moffs) {
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+			ktime_t old = ctx->moffs;
+#endif
 			ctx->moffs = KTIME_MAX;
 			ctx->ticks++;
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
@@ -179,6 +183,14 @@ static void timerfd_notify_clock_change(bool resume)
 					      ctx->cookie, ctx->clockid,
 					      ctx->creator, ctx->setter, ctx->setter_fd,
 					      ctx->ticks, ctx->tintv);
+			/* A pending cancellation uses a sentinel, not an offset. */
+			if (resume)
+				trace_vermeer_timerfd(old == KTIME_MAX ? "resume_repeat" : "resume_offsets",
+						      ctx->cookie, ctx->clockid, ctx->creator,
+						      ctx->setter, ctx->setter_fd,
+						      old == KTIME_MAX ? 0 : ktime_sub(moffs, old),
+						      ktime_sub(ktime_mono_to_any(0, TK_OFFS_BOOT),
+								ctx->boot_offset));
 #endif
 			wake_up_locked_poll(&ctx->wqh, EPOLLIN);
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
@@ -235,6 +247,9 @@ static bool timerfd_canceled(struct timerfd_ctx *ctx)
 	if (!ctx->might_cancel || ctx->moffs != KTIME_MAX)
 		return false;
 	ctx->moffs = ktime_mono_to_real(0);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	ctx->boot_offset = ktime_mono_to_any(0, TK_OFFS_BOOT);
+#endif
 	return true;
 }
 
@@ -529,6 +544,9 @@ SYSCALL_DEFINE2(timerfd_create, int, clockid, int, flags)
 		hrtimer_setup(&ctx->t.tmr, timerfd_tmrproc, clockid, HRTIMER_MODE_ABS);
 
 	ctx->moffs = ktime_mono_to_real(0);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	ctx->boot_offset = ktime_mono_to_any(0, TK_OFFS_BOOT);
+#endif
 
 	ufd = get_unused_fd_flags(flags & TFD_SHARED_FCNTL_FLAGS);
 	if (ufd < 0) {
