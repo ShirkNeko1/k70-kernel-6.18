@@ -411,6 +411,39 @@ class FastPM(unittest.TestCase):
                             '-', '-o', exe], input=COMMON + source, text=True, check=True)
             subprocess.run([exe], cwd=tmp, check=True)
 
+    def test_tcs_banks(self):
+        src = (ROOT / 'drivers/soc/qcom/rpmh-rsc.c').read_text()
+        body = src[src.index('bool vermeer_read_banks('):src.index('u32 vermeer_solver_config(')]
+        self.execute(r"""
+typedef uint32_t u32;
+enum { SLEEP_TCS, WAKE_TCS, RSC_DRV_CMD_ENABLE=0, RSC_DRV_STATUS=1 };
+struct tcs_group { int offset, num_tcs, ncpt; unsigned long slots[1]; };
+struct rsc_drv { int id, num_tcs, regs[2]; struct tcs_group tcs[2]; };
+struct vermeer_banks { u32 expected[2], enabled[2], busy; };
+#define BIT(i) (1U << (i))
+#define GENMASK(h,l) (BIT((h)+1)-1)
+#define bitmap_read(map,pos,n) (((map)[0] >> (pos)) & (BIT(n)-1))
+static u32 regs[] = {0,0,0,0x1fff,0,0xfff,0x80};
+static u32 *tcs_reg_addr(struct rsc_drv *d, int reg, int id)
+{ assert(id >= 3 && id < 7); return &regs[id]; }
+#define readl(r) (*(r))
+#define read_tcs_reg(d,r,id) ((id) != 5)
+""" + body + r"""
+int main(void) {
+    struct rsc_drv d = {.id=2, .num_tcs=7, .tcs={{3,2,16,{0x1fff}}, {5,2,16,{0x1fff}}}};
+    struct vermeer_banks a = {0};
+    assert(vermeer_read_banks(&d,&a));
+    assert(a.expected[0] == a.enabled[0] && a.busy == BIT(5));
+    assert((a.expected[1] & ~a.enabled[1]) == 0x1000);
+    assert((a.enabled[1] & ~a.expected[1]) == 0x800000);
+    d.tcs[0].ncpt = 17;
+    assert(!vermeer_read_banks(&d,&a));
+    d.id = 1;
+    assert(!vermeer_read_banks(&d,&a));
+    return 0;
+}
+""")
+
     def test_bt_setup_vote(self):
         board = (ROOT / 'drivers/platform/xiaomi/vermeer/pcie-qcom-vermeer.c').read_text()
         body = board[board.index('struct pci_dev *vermeer_bt_setup_begin('):
@@ -707,8 +740,48 @@ int main(void) {
         header = (ROOT / 'drivers/soc/qcom/rpmh-internal.h').read_text()
         slot = header[header.index('struct vermeer_slot {'):header.index('void vermeer_read_slot')]
         match = src[src.index('static bool vermeer_same_command'):src.index('/* Sample before genpd resume')]
-        self.execute('typedef uint32_t u32;\n' + slot + match + r"""
+        mock = r"""
+#define BIT(n) (1U << (n))
+#define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
+#define CMD_STATUS_ISSUED BIT(8)
+#define CMD_STATUS_COMPL BIT(16)
+struct rsc_drv { u32 status; };
+struct vermeer_flush {
+    struct vermeer_slot xo[2];
+    u32 xo_valid, xo_issued, xo_complete;
+};
+enum { ARC_XO };
+static u32 arc_addr[] = {0x300c0};
+static struct { struct fabric_snapshot fabric; } last_tcs;
+static void vermeer_read_slot(struct rsc_drv *d, bool wake, int tcs, int slot,
+                              struct vermeer_slot *out)
+{
+    out->sampled = out->enabled = true;
+    out->addr = arc_addr[0];
+    out->data = wake ? 3 : 0;
+    out->status = d->status;
+}
+"""
+        types = src[src.index('struct fabric_vote {'):src.index('static struct fabric_snapshot programmed_votes')]
+        types = types.replace('ARRAY_SIZE(fabric_names)', '6')
+        self.execute('typedef uint32_t u32;\n' + slot + types + mock + match + r"""
 int main(void) {
+    struct vermeer_flush f = {};
+    struct rsc_drv d = {.status=BIT(8)};
+    struct fabric_snapshot *v = &last_tcs.fabric;
+    v->sleep_count = v->wake_count = 1;
+    v->sleep[0].addr = v->wake[0].addr = arc_addr[0];
+    v->wake[0].data = 3;
+    vermeer_xo_edge(&d, &f, false);
+    d.status |= BIT(16);
+    vermeer_xo_edge(&d, &f, true);
+    assert(f.xo_valid == 3 && f.xo_complete == 3 && !f.xo_issued);
+    f.xo_valid = 0;
+    v->sleep_count = 2;
+    v->sleep[1] = v->sleep[0];
+    v->wake[0].data = 1;
+    vermeer_xo_edge(&d, &f, true);
+    assert(!f.xo_valid);
     struct vermeer_slot a = {.addr = 0x50060, .data = 0x60000000, .matched = true};
     struct vermeer_slot b = a;
     b.status = 0x10100;
@@ -1246,6 +1319,50 @@ int main(void) {
     assert(cluster_stats.calls == 2 && cluster_stats.failed == 1);
     assert(cluster_stats.error_begin == 75 && cluster_stats.error_end == 99);
     assert(!cluster_stats.last_ret && cluster_stats.last_error == -EPERM);
+    return 0;
+}
+""")
+
+    def test_pdc_wake_routes(self):
+        src = (ROOT / 'drivers/irqchip/qcom-pdc.c').read_text()
+        body = src[src.index('static void vermeer_pdc_routes('):src.index('void vermeer_pdc_snapshot(')]
+        self.execute(r"""
+typedef uint32_t u32;
+#define BIT(n) (1U << (n))
+#define U32_MAX UINT32_MAX
+#define VERMEER_SPI_BYTES 100
+#define PDC_MAX_GPIO_IRQS 256
+#define PDC_LEVEL_LOW 0
+#define PDC_LEVEL_HIGH 4
+#define IRQ_i_CFG_TYPE_MASK 7
+#define IRQ_i_CFG 1
+#define IRQ_ENABLE_BANK 0
+static struct pdc_pin_region { u32 pin_base, parent_base, cnt; } pdc_region[] = {
+    {1,481,3}, {32,799,2}, {256,5,1}
+};
+static int pdc_region_cnt = 3;
+static u32 pdc_version=0x30000, mirror[25], checked, mismatches, first_bad;
+static void *vermeer_spi = mirror;
+#define irq_find_mapping(domain, pin) ((pin) != 3)
+#define readl(addr) (*(u32 *)(addr))
+#define pr_info(fmt, phase, n, bad, first) do { checked=n; mismatches=bad; first_bad=first; } while (0)
+static u32 pdc_reg_read(int reg, unsigned int id) {
+    if (reg == IRQ_ENABLE_BANK) {
+        assert(id < 2);
+        return id ? 3 : 14;
+    }
+    assert(id == 1 || id == 2 || id == 32);
+    return id == 1 ? 4 : id == 2 ? 6 : 0;
+}
+""" + body + r"""
+int main(void) {
+    mirror[15] = BIT(1);
+    mirror[24] = BIT(31);
+    vermeer_pdc_routes(true);
+    assert(checked == 3 && !mismatches);
+    mirror[15] = BIT(2);
+    vermeer_pdc_routes(false);
+    assert(checked == 3 && mismatches == 2 && first_bad == 1);
     return 0;
 }
 """)

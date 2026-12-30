@@ -187,8 +187,11 @@ static void vermeer_spi_type(irq_hw_number_t intid, unsigned int type)
 	raw_spin_lock_irqsave(&pdc_lock, flags);
 	old = readl(reg);
 	val = type & IRQ_TYPE_LEVEL_MASK ? old | bit : old & ~bit;
-	if (old != val)
+	if (old != val) {
 		writel(val, reg);
+		/* Drain the firmware mirror write before programming the GIC. */
+		(void)readl(reg);
+	}
 	raw_spin_unlock_irqrestore(&pdc_lock, flags);
 }
 #endif
@@ -238,13 +241,24 @@ static int qcom_pdc_gic_set_type(struct irq_data *d, unsigned int type)
 	pdc_type |= (old_pdc_type & ~IRQ_i_CFG_TYPE_MASK);
 	pdc_reg_write(IRQ_i_CFG, d->hwirq, pdc_type);
 
-	ret = irq_chip_set_type_parent(d, type);
-	if (ret)
-		return ret;
 #ifdef CONFIG_XIAOMI_VERMEER
 	if (d->parent_data)
 		vermeer_spi_type(d->parent_data->hwirq, type);
 #endif
+	ret = irq_chip_set_type_parent(d, type);
+	if (ret) {
+#ifdef CONFIG_XIAOMI_VERMEER
+		if (vermeer_spi && d->parent_data) {
+			u32 old = old_pdc_type & IRQ_i_CFG_TYPE_MASK;
+
+			pdc_reg_write(IRQ_i_CFG, d->hwirq, old_pdc_type);
+			vermeer_spi_type(d->parent_data->hwirq,
+					 old == PDC_LEVEL_HIGH || old == PDC_LEVEL_LOW ?
+					 IRQ_TYPE_LEVEL_HIGH : IRQ_TYPE_EDGE_RISING);
+		}
+#endif
+		return ret;
+	}
 
 	/*
 	 * When we change types the PDC can give a phantom interrupt.
@@ -299,6 +313,46 @@ static struct pdc_pin_region *get_pin_region(int pin)
  */
 static struct irq_domain *vermeer_wake_domain;
 
+/* Check the firmware mirror for enabled, Linux-mapped Kalama routes.
+ * Sample only known pin ranges. Never clear pending state to test a route.
+ */
+static void vermeer_pdc_routes(bool entering)
+{
+	unsigned int i, j, active = 0, bad = 0, first = 0;
+	u32 bank = U32_MAX, enabled = 0;
+
+	if (pdc_version != 0x30000)
+		return;
+	for (i = 0; i < pdc_region_cnt; i++) {
+		const struct pdc_pin_region *r = &pdc_region[i];
+
+		for (j = 0; j < r->cnt; j++) {
+			u32 pin = r->pin_base + j, spi = r->parent_base + j;
+			u32 type, mirror;
+
+			if (pin >= PDC_MAX_GPIO_IRQS || spi >= VERMEER_SPI_BYTES * 8)
+				continue;
+			if (bank != pin / 32) {
+				bank = pin / 32;
+				enabled = pdc_reg_read(IRQ_ENABLE_BANK, bank);
+			}
+			if (!(enabled & BIT(pin % 32)) ||
+			    !irq_find_mapping(vermeer_wake_domain, pin))
+				continue;
+			active++;
+			type = pdc_reg_read(IRQ_i_CFG, pin) & IRQ_i_CFG_TYPE_MASK;
+			mirror = readl(vermeer_spi + 4 * (spi / 32)) & BIT(spi % 32);
+			if (!!mirror != (type == PDC_LEVEL_HIGH || type == PDC_LEVEL_LOW)) {
+				if (!bad)
+					first = pin;
+				bad++;
+			}
+		}
+	}
+	pr_info("K70PDCRoutes: phase=%s enabled=%u mismatch=%u first_pin=%u\n",
+		entering ? "enter" : "exit", active, bad, first);
+}
+
 void vermeer_pdc_snapshot(bool entering)
 {
 	struct pdc_pin_region *r;
@@ -309,6 +363,7 @@ void vermeer_pdc_snapshot(bool entering)
 
 	if (!vermeer_spi || !vermeer_wake_domain)
 		return;
+	vermeer_pdc_routes(entering);
 	r = get_pin_region(1);
 	if (!r || pin_to_hwirq(r, 1) != 481)
 		return;

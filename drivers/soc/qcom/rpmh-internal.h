@@ -147,6 +147,11 @@ int rpmh_rsc_send_data(struct rsc_drv *drv, const struct tcs_request *msg);
 #define CMD_STATUS_ISSUED		BIT(8)
 #define CMD_STATUS_COMPL		BIT(16)
 
+struct vermeer_banks {
+	u32 expected[2], enabled[2], busy;
+};
+
+bool vermeer_read_banks(struct rsc_drv *drv, struct vermeer_banks *banks);
 struct vermeer_slot {
 	u32 addr, data, status, rsc, control, wait_mask, msgid;
 	bool enabled, sampled, matched;

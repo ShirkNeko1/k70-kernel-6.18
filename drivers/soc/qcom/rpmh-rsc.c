@@ -218,7 +218,39 @@ static u32 read_tcs_reg(const struct rsc_drv *drv, int reg, int tcs_id)
 }
 
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
-/* APPS cache lock held. Read only the known sleep/wake command slots. */
+/*
+ * Kalama APPS DRV2 has two sleep and two wake TCSes. Keep the two
+ * 16-bit masks separate from the active and fast-path TCSes. An ordered
+ * read drains posted CMD_ENABLE writes before handing off to firmware.
+ * This checks programming, not execution. Never acknowledge an IRQ here.
+ */
+bool vermeer_read_banks(struct rsc_drv *drv, struct vermeer_banks *banks)
+{
+	int i, j;
+
+	if (drv->id != 2 || drv->num_tcs != 7)
+		return false;
+	for (i = 0; i < 2; i++) {
+		const struct tcs_group *g = &drv->tcs[i ? WAKE_TCS : SLEEP_TCS];
+
+		if (g->offset != 3 + 2 * i || g->num_tcs != 2 ||
+		    g->ncpt <= 0 || g->ncpt > 16)
+			return false;
+		for (j = 0; j < 2; j++) {
+			int id = g->offset + j;
+			u32 mask = GENMASK(g->ncpt - 1, 0);
+			u32 want = bitmap_read(g->slots, j * g->ncpt, g->ncpt);
+			u32 got = readl(tcs_reg_addr(drv, drv->regs[RSC_DRV_CMD_ENABLE], id));
+
+			banks->expected[i] |= want << (16 * j);
+			banks->enabled[i] |= (got & mask) << (16 * j);
+			if (!read_tcs_reg(drv, drv->regs[RSC_DRV_STATUS], id))
+				banks->busy |= BIT(id);
+		}
+	}
+	return true;
+}
+
 u32 vermeer_solver_config(struct rsc_drv *drv)
 {
 	return readl_relaxed(drv->base + drv->regs[DRV_SOLVER_CONFIG]);

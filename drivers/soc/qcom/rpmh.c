@@ -217,6 +217,10 @@ struct vermeer_psci_sample {
 };
 
 struct vermeer_flush {
+	struct vermeer_banks before, after;
+	struct vermeer_slot xo[2];
+	u32 xo_valid, xo_issued, xo_complete;
+	bool banks_valid, banks_on;
 	struct vermeer_psci_sample sample;
 	u64 on_tick;
 	u32 solver, solver_on, on_valid, on_issued, on_complete;
@@ -258,6 +262,52 @@ static bool vermeer_same_command(const struct vermeer_slot *a,
 {
 	return a->matched && b->matched && a->msgid == b->msgid &&
 	       a->addr == b->addr && a->data == b->data;
+}
+
+/* XO is an ARC command, outside the BCM edge masks. Match the recorded
+ * address and payload at both ends of the same genpd transaction.
+ */
+static void vermeer_xo_edge(struct rsc_drv *drv, struct vermeer_flush *f, bool on)
+{
+	const struct fabric_snapshot *v = &last_tcs.fabric;
+	unsigned int i, j;
+
+	if (!arc_addr[ARC_XO])
+		return;
+	for (i = 0; i < 2; i++) {
+		const struct extra_cmd *cmd = i ? v->wake : v->sleep;
+		unsigned int n = i ? v->wake_count : v->sleep_count;
+		const struct extra_cmd *xo = NULL;
+		struct vermeer_slot slot = {};
+		u32 rising;
+
+		if (n > ARRAY_SIZE(v->sleep))
+			continue;
+		for (j = 0; j < n; j++) {
+			if (cmd[j].addr != arc_addr[ARC_XO])
+				continue;
+			if (xo)
+				break;
+			xo = &cmd[j];
+		}
+		if (!xo || j != n)
+			continue;
+		vermeer_read_slot(drv, i, xo->tcs, xo->slot, &slot);
+		slot.matched = slot.sampled && slot.enabled &&
+			       slot.addr == xo->addr && slot.data == xo->data;
+		if (!on) {
+			f->xo[i] = slot;
+			continue;
+		}
+		if (!vermeer_same_command(&f->xo[i], &slot))
+			continue;
+		f->xo_valid |= BIT(i);
+		rising = slot.status & ~f->xo[i].status;
+		if (rising & CMD_STATUS_ISSUED)
+			f->xo_issued |= BIT(i);
+		if (rising & CMD_STATUS_COMPL)
+			f->xo_complete |= BIT(i);
+	}
 }
 
 /* Sample before genpd resume can reuse sleep/wake slots. Never wait on
@@ -313,6 +363,10 @@ void vermeer_genpd_on(struct rsc_drv *drv)
 		goto out;
 	f->on_tick = arch_timer_read_counter();
 	f->solver_on = vermeer_solver_config(drv);
+	if (f->banks_valid) {
+		f->banks_on = vermeer_read_banks(drv, &f->after);
+		vermeer_xo_edge(drv, f, true);
+	}
 	vermeer_compare_slots(ctrlr, &edge);
 	f->on_valid = edge.valid;
 	f->on_issued = edge.issued;
@@ -391,6 +445,19 @@ static noinline void vermeer_report_slots(struct rpmh_ctrlr *ctrlr, int seq)
 	for (i = 0; i < count; i++) {
 		const struct vermeer_psci_sample *p = &log[i].sample;
 
+		if (log[i].banks_valid) {
+			const struct vermeer_banks *a = &log[i].before;
+			const struct vermeer_banks *b = &log[i].after;
+
+			if (log[i].banks_on)
+				pr_info("K70XOEdge: seq=%d valid=%#x issued=%#x complete=%#x\n",
+					log[i].seq, log[i].xo_valid, log[i].xo_issued,
+					log[i].xo_complete);
+			pr_info("K70Banks: seq=%d on=%d expected=%#x/%#x pre=%#x/%#x post=%#x/%#x busy=%#x/%#x\n",
+				log[i].seq, log[i].banks_on, a->expected[0], a->expected[1],
+				a->enabled[0], a->enabled[1], b->enabled[0], b->enabled[1],
+				a->busy, b->busy);
+		}
 		if (log[i].on_tick)
 			pr_info("K70RSCOn: seq=%d flush=%llu on=%llu solver_cfg=%#x/%#x valid=%#x issued=%#x complete=%#x\n",
 				log[i].seq, log[i].tick, log[i].on_tick, log[i].solver,
@@ -1194,7 +1261,8 @@ int rpmh_flush(struct rpmh_ctrlr *ctrlr, bool from_pd)
 {
 	bool drop_floor = false, rewritten = false;
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
-	bool dirty;
+	struct vermeer_banks banks = {};
+	bool dirty, banks_valid = false;
 #endif
 	struct cache_req *p;
 	int ret = 0;
@@ -1263,6 +1331,20 @@ int rpmh_flush(struct rpmh_ctrlr *ctrlr, bool from_pd)
 
 write_next_wakeup:
 	rpmh_rsc_write_next_wakeup(ctrlr_to_drv(ctrlr));
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
+	if (from_pd && ctrlr == k70_apps_ctrlr && vermeer_mc_addr &&
+	    system_state == SYSTEM_SUSPEND) {
+		banks_valid = vermeer_read_banks(ctrlr_to_drv(ctrlr), &banks);
+		/* Never hand off a partial wake set. Retry through the normal
+		 * invalidation path, without changing the cached votes.
+		 */
+		if (banks_valid && ((banks.expected[0] & ~banks.enabled[0]) ||
+				    (banks.expected[1] & ~banks.enabled[1]))) {
+			ctrlr->dirty = true;
+			ret = -EIO;
+		}
+	}
+#endif
 exit:
 #ifdef CONFIG_QCOM_RPMH
 	if (!ret && rewritten)
@@ -1300,12 +1382,15 @@ exit:
 			unsigned int n;
 
 			*f = (struct vermeer_flush) {
+				.before = banks, .banks_valid = banks_valid,
 				.solver = vermeer_solver_config(ctrlr_to_drv(ctrlr)),
 				.tick = flush_tick, .seq = atomic_read(&k70_susp_flush_cnt),
 				.base = entry_seq, .open = machine_open,
 				.from_pd = from_pd, .cpu = raw_smp_processor_id(),
 				.dirty = dirty, .result = ret,
 			};
+			if (banks_valid && !ret)
+				vermeer_xo_edge(ctrlr_to_drv(ctrlr), f, false);
 			for (n = 0; n < ARRAY_SIZE(fabric_names); n++)
 				f->status |= sleep_entry.values[n][0].status;
 			retry_count++;
