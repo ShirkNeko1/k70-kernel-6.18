@@ -5,6 +5,12 @@
 #include <linux/compiler.h>
 #include <linux/types.h>
 
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_PDC)
+void vermeer_pdc_snapshot(bool entering);
+#else
+static inline void vermeer_pdc_snapshot(bool entering) {}
+#endif
+
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_TIMERFD)
 void vermeer_timerfd_pending(int id, unsigned long gen);
 struct alarm;
@@ -40,6 +46,7 @@ static inline void vermeer_mc_idle_m3(bool active) { }
 #endif
 
 #if defined(CONFIG_QCOM_RPMH) && defined(CONFIG_XIAOMI_VERMEER_DEBUG)
+void vermeer_psci_result(u32 state, int ret);
 void vermeer_psci_return(unsigned int cpu, u32 state, u64 begin, u64 end);
 #endif
 

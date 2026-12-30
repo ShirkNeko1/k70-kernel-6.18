@@ -19,6 +19,7 @@
 #include <linux/spinlock.h>
 #include <linux/slab.h>
 #include <linux/types.h>
+#include <linux/vermeer_diag.h>
 
 #define PDC_MAX_GPIO_IRQS	256
 #define PDC_DRV_OFFSET		0x10000
@@ -165,6 +166,33 @@ enum pdc_irq_config_bits {
 	PDC_EDGE_DUAL		= 0b111,
 };
 
+#ifdef CONFIG_XIAOMI_VERMEER
+/* Kalama's second PDC resource mirrors the GIC SPI sense for firmware.
+ * One bit per SPI, indexed from INTID 32, not from the PDC pin.
+ */
+#define VERMEER_SPI_BYTES 0x64
+static void __iomem *vermeer_spi;
+
+static void vermeer_spi_type(irq_hw_number_t intid, unsigned int type)
+{
+	unsigned long flags;
+	void __iomem *reg;
+	u32 bit, old, val;
+
+	if (!vermeer_spi || intid < 32 || intid - 32 >= VERMEER_SPI_BYTES * 8)
+		return;
+	intid -= 32;
+	reg = vermeer_spi + (intid / 32) * sizeof(u32);
+	bit = BIT(intid % 32);
+	raw_spin_lock_irqsave(&pdc_lock, flags);
+	old = readl(reg);
+	val = type & IRQ_TYPE_LEVEL_MASK ? old | bit : old & ~bit;
+	if (old != val)
+		writel(val, reg);
+	raw_spin_unlock_irqrestore(&pdc_lock, flags);
+}
+#endif
+
 /**
  * qcom_pdc_gic_set_type: Configure PDC for the interrupt
  *
@@ -213,6 +241,10 @@ static int qcom_pdc_gic_set_type(struct irq_data *d, unsigned int type)
 	ret = irq_chip_set_type_parent(d, type);
 	if (ret)
 		return ret;
+#ifdef CONFIG_XIAOMI_VERMEER
+	if (d->parent_data)
+		vermeer_spi_type(d->parent_data->hwirq, type);
+#endif
 
 	/*
 	 * When we change types the PDC can give a phantom interrupt.
@@ -260,6 +292,31 @@ static struct pdc_pin_region *get_pin_region(int pin)
 
 	return NULL;
 }
+
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_PDC)
+/* The Vermeer PMIC arbiter uses pin 1, GIC SPI 481. Sample after the
+ * noirq mask change and before it is undone. Never ack pending IRQs.
+ */
+void vermeer_pdc_snapshot(bool entering)
+{
+	struct pdc_pin_region *r;
+	u32 cfg, enabled, mirror;
+
+	if (!vermeer_spi)
+		return;
+	r = get_pin_region(1);
+	if (!r || pin_to_hwirq(r, 1) != 481)
+		return;
+	cfg = pdc_reg_read(IRQ_i_CFG, 1);
+	if (pdc_version < PDC_VERSION_3_2)
+		enabled = !!(pdc_reg_read(IRQ_ENABLE_BANK, 0) & BIT(1));
+	else
+		enabled = !!(cfg & BIT(IRQ_i_CFG_IRQ_ENABLE));
+	mirror = !!(readl(vermeer_spi + 4 * (481 / 32)) & BIT(481 % 32));
+	pr_info("K70PDCWake: phase=%s pin=1 spi=481 enabled=%u type=%u level=%u\n",
+		entering ? "enter" : "exit", enabled, (u32)(cfg & IRQ_i_CFG_TYPE_MASK), mirror);
+}
+#endif
 
 static int qcom_pdc_alloc(struct irq_domain *domain, unsigned int virq,
 			  unsigned int nr_irqs, void *data)
@@ -400,6 +457,19 @@ static int qcom_pdc_probe(struct platform_device *pdev, struct device_node *pare
 		goto fail;
 	}
 
+#ifdef CONFIG_XIAOMI_VERMEER
+	if (of_machine_is_compatible("xiaomi,vermeer") &&
+	    of_device_is_compatible(node, "qcom,sm8550-pdc") &&
+	    res.start == 0xb220000 && !of_property_present(node, "qcom,scm-spi-cfg")) {
+		struct resource spi;
+
+		if (!of_address_to_resource(node, 1, &spi) && spi.start == 0x174000f0 &&
+		    resource_size(&spi) == VERMEER_SPI_BYTES)
+			vermeer_spi = devm_ioremap(&pdev->dev, spi.start, resource_size(&spi));
+		dev_info(&pdev->dev, "K70PDC: version=%#x spi_mirror=%d\n",
+			 pdc_version, !!vermeer_spi);
+	}
+#endif
 	ret = pdc_setup_pin_mapping(node);
 	if (ret) {
 		pr_err("%pOF: failed to init PDC pin-hwirq mapping\n", node);
@@ -422,6 +492,9 @@ static int qcom_pdc_probe(struct platform_device *pdev, struct device_node *pare
 	return 0;
 
 fail:
+#ifdef CONFIG_XIAOMI_VERMEER
+	vermeer_spi = NULL;
+#endif
 	kfree(pdc_region);
 	iounmap(pdc_base);
 	iounmap(pdc_prev_base);

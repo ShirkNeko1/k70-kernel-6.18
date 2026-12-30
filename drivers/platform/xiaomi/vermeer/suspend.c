@@ -73,9 +73,32 @@ static void vermeer_attempt(void)
  */
 struct cluster_stats {
 	u64 begin;
+	atomic64_t error_begin, error_end;
 	atomic_t core, shallow, deep, other, runtime;
+	atomic_t calls, failed, last_ret, last_error;
 };
 static DEFINE_PER_CPU(struct cluster_stats, cluster_stats);
+
+static bool cluster_enabled __ro_after_init;
+
+/* Capture the Linux PSCI entry result even if trace delivery or the
+ * cache_lock pairing failed. No logging or sleeping on the idle path.
+ */
+void vermeer_psci_result(u32 state, int ret)
+{
+	struct cluster_stats *st = this_cpu_ptr(&cluster_stats);
+
+	if (!cluster_enabled || state != 0x4100c344)
+		return;
+	atomic_set(&st->last_ret, ret);
+	if (ret) {
+		atomic64_set(&st->error_end, arch_timer_read_counter());
+		atomic64_set(&st->error_begin, st->begin);
+		atomic_set(&st->last_error, ret);
+		atomic_inc(&st->failed);
+	}
+	atomic_inc(&st->calls);
+}
 
 static void vermeer_cluster_enter(void *unused, unsigned int cpu, unsigned int state,
 				  bool s2idle)
@@ -120,7 +143,17 @@ static void vermeer_cluster_stats(bool report)
 		int deep = atomic_xchg(&st->deep, 0);
 		int other = atomic_xchg(&st->other, 0);
 		int runtime = atomic_xchg(&st->runtime, 0);
+		int calls = atomic_xchg(&st->calls, 0);
+		int failed = atomic_xchg(&st->failed, 0);
+		int last_error = atomic_xchg(&st->last_error, 0);
 
+		if (report && failed)
+			pr_info("K70PSCIError: cpu=%u ret=%d begin=%llu end=%llu\n",
+				cpu, last_error, (u64)atomic64_read(&st->error_begin),
+				(u64)atomic64_read(&st->error_end));
+		if (report && calls)
+			pr_info("K70PSCIResult: cpu=%u state=0x4100c344 calls=%d failed=%d last_ret=%d last_error=%d\n",
+				cpu, calls, failed, atomic_read(&st->last_ret), last_error);
 		if (report && (core || shallow || deep || other || runtime))
 			pr_info("K70PSCIStats: cpu=%u core=%d shallow=%d deep=%d other=%d runtime_cluster=%d\n",
 				cpu, core, shallow, deep, other, runtime);
@@ -131,6 +164,7 @@ static void __init vermeer_cluster_init(void)
 {
 	int ret;
 
+	cluster_enabled = true;
 	ret = register_trace_psci_domain_idle_enter(vermeer_cluster_enter, NULL);
 	if (!ret) {
 		ret = register_trace_psci_domain_idle_exit(vermeer_cluster_exit, NULL);
@@ -211,20 +245,28 @@ static int vermeer_prepare_late(void)
 	vermeer_cn0_s2idle(true);
 	vermeer_xo_s2idle(true);
 	vermeer_dsp_s2idle(true);
+	vermeer_pdc_snapshot(true);
 	vermeer_cluster_stats(false);
 	return 0;
 }
 
 static void vermeer_restore_early(void)
 {
-	vermeer_cluster_stats(true);
+	vermeer_pdc_snapshot(false);
 	vermeer_wake_route();
 	vermeer_dsp_s2idle(false);
 	vermeer_xo_s2idle(false);
 	vermeer_cn0_s2idle(false);
 }
 
+/* A sibling may return after restore_early. Drain after device resume. */
+static void vermeer_suspend_end(void)
+{
+	vermeer_cluster_stats(true);
+}
+
 static const struct platform_s2idle_ops vermeer_s2idle_ops = {
+	.end = vermeer_suspend_end,
 	.prepare_late = vermeer_prepare_late,
 	.restore_early = vermeer_restore_early,
 };
