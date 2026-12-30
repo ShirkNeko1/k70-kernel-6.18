@@ -4,6 +4,19 @@
 
 这里按 Git 历史从新到旧索引修改过根目录中文指南的提交。日期取自提交作者。排查时先搜索错误原文或组件名，再用提交号查看当时的文档和实现。旧命令、默认值和实机结果只适用于相应版本。
 
+## N11 AOD 休眠定时冻结与唤醒光感丢样修复（aodfix12）
+
+- 国行 OS4.0.2.0.XNKCNXM、B 槽、`6.18.70-android17-6-4k-vermeer-n11line2` 室内亮处实机只读采样（基于工作区已暂存的 `n11line2` 改动）复现“遮挡有时熄屏、有时只降亮度，长遮挡移开后恢复延迟”，确认三项叠加根因：
+  - `vermeer-aod` 仅通过 `ALooper_pollOnce()` 等待遮挡（500/800 ms）、解除遮挡（350 ms）、窗口（250 ms）和重试（250 ms）定时，不持有唤醒源。一次近距事件到期前 29 ms 进入 `s2idle` 并休眠约 11.4 s，面板持续亮着直到 `smp2p-adsp` 唤醒后才补发关屏并随即恢复；另两次遮挡与一次长遮挡移开仅因 `qcom_rx_wakelock` 或同步耗时恰好拖住休眠才未冻结。
+  - `s2idle` 期间 `TCS3720ALSPRX Ambient Light Sensor Wakeup` 丢弃中间采样（重叠窗口仅 80 条），三段室内遮挡均跳过中间亮度台阶导致 `check_fall()` 漏判；同期 `TCS3720ALSPRX Ambient Light Sensor Non-wakeup` 保留完整 1000 条 20–25 ms FIFO 序列（80/80 覆盖唤醒样本），且移开时比唤醒型光感早约 201 ms 出现回升。
+  - 虚拟 `proximity` 在两次长遮挡移开后仍停留在近距状态（其中一次维持约 198 s 才报远），导致后续遮挡不再发出新的按变化近距事件。
+- 修复：
+  - `drivers/gpu/drm/panel/panel-xiaomi-vermeer-n11.c` 注册 `vermeer-aod` 唤醒源，`doze_brightness` 新增 `hold <session> <ms>`（校验当前奇数会话，上限 1500 ms，`0` 或退出 AOD 会话时立即 `__pm_relax()`）。
+  - `vendor/xiaomi/vermeer/hal/display/aod.c` 保留唤醒型光感用于触发 `smp2p-adsp` 唤醒，同时订阅非唤醒型光感（独立 `light_queue`，缺少或与唤醒句柄相同时不重复注册，非唤醒队列可用时忽略唤醒队列光感样本，每次先排空非唤醒光感再处理距离事件）。仅在存在遮挡/解除遮挡/重试或码值变化不少于 256 的大跨度亮度窗口定时时按需申请受限唤醒源，稳态室内闪烁不持有唤醒锁。
+- 同步更新 `vendor/xiaomi/vermeer/README.zh-CN.md` 和 `vendor/xiaomi/vermeer/scripts/test_n11_doze.{c,py}`（补入 `n11_hold_locked`、`hold_ms`、`subscribe_nonwake_light` 去重回退以及三段实机室内非唤醒光感遮挡回放）。
+- 验证：基于 `64fb77fd943c`（与当前 `HEAD` 树哈希一致）与已暂存的 `n11line2` 改动，使用国行 OS4.0.2.0.XNKCNXM 构建 `out/aodfix12-debug-sukisu`（`6.18.70-android17-6-4k-vermeer-aodfix12`，开启调试、启动日志、KASAN 与 SukiSU）。`make -f build.mk check-vermeer` 通过 377 项单测（缺少 `qemu-aarch64` 跳过 1 项）、183 项配置覆盖和 ACK 基线校验；`git diff --check` 与 `git diff --cached --check` 通过；`verify-boot`、`verify-modules`（177 个 SELinux 标签、7 个 WLAN 模块 / 1099 项 CRC、22 个 EROFS 模块 / 3040 项 CRC）及 AnyKernel3 独立回读校验通过（确认含 `n11line2` 链路参数与 `vermeer-aod`）。未执行 `check-board-off`（本次未改动公共内核对象）。随包 SukiSU 沿用 `--skip-ksu-symbol-check`。
+- 实机刷入与核验：备份 B 槽旧三分区并核对哈希后，经授权在 TWRP 执行 `VERMEER_DRY_RUN=1` 演练与整包刷入，三份分区独立回读匹配。36 s 启动进入 Android（B 槽，`Enforcing`，`kernelsu` 与厂商模块已加载，`/vendor/vm-system/vermeer-aod` 哈希与产物一致，`vermeer-aod` 唤醒源已注册）。后续只读采样显示 `errors=0`、`aod_resumes=33`、`vermeer-aod` 唤醒源计数 `active=9 event=12 max_time_ms=974`，观察到 3 轮 `cover 2->3` 关屏及 `cover 3->1/2` 恢复成功。待机耗电与无 `DaemonSensorPolicy` 时的非唤醒光感 FIFO 行为仍待长期观察。
+
 ## `169080a781c6` · N11 画面更新时的横向白条
 
 - 外拍视频约 1.93 至 2.50 秒可见一条夹杂彩色噪点的横向亮带，间歇穿过 USB 图标。用户说明其他场景也会出现。缺少同一时刻的合成画面、TE 波形和 DPU 追踪，无法据此断定故障位置。`76c70bcc06dc` 减少 AOD 调光指令，`47879b66db1c` 对可见 AOD 补充整帧完成等待，两者都没有改变传输开始前的行计数周期。

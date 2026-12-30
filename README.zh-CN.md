@@ -148,7 +148,7 @@ make -f build.mk ROM_DIR= VENDOR_BOOT_BASE= OUT_DIR=out/standalone verify-boot v
 - 遇到 `Engine(7)`，若前面有 `Can't open COW device`，核对映射的主次设备号和内核日志中的 `Vermeer: timed out waiting for`。检查快照和合并状态，不要手删快照或切到安装未完成的槽。合并状态写入仅限 `misc` 偏移 32 KiB 处经校验的单个 4 KiB 块。
 - 若 `Engine(5)` 前出现 `Failed to switch xbl boot partition`，检查目标 XBL 所在磁盘的 `/sys/block/<磁盘>/device/scsi_generic`、对应的 `/dev/sg*` 和 `/dev/ufs-bsg*`。写入进度达到 100% 后仍需确认安装结果和下次启动槽。
 - Skyward 自行挂载 vendor，无法触发 Android 首阶段的 fstab 校验回调。内核在用户空间启动前同时核对设备配置和 `/system/etc/recovery.fstab` 的 SHA-256。两者匹配才允许通过 `userdata` 分区节点写入和丢弃块，保留整盘写保护，避免 F2FS 挂载后因写回失败停止。已验证的 Skyward 可从菜单手动清除数据，系统下发的命令由 Recovery 解析执行。**执行清除可能永久删除 A/B 共用数据。** 挂载失败时仍不会自动格式化。若出现 `unknown Skyward fstab`，请停止对数据分区的操作。
-- Skyward 保留 N11 原生 120 Hz 扫描。检测到 Skyward 配置文件时，N11 四通道命令模式使用原厂 DTBO 条目 53 的 `timing@1` 链路参数。调试版可在 `K70DISP` 日志中核对每通道 1.2 Gbit/s 和 PHY 时序 `[00 27 0a 0a 1b 25 0a 0b 0a 02 04 00 20 0f]`。对静止画面闪线的影响尚待实机确认。
+- Skyward 保留 N11 原生 120 Hz 扫描，使用与 Android 相同的四通道 DSI 链路参数，核对方法见第 6 节。
 - `CONFIG_RTC_DRV_PM8XXX=y` 配合 PMK8550 的 `rtc@6100` 提供 `/sys/class/rtc/rtc0/since_epoch`。Skyward 可读取硬件计数并结合 `persist` 上的 `time/ats_2` 偏移校时。设备树不启用 `allow-set-time`。验证时比较 `date +%s` 与可信时钟，硬件计数与校正后的系统时间可能不同。 若偏移已过期，即使 `rtc0` 注册成功也可能显示错误日期。可用 `since_epoch`（秒）加 `ats_2`（小端 64 位毫秒偏移）除以 1000 后的值复核。安装包不会修改 `persist` 或 `/data/vendor/time`。
 - N11 驱动在探测到 `/skyward/device.toml` 时使用初始亮度 200，减小启动时与界面亮度的差值。其他环境仍为 2048。
 
@@ -278,7 +278,9 @@ Vermeer 仅在现有 TCPMSS 路径 MTU 钳制规则处理从 `bt-pan` 进入的 
 
 ### WQHD+ 和刷新率
 
-[N11 面板](drivers/gpu/drm/panel/panel-xiaomi-vermeer-n11.c) 用 DDIC 命令调整扫描频率，DSI 链路维持 120 Hz。[display.c](drivers/platform/xiaomi/vermeer/display.c) 同步 DPU tearcheck，恢复时重新应用保存值。DSI0 在面板同步信号（TE）缺失时的计数周期下限为 25 毫秒。正常 TE 仍按面板节奏触发。重点检查 60 Hz 下是否出现重复 vblank。
+[N11 面板](drivers/gpu/drm/panel/panel-xiaomi-vermeer-n11.c) 用 DDIC 命令调整扫描频率。60、90、120 Hz 共用原厂四通道 DSI 链路参数。在已授权的调试机上先用 `adb shell uname -r` 核对构建号，再从 `K70DISP` 日志核对 `phy0 bitclk=1200000000` 和 PHY 时序 `[00 27 0a 0a 1b 25 0a 0b 0a 02 04 00 20 0f]`。这些是驱动请求值。分别检查冷启动、息屏更新和唤醒后的画面。
+
+[display.c](drivers/platform/xiaomi/vermeer/display.c) 同步 DPU tearcheck，恢复时重新应用保存值。DSI0 在面板同步信号（TE）缺失时的计数周期下限为 25 毫秒。正常 TE 仍按面板节奏触发。重点检查 60 Hz 下是否出现重复 vblank。
 
 若重启后界面元素放大，先用 `adb shell wm size`、`adb shell wm density` 检查。选择 `1440,3200,560` 且物理尺寸为 1440×3200 时，系统可能残留 1080×2400 的强制尺寸。[启动规则](vendor/xiaomi/vermeer/init/restore-wqhd.rc) 仅在启动完成且保存值与生效值均匹配时重置尺寸。手工目标 `make -f build.mk repair-wqhd` 会检查机型、启动状态、分辨率和保存值，再执行 `wm size reset`。它会改变设备设置，保留密度和刷新率。
 
