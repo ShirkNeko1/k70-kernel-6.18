@@ -12,24 +12,24 @@
 #include "../internal.h"
 #include "bcm-voter.h"
 
-/* Boot-only: never change a cached BCM vote mid-transition. */
+/* Parameter changes apply to later aggregations, never rewrite cached votes here. */
 static bool vermeer_allow_mc0_idle;
-module_param_named(vermeer_allow_mc0_idle, vermeer_allow_mc0_idle, bool, 0655);
+module_param_named(vermeer_allow_mc0_idle, vermeer_allow_mc0_idle, bool, 0644);
 MODULE_PARM_DESC(vermeer_allow_mc0_idle,
 		 "Allow an idle Vermeer MC0 sleep vote to reach zero");
 
 static bool vermeer_allow_sh0_idle;
-module_param_named(vermeer_allow_sh0_idle, vermeer_allow_sh0_idle, bool, 0655);
+module_param_named(vermeer_allow_sh0_idle, vermeer_allow_sh0_idle, bool, 0644);
 MODULE_PARM_DESC(vermeer_allow_sh0_idle,
 		 "Allow an idle Vermeer SH0 sleep vote to reach zero");
 
 static bool vermeer_allow_cn0_idle;
-module_param_named(vermeer_allow_cn0_idle, vermeer_allow_cn0_idle, bool, 0655);
+module_param_named(vermeer_allow_cn0_idle, vermeer_allow_cn0_idle, bool, 0644);
 MODULE_PARM_DESC(vermeer_allow_cn0_idle,
 		 "Allow an idle Vermeer CN0 sleep vote to reach zero");
 
 static bool vermeer_allow_sn0_idle;
-module_param_named(vermeer_allow_sn0_idle, vermeer_allow_sn0_idle, bool, 0655);
+module_param_named(vermeer_allow_sn0_idle, vermeer_allow_sn0_idle, bool, 0644);
 MODULE_PARM_DESC(vermeer_allow_sn0_idle,
 		 "Allow an idle Vermeer SN0 sleep vote only with MC0 floor");
 
@@ -336,7 +336,7 @@ void vermeer_cn0_s2idle(bool entering)
 		saved_votes, READ_ONCE(cn0_votes), saved.observed, saved.initial,
 		saved.floor, saved.clients);
 	pr_info("K70CN0: seen=%d floor=%d demand=%d nodes=%#llx truncated=%d\n",
-		!!(cn0_entry & CN0_SEEN), !vermeer_allow_cn0_idle,
+		!!(cn0_entry & CN0_SEEN), !READ_ONCE(vermeer_allow_cn0_idle),
 		!!(cn0_entry & CN0_DEMAND), cn0_entry & CN0_NODES,
 		!!(cn0_entry & CN0_TRUNCATED));
 }
@@ -355,7 +355,7 @@ static void vermeer_adjust_sleep(struct bcm_voter *voter, struct qcom_icc_bcm *b
 		}
 #endif
 		/* Preserve CN0's one-hot sleep request after ICC sync. */
-		if (!vermeer_allow_cn0_idle && !strcmp(bcm->name, "CN0"))
+		if (!READ_ONCE(vermeer_allow_cn0_idle) && !strcmp(bcm->name, "CN0"))
 			bcm->vote_y[sleep] = bcm->enable_mask;
 		return;
 	}
@@ -363,7 +363,7 @@ static void vermeer_adjust_sleep(struct bcm_voter *voter, struct qcom_icc_bcm *b
 	idle = bcm->keepalive && !bcm->vote_x[sleep] && !bcm->vote_y[sleep];
 	if (!strcmp(bcm->name, "MC0")) {
 		/* A real DDR request must never be tagged as a synthetic floor. */
-		bool floor = idle && !vermeer_allow_mc0_idle;
+		bool floor = idle && !READ_ONCE(vermeer_allow_mc0_idle);
 
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_INTERCONNECT_QCOM_BCM_VOTER_VERMEER)
 		record_mc_vote(bcm);
@@ -375,8 +375,8 @@ static void vermeer_adjust_sleep(struct bcm_voter *voter, struct qcom_icc_bcm *b
 	}
 
 	/* SN0 may idle only while the MC0 floor policy is enabled. */
-	floor = idle && ((!vermeer_allow_sh0_idle && !strcmp(bcm->name, "SH0")) ||
-			 ((!vermeer_allow_sn0_idle || vermeer_allow_mc0_idle) &&
+	floor = idle && ((!READ_ONCE(vermeer_allow_sh0_idle) && !strcmp(bcm->name, "SH0")) ||
+			 ((!READ_ONCE(vermeer_allow_sn0_idle) || READ_ONCE(vermeer_allow_mc0_idle)) &&
 			  !strcmp(bcm->name, "SN0")));
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_INTERCONNECT_QCOM_BCM_VOTER_VERMEER)
 	record_fabric_vote(bcm, floor);
