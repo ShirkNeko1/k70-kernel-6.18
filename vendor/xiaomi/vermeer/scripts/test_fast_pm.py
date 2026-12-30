@@ -526,6 +526,13 @@ typedef uint32_t u32;
 typedef uint64_t u64;
 #define __iomem
 #define U64_MAX UINT64_MAX
+typedef int32_t s32;
+struct arm_smccc_res { unsigned long a0; };
+#define current ((void *)1)
+#define in_interrupt() false
+#define ARM_SMCCC_OWNER_NUM(id) (((id) >> 24) & 0x3f)
+#define ARM_SMCCC_FUNC_NUM(id) ((id) & 0xffff)
+#define ARM_SMCCC_OWNER_SIP 2
 #define BIT(n) (1u << (n))
 #define ARRAY_SIZE(a) (sizeof(a)/sizeof(*a))
 static unsigned char regs[65536];
@@ -534,6 +541,14 @@ static int reads;
 """ + body + r"""
 int main(void) {
     struct cpuss_sample s;
+    struct arm_smccc_res res = {.a0 = -3UL};
+    scm_target = &scm_status[8][0];
+    cpuss_smc_done(NULL, 0, 0xc2000501, &res);
+    cpuss_smc_done(current, 0, 0xc2000502, &res);
+    cpuss_smc_done(current, -1, 0xc2000501, &res);
+    assert(!scm_target->seen);
+    cpuss_smc_done(current, 0, 0xc2000501, &res);
+    assert(scm_target->seen && scm_target->status == -3);
     seq_base = regs;
     configs[7] = (struct cpuss_cfg){8, 16, 0, 0};
     cpuss_read(7, &s);

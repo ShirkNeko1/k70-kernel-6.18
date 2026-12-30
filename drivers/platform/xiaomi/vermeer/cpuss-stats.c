@@ -4,7 +4,9 @@
  * and Vermeer vendor_boot cpuss-sleep-stats@17800054. Firmware owns
  * counter enables. Never reset them or change the sequencer configuration.
  */
+#include <linux/arm-smccc.h>
 #include <linux/cpu.h>
+#include <linux/interrupt.h>
 #include <linux/debugfs.h>
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/io.h>
@@ -14,6 +16,9 @@
 #include <linux/module.h>
 #include <linux/soc/qcom/vermeer.h>
 #include <clocksource/arm_arch_timer.h>
+
+struct arm_smccc_args;
+#include "../../../firmware/qcom/qcom_scm_trace.h"
 
 #define APSS_SEQ_BASE 0x178c0000
 #define CLUSTER_IDX 8
@@ -71,6 +76,28 @@ static bool cpuss_raw_count(unsigned int idx, u64 *value)
 	return *value != U64_MAX;
 }
 
+/* The SCM API folds firmware -2 (argument) and -3 (address) into
+ * -EINVAL. Retain only the status of this task's synchronous SIP IO_READ
+ * calls. Do not trace arguments or any returned register contents.
+ */
+struct cpuss_scm_status {
+	int status;
+	bool seen;
+};
+
+static struct cpuss_scm_status scm_status[CLUSTER_IDX + 1][2];
+static struct cpuss_scm_status *scm_target;
+
+static void cpuss_smc_done(void *task, int ret, u64 id, struct arm_smccc_res *res)
+{
+	if (task != current || in_interrupt() || ret ||
+	    ARM_SMCCC_OWNER_NUM(id) != ARM_SMCCC_OWNER_SIP ||
+	    ARM_SMCCC_FUNC_NUM(id) != 0x501 || !scm_target)
+		return;
+	scm_target->status = (s32)res->a0;
+	scm_target->seen = true;
+}
+
 static int cpuss_show(struct seq_file *s, void *unused)
 {
 	unsigned int i;
@@ -85,6 +112,9 @@ static int cpuss_show(struct seq_file *s, void *unused)
 			   i, cfg->count_rc, cfg->residency_rc, cfg->counts, cfg->residency,
 			   v.count[0], v.count[1], v.count[2], v.count[3],
 			   v.ticks[0], v.ticks[1], v.ticks[2]);
+		seq_printf(s, "scm_idx=%u seen=%d/%d status=%d/%d\n", i,
+			   scm_status[i][0].seen, scm_status[i][1].seen,
+			   scm_status[i][0].status, scm_status[i][1].status);
 		if (cpuss_raw_count(i, &raw))
 			seq_printf(s, "raw_idx=%u %s=%llu enable=unknown\n",
 				   i, i == CLUSTER_IDX ? "d4" : "c4", raw);
@@ -129,6 +159,7 @@ void vermeer_cpuss_boundary(const char *phase, u32 seq)
 
 static int __init vermeer_cpuss_init(void)
 {
+	int trace_rc;
 	unsigned int i;
 
 	if (!of_machine_is_compatible("xiaomi,vermeer") ||
@@ -138,15 +169,26 @@ static int __init vermeer_cpuss_init(void)
 		pr_info("K70CPUSS: SCM unavailable\n");
 		return 0;
 	}
+	trace_rc = register_trace_scm_smc_done(cpuss_smc_done, current);
 	for (i = 0; i <= CLUSTER_IDX; i++) {
 		struct cpuss_cfg *cfg = &configs[i];
 		bool cluster = i == CLUSTER_IDX;
 		phys_addr_t count = cluster ? 0x178a0098 : 0x17800054 + 0x10000 * i;
 		phys_addr_t res = APSS_SEQ_BASE + (cluster ? 0xc030 : 0xc004 + 4 * i);
 
+		scm_target = &scm_status[i][0];
 		cfg->count_rc = qcom_scm_io_readl(count, &cfg->counts);
+		scm_target = &scm_status[i][1];
 		cfg->residency_rc = qcom_scm_io_readl(res, &cfg->residency);
 	}
+	scm_target = NULL;
+	if (!trace_rc) {
+		unregister_trace_scm_smc_done(cpuss_smc_done, current);
+		tracepoint_synchronize_unregister();
+	}
+	pr_info("K70CPUSSSCM: trace_rc=%d cluster_seen=%d/%d status=%d/%d\n",
+		trace_rc, scm_status[CLUSTER_IDX][0].seen, scm_status[CLUSTER_IDX][1].seen,
+		scm_status[CLUSTER_IDX][0].status, scm_status[CLUSTER_IDX][1].status);
 	seq_base = ioremap(APSS_SEQ_BASE, SZ_64K);
 	if (!seq_base)
 		return -ENOMEM;
