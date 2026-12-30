@@ -189,6 +189,8 @@ int main(void) {
         first, second = result['wake_locks']
         self.assertEqual(first['setter'], '99')
         self.assertEqual(first['cause'], 'clock_change')
+        resumed = decode([timer('resume_change'), ws(12, 1), timer('notified'), ws(12, 0)])
+        self.assertEqual(resumed['wake_locks'][0]['cause'], 'resume_change')
         self.assertIn('end', first)
         self.assertNotIn('end', second)
         self.assertNotIn('setter', second)

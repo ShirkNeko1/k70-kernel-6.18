@@ -11,6 +11,8 @@
 | Recovery 安装包 | [AnyKernel3](anykernel/README.md) 的槽位检查、载荷摘要和回退条件 |
 | HAL 或待机回归 | 下方服务验证清单、[采集脚本](scripts/README.zh-CN.md)和[Kiwi 诊断](kiwi-fast-pm.zh-CN.md) |
 
+调试版 Kiwi 的 `VERMEER_KIWI_FAST_PM=1` 同时传给 CNSS 与 qcacld。板级 DRV 下，RX 投递线程在 WoW 应答后、HIF 挂起前停止。快速路径收到 DRV_ENABLE 应答后沿用挂起前的 1 ms L1SS 等待预算，出现唤醒请求或硬件禁止条件即退出。回退时将 FAST_PM 和 MODE1 均设为 0，使用同轮内核和模块。详见[挂起时序](kiwi-fast-pm.zh-CN.md)。
+
 ## 构建与核验
 
 打包覆盖层时，erofs-utils 1.9 的 Zstd 初始化会固定输出两条关于 fitblk 和未对齐压缩的提示。`overlay.py` 仅在 mkfs 成功时略去这两条原文，其他诊断照常输出。失败时保留完整标准错误。压缩参数、磁盘布局、fsck 与 SELinux 标签校验不变。

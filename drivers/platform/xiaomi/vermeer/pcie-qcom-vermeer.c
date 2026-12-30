@@ -665,7 +665,7 @@ enable:
 	/* All child noirq config traffic has finished. GLINK uses IRQF_NO_SUSPEND. */
 	smp_store_release(&access_blocked, true);
 	ret = drv_send(DRV_ENABLE, &submitted);
-	if (ret || mode == 1 || !drv_link_ready(parf, fast, "enabled", false)) {
+	if (ret || mode == 1 || !drv_link_ready(parf, fast, "enabled", fast)) {
 		/* An ACK timeout does not prove the request was not received. */
 		undo = 0;
 		if (submitted)

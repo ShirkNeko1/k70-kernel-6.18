@@ -39,6 +39,7 @@ $(error VERMEER_KIWI_FAST_PM must be 0, or 1 with VERMEER_DEBUG=1)
 endif
 export VERMEER_KIWI_FAST_PM
 args-platform += VERMEER_KIWI_FAST_PM=1
+args-qcacld-3.0 += VERMEER_KIWI_FAST_PM=1
 endif
 
 VERMEER_KIWI_MODE1 ?= 0

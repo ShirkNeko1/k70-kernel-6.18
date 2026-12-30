@@ -5502,6 +5502,10 @@ CLEAN_DIRS := $(addsuffix *.o,$(sort $(OBJS_DIRS))) \
 	      $(addsuffix .*.o.cmd,$(sort $(OBJS_DIRS)))
 clean-files := $(CLEAN_DIRS)
 
+ifeq ($(VERMEER_KIWI_FAST_PM),1)
+ccflags-y += -DVERMEER_KIWI_RX_AFTER_WOW
+endif
+
 ifeq ($(VERMEER_KIWI_MODE1),1)
 ccflags-y += -DVERMEER_KIWI_MODE1
 endif

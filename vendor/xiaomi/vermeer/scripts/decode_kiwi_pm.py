@@ -57,7 +57,7 @@ def decode(lines):
                     timer['consume'] = ts
                     timer['cancelled'] = phase == 'consume_cancel'
                     timer['consumer_tgid'] = task[2] if task else None
-            elif phase in ('fire', 'clock_change'):
+            elif phase in ('fire', 'clock_change', 'resume_change'):
                 if cpu in timers:
                     raise ValueError('overlapping timer callbacks')
                 timers[cpu] = dict(fields, fire=ts, cause=phase, activated=False)

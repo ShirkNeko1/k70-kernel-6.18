@@ -15,7 +15,7 @@
 
 ## 收包线程与总线挂起
 
-Kiwi 调试版开启 `VERMEER_KIWI_MODE1=1` 且使用 DP RX 线程时，cfg80211 先暂停 TX 和补包线程，RX 投递线程继续运行。PMO 总线挂起请求成功后，在 HIF 挂起前通过原有事件通知各线程处理队列并等待停止确认。运行时 PM 保持原时序。
+Kiwi 调试版开启快速挂起（板级 DRV）或模式 1，且使用 DP RX 线程时，cfg80211 先暂停 TX 和补包线程，RX 投递线程继续运行。PMO 总线挂起请求成功后，在 HIF 挂起前通过原有事件通知各线程处理队列并等待停止确认。运行时 PM 保持原时序。
 
 有活动 RC0 票据时，系统挂起在请求 WoW 前和 PMO 成功后各检查一次。出现 `reject_rc_pre` 时还未请求 WoW，出现 `reject_rc_ack` 时先恢复 PMO。检查通道、票据、ACK 和挂起期间的唤醒事件。任一检查发现唤醒后，本张票据失效，后续 ACK 无法恢复它。CNSS 和 PCIe 的后续检查仍然生效。
 
@@ -23,7 +23,7 @@ Kiwi 调试版开启 `VERMEER_KIWI_MODE1=1` 且使用 DP RX 线程时，cfg80211
 
 ## 快速挂起预设
 
-`VERMEER_KIWI_FAST_PM` 在调试版默认 1，普通版固定为 0。调试版设为 0 可回退。它独立于固件诊断开关 `VERMEER_KIWI_MODE1`。使用独立目录，内核、CNSS 和覆盖层必须来自同一轮构建。例如在仓库根目录执行以下命令，ROM 指向官方全量 OTA。
+`VERMEER_KIWI_FAST_PM` 在调试版默认 1，普通版固定为 0。调试版设为 0 可回退。它独立于固件诊断开关 `VERMEER_KIWI_MODE1`。使用独立目录，内核、CNSS、qcacld 和覆盖层必须来自同一轮构建。例如在仓库根目录执行以下命令，ROM 指向官方全量 OTA。
 
 ```bash
 args=(ROM_ZIP="$ROM" OUT_DIR=out/fast-v35 KBUILD_BUILD_VERSION=v35 VERMEER_KIWI_MODE1=1 VERMEER_KIWI_FAST_PM=1)

@@ -509,7 +509,8 @@ ret:
 }
 
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI) && \
-	defined(VERMEER_KIWI_MODE1)
+	(defined(VERMEER_KIWI_MODE1) || (defined(VERMEER_KIWI_RX_AFTER_WOW) && \
+				       defined(CONFIG_PCIE_QCOM_VERMEER_DRV)))
 #define VERMEER_KIWI_LATE_RX_SUSPEND
 
 /*
