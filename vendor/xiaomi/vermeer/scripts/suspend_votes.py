@@ -158,6 +158,30 @@ def machine_clock(block):
         return seq, a, b, c, d
 
 
+def retry_timing(block):
+    """Compare timestamps only within a verified machine_suspend window."""
+    clock = machine_clock(block)
+    if not clock:
+        return
+    seq, entry, flush, end, _ = clock
+    timers = [int(t) for t in re.findall(
+        r'K70TimerPending: [^\n]*?canceled=1 resume_work=1 tick=(\d+)\b', block)]
+    timers = [t for t in timers if entry <= t <= end]
+    for tick in timers:
+        phase = 'before_final_flush' if tick < flush else 'after_final_flush'
+        yield f'  seq={seq} resume_timer={phase} exit_delta_ms={(end-tick)/19200:.3f}'
+    for cpu, rc, start, stop in re.findall(
+            r'K70PSCIError: cpu=(\d+) ret=(-\d+) begin=(\d+) end=(\d+)', block):
+        a, b = int(start), int(stop)
+        if not entry <= a <= b <= end:
+            yield f'  seq={seq} cpu={cpu} psci_error={rc} timing=unpaired'
+            continue
+        relation = 'unknown'
+        if len(timers) == 1:
+            relation = 'before' if timers[0] < a else 'during' if timers[0] <= b else 'after'
+        yield f'  seq={seq} cpu={cpu} psci_error={rc} timer_vs_call={relation}'
+
+
 def channel_evidence(block):
     """Only compare channel 0 inside the final verified machine window."""
     if 'K70RSCComplete:' not in block:
@@ -177,7 +201,7 @@ def channel_evidence(block):
     if psci >= 0:
         rising |= psci & ~initial
     for bit, label in ((2, 'sleep'), (1, 'wake')):
-        status = 'completion_edge' if rising & bit else 'no_new_evidence'
+        status = 'raw_rising_bit' if rising & bit else 'no_new_evidence'
         yield f'  rsc_channel=0 seq={seq} {label}={status}'
 
 
@@ -287,7 +311,8 @@ def slot_evidence(block):
 def wake_context(block):
     for tag in ('K70PCIeClk', 'K70TCSExec', 'K70WakeRoute', 'K70AOP',
                 'K70AOPSync', 'K70DDRSync', 'K70DDRSyncLPM', 'K70PSCIStats', 'K70PSCIRetry',
-                'K70RSCComplete', 'K70TimerPending', 'K70Alarm', 'K70Timer', 'K70Touch', 'K70LinkFail', 'K70AOSSClients'):
+                'K70PSCIError', 'K70PDCWake', 'K70PSCIResult', 'K70RSCGenpd', 'K70RSCComplete', 'K70TimerPending',
+                'K70Alarm', 'K70Timer', 'K70Touch', 'K70LinkFail', 'K70AOSSClients'):
         for line in re.findall(tag + r': [^\n]+', block):
             yield '  ' + line
     for cookie in set(re.findall(r'K70Alarm: .*?source=timerfd cookie=([1-9]\d*) ', block)):
@@ -306,7 +331,7 @@ def context(block):
 
     for reason in re.findall(r'Abort: (?:Last active Wakeup Source|Pending Wakeup Sources): (\S+)', block):
         yield f'  abort_source={reason}'
-    for line in re.findall(r'K70Links: [^\n]+', block):
+    for line in re.findall(r'K70(?:Links|ARCInput): [^\n]+', block):
         yield '  ' + line
     seqs = re.findall(r'K70TCS: seq=(\d+) dirty=[01] ret=0\b', block)
     for seq, details in re.findall(r'K70ARCSource: seq=(\d+) ([^\n]+)', block):
@@ -320,10 +345,44 @@ def context(block):
                 yield f'  subsystem={name} entries={count} sleep_ms={ms} window_ms={ticks / 19200:.1f}'
 
 
+def cpuss_evidence(block):
+    rows = re.findall(r'K70CPUSS: seq=(\d+) phase=(late|early) ([^\n]+)', block)
+    if not rows:
+        return
+    if len(rows) != 2 or rows[0][:2] != (rows[1][0], 'late') or rows[1][1] != 'early':
+        yield '  cpuss=unpaired'
+        return
+    a, b = [dict(re.findall(r'(\w+)=(\S+)', row[2])) for row in rows]
+    try:
+        if (any(a[k] != b[k] for k in ('cfg', 'cfg_rc', 'cpu_mask')) or
+                int(b['counter']) <= int(a['counter'])):
+            yield '  cpuss=unpaired'
+            return
+        count, ticks = (int(x, 0) for x in a['cfg'].split('/'))
+        cr, tr = map(int, a['cfg_rc'].split('/'))
+        fields = [k for i, k in enumerate(('d1', 'd2d', 'd3', 'd4'))
+                  if not cr and count & (1 << i)]
+        fields += [k for bit, k in ((1, 'd2_ticks'), (4, 'd4_ticks'))
+                   if not tr and ticks & bit]
+        if int(a['cpu_mask'], 0):
+            fields.append('c4_sum')
+        delta = {k: int(b[k]) - int(a[k]) for k in fields}
+    except (KeyError, ValueError):
+        yield '  cpuss=unpaired'
+        return
+    if not delta:
+        yield '  cpuss=unavailable'
+        return
+    yield f"  cpuss seq={rows[0][0]} cpu_mask={a['cpu_mask']} " + ' '.join(
+        f'{k}={n}' if n >= 0 else f'{k}=reset_or_wrap' for k, n in delta.items())
+
+
 def summarize(block):
+    yield from cpuss_evidence(block)
     for match in WIFI.finditer(block):
         yield match[0]
     yield from interval_evidence(block)
+    yield from retry_timing(block)
     yield from channel_evidence(block)
     yield from slot_evidence(block)
     yield from wake_context(block)

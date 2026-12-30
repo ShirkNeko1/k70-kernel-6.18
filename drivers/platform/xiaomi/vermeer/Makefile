@@ -15,6 +15,9 @@ ifeq ($(CONFIG_XIAOMI_VERMEER_DCVS),y)
 obj-$(CONFIG_XIAOMI_VERMEER_DEBUG) += dcvs-debug.o
 endif
 obj-$(CONFIG_XIAOMI_VERMEER_DEBUG) += sleep-stats.o
+ifeq ($(CONFIG_QCOM_SCM),y)
+obj-$(CONFIG_XIAOMI_VERMEER_DEBUG) += cpuss-stats.o
+endif
 ifneq ($(filter y,$(CONFIG_XIAOMI_VERMEER_BOOT_LOG) $(CONFIG_XIAOMI_VERMEER_ALT_PSTORE)),)
 obj-y += bootlog.o
 endif

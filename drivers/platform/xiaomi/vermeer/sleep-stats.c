@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Compare the firmware directory with ACK without changing the live reader. */
 #include <linux/debugfs.h>
+#include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/io.h>
 #include <linux/mutex.h>
@@ -225,6 +226,7 @@ void vermeer_freqsync(struct vermeer_votes *v, bool acquired)
 	struct vermeer_ddr_row before[20], after[20];
 	u64 now, start, freq = 0, lpm = 0;
 	u32 counts = 0, durations = 0, empty = 0;
+	u32 lpm_rows = 0, freq_rows = 0, decreased = 0, changed;
 	int i, off, ret, modes;
 
 	if (!v || !v->sync_due)
@@ -250,6 +252,14 @@ void vermeer_freqsync(struct vermeer_votes *v, bool acquired)
 	ret = qmp_send(v->qmp, "{class: ddr, action: freqsync}");
 	if (ret)
 		goto failed;
+	/* Kalama subsystem_sleep_stats waits 500 us after the mailbox ACK
+	 * for the DDR rows to be published. PM_POST_SUSPEND can sleep.
+	 */
+	usleep_range(500, 650);
+	if (vote_offset(v->base) != off) {
+		ret = -EAGAIN;
+		goto failed;
+	}
 	ret = vermeer_read_ddr(v, after, off);
 	if (ret)
 		goto failed;
@@ -264,11 +274,15 @@ void vermeer_freqsync(struct vermeer_votes *v, bool acquired)
 			counts |= BIT(i);
 		if (before[i].ticks != after[i].ticks)
 			durations |= BIT(i);
+		if (before[i].count > after[i].count || before[i].ticks > after[i].ticks)
+			decreased |= BIT(i);
 		if (type == 1 && after[i].name >> 16) {
+			freq_rows |= BIT(i);
 			freq += after[i].ticks;
 			if (!after[i].count)
 				empty |= BIT(i);
 		} else if (!type) {
+			lpm_rows |= BIT(i);
 			lpm += after[i].ticks;
 		}
 	}
@@ -278,6 +292,10 @@ void vermeer_freqsync(struct vermeer_votes *v, bool acquired)
 				v->seq, i, after[i].name, before[i].count, after[i].count,
 				before[i].ticks, after[i].ticks);
 	vermeer_synced_counts(v);
+	changed = counts | durations;
+	pr_info("K70DDRPublish: seq=%u lpm_changed=%#x freq_changed=%#x other_changed=%#x decreased=%#x\n",
+		v->seq, changed & lpm_rows, changed & freq_rows,
+		changed & ~(lpm_rows | freq_rows), decreased);
 	v->next_sync = now + 30ULL * NSEC_PER_SEC;
 	pr_info("K70DDRSync: seq=%u ret=0 modes=%d counts=%#x durations=%#x empty=%#x lpm=%llu freq=%llu start=%llu end=%llu\n",
 		v->seq, modes, counts, durations, empty, lpm, freq, start,
@@ -485,6 +503,7 @@ void vermeer_ddr_boundary(struct vermeer_votes *v, const char *phase)
 	if (!v)
 		return;
 	guard(mutex)(&v->lock);
+	vermeer_cpuss_boundary(phase, v->seq + !strcmp(phase, "late"));
 	soc = msg_offset(readl(v->base + 4));
 	ddr = msg_offset(readl(v->base + 0x1c));
 	off = vote_offset(v->base);

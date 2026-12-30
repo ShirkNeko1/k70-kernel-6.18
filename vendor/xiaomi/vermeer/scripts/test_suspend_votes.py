@@ -9,6 +9,22 @@ LOG = f'PM: suspend entry (s2idle)\n{LATE}\n{EARLY}\nK70FastMC: seq=5 handoff=1 
 
 
 class SuspendVotes(unittest.TestCase):
+    def test_cpuss(self):
+        a = ('K70CPUSS: seq=4 phase=late counter=1 cfg_rc=0/0 cfg=8/4 '
+             'd4=4 d4_ticks=100 cpu_mask=0xff c4_sum=3')
+        b = a.replace('late', 'early').replace('counter=1', 'counter=3').replace(
+            'd4=4', 'd4=6').replace('ticks=100', 'ticks=99')
+
+        def parse(pair):
+            return list(report('PM: suspend entry\n' + pair + '\nPM: suspend exit'))[1]
+
+        pair = a + '\n' + b
+        self.assertEqual(parse(pair), '  cpuss seq=4 cpu_mask=0xff d4=2 d4_ticks=reset_or_wrap c4_sum=0')
+        self.assertEqual(parse(pair.replace('0/0', '-1/-1').replace('0xff', '0')),
+                         '  cpuss=unavailable')
+        for bad in (a, pair.replace('seq=4', 'seq=5', 1), pair.replace('0xff', '0', 1)):
+            self.assertEqual(parse(bad), '  cpuss=unpaired')
+
     def test_psci_return(self):
         log = """K70TCS: seq=9 dirty=1 ret=0
 K70TCSClock: seq=9 paired=1 entry=1 flush=20 exit=300 post=400
@@ -135,22 +151,38 @@ K70Slot: seq=1 bcm=MC0 wake=0 enabled=1/1 expected=0x50000 addr=0x50000/0x50000 
                                    ('dirty=0 ret=0','dirty=0 ret=-1','unverified')]:
             self.assertIn(expected, next(slot_evidence(block.replace(old, new))))
 
+    def test_retry_timing(self):
+        from suspend_votes import retry_timing
+        text = """K70TCSClock: seq=4 paired=1 entry=10 flush=50 exit=100 post=110
+K70TCS: seq=4 dirty=0 ret=0
+K70PSCIError: cpu=2 ret=-1 begin=30 end=40
+K70TimerPending: id=7 canceled=1 resume_work=1 tick=20 age_ms=5"""
+        for tick, phase in [(20, 'before'), (32, 'during'), (60, 'after'), (9, 'unknown')]:
+            rows = list(retry_timing(text.replace('tick=20', f'tick={tick}')))
+            self.assertIn('timer_vs_call=' + phase, rows[-1])
+        self.assertIn('before_final_flush', next(retry_timing(text)))
+        self.assertIn('timing=unpaired', list(retry_timing(text.replace('begin=30', 'begin=0')))[-1])
+        self.assertEqual(list(retry_timing(text.replace('paired=1', 'paired=0'))), [])
+
     def test_channel_evidence(self):
         from suspend_votes import channel_evidence
         block = """K70TCSClock: seq=4 paired=1 entry=1 flush=2 exit=5 post=6
 K70TCS: seq=4 dirty=0 ret=0
 K70RSCComplete: seq=4 flush=1 psci=3 exit=1 ret=0"""
         result = ' '.join(channel_evidence(block))
-        self.assertIn('sleep=completion_edge', result)
+        self.assertIn('sleep=raw_rising_bit', result)
         self.assertIn('wake=no_new_evidence', result)
-        self.assertNotIn('completion_edge', ' '.join(channel_evidence(block.replace('psci=3', 'psci=-1'))))
+        self.assertNotIn('raw_rising_bit', ' '.join(channel_evidence(block.replace('psci=3', 'psci=-1'))))
         for bad in [block + '\n' + block.splitlines()[-1], block.replace('paired=1', 'paired=0'),
                     block.replace('ret=0', 'ret=-1'), block.replace('exit=1', 'exit=-1')]:
             self.assertEqual(list(channel_evidence(bad)), ['  rsc_channel=unpaired'])
 
     def test_resume_context(self):
         from suspend_votes import wake_context
-        rows = ['K70DDRSync: seq=1 ret=-110', 'K70TimerPending: id=3 gen=1 unknown',
+        rows = ['K70PSCIResult: cpu=6 state=0x4100c344 calls=2 failed=1 last_ret=0 last_error=-1',
+                'K70RSCGenpd: seq=9 fresh=0 busy=1 flush_failed=0 off=0 on=0',
+                'K70PDCWake: phase=enter pin=1 spi=481 enabled=1 type=4 level=1',
+                'K70DDRSync: seq=1 ret=-110', 'K70TimerPending: id=3 gen=1 unknown',
                 'K70RSCComplete: seq=4 flush=0 psci=-1 exit=3 ret=0',
                 'K70PSCIStats: cpu=6 core=1 shallow=0 deep=1 other=0 runtime_cluster=0']
         self.assertCountEqual([line.strip() for line in wake_context('\n'.join(rows))], rows)

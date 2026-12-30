@@ -11,6 +11,11 @@ struct dentry;
 struct resource;
 struct qmp;
 struct vermeer_votes;
+#ifdef CONFIG_QCOM_SCM
+void vermeer_cpuss_boundary(const char *phase, u32 seq);
+#else
+static inline void vermeer_cpuss_boundary(const char *phase, u32 seq) {}
+#endif
 void vermeer_pd_boundary(const char *phase);
 void vermeer_freqsync(struct vermeer_votes *v, bool acquired);
 void vermeer_ddr_boundary(struct vermeer_votes *v, const char *phase);
