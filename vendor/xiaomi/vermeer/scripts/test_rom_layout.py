@@ -6,7 +6,8 @@ import subprocess
 import tempfile
 import unittest
 
-from overlay import (migt_init, charger_monitor, configure_init, preserve_boot_control, restore_ric,
+from overlay import (USERDATA_COMPRESS_EXTS, USERDATA_COMPRESS_OPTIONS, migt_init,
+                     charger_monitor, configure_init, preserve_boot_control, restore_ric,
                      userdata_policy)
 from prepare_init_boot import first_stage_fstab
 
@@ -16,7 +17,7 @@ SYSTEM = b'system /system erofs ro wait,slotselect,avb=vbmeta_system,logical,fir
 DATA = ('/dev/block/by-name/userdata /data f2fs rw,nosuid,nodev,nodiscard,inlinecrypt '
         'latemount,wait,fileencryption=xts,keydirectory=/metadata/vold,metadata_encryption=xts')
 F2FS = (DATA.replace('rw,nosuid,nodev,nodiscard,inlinecrypt',
-                     'discard,reserve_root=32768,fsync_mode=nobarrier,inlinecrypt,gc_merge,atgc')
+                     'discard,reserve_root=32768,resgid=1065,fsync_mode=nobarrier,inlinecrypt,gc_merge,atgc')
         + ',check,quota,checkpoint=fs,formattable')
 MIFS = F2FS.replace(' f2fs ', ' mifs ').replace(',atgc', '')
 
@@ -90,34 +91,46 @@ class RomLayoutTests(unittest.TestCase):
         self.assertEqual(first_stage_fstab(stock), stock.replace(b',formattable', b''))
 
     def test_userdata_fallback(self):
-        expected = (DATA.replace('nodiscard,inlinecrypt', 'inlinecrypt,discard,gc_merge,atgc')
+        expected = (DATA.replace('nodiscard,inlinecrypt',
+                                 'inlinecrypt,discard,gc_merge,atgc,reserve_root=32768,resgid=1065,fsync_mode=nobarrier')
                     + ',check,quota,checkpoint=fs')
         stock = F2FS + '\n' + MIFS
         self.assertEqual(userdata_policy(DATA, F2FS + '\n# ' + MIFS, False), expected + '\n')
         for allow in (False, True):
             first = expected + (',formattable' if allow else '')
-            second = first.replace(' f2fs ', ' mifs ').replace(',atgc', '')
             self.assertEqual(userdata_policy(DATA + '\n# end', stock, allow),
-                             first + '\n' + second + '\n# end\n')
+                             first + '\n# end\n')
 
     def test_userdata_fscompress_is_a_formatter_request(self):
         stock = F2FS + '\n' + MIFS
+        self.assertLessEqual(len(USERDATA_COMPRESS_EXTS), 16)
+        self.assertTrue(all(ext and len(ext) < 8 and ext != '*' for ext in USERDATA_COMPRESS_EXTS))
         for allow in (False, True):
             normal = userdata_policy(DATA, stock, allow).splitlines()
             requested = userdata_policy(DATA, stock, allow, fscompress=True).splitlines()
-            self.assertEqual(requested, [line + ',fscompress' for line in normal])
-            self.assertEqual([line.split()[2] for line in requested], ['f2fs', 'mifs'])
-            for line in requested:
-                opts, flags = (column.split(',') for column in line.split()[3:])
-                self.assertNotIn('fscompress', opts)
-                self.assertEqual(flags.count('fscompress'), 1)
-                self.assertEqual('formattable' in flags, allow)
-        self.assertNotIn('fscompress', userdata_policy(DATA, stock, False))
+            self.assertEqual(len(requested), 1)
+            self.assertEqual([line.split()[2] for line in requested], ['f2fs'])
+            base_cols = normal[0].split()
+            req_cols = requested[0].split()
+            self.assertEqual(req_cols[:3], base_cols[:3])
+            self.assertEqual(req_cols[3].split(','),
+                             base_cols[3].split(',') + list(USERDATA_COMPRESS_OPTIONS))
+            self.assertEqual(req_cols[4], base_cols[4] + ',fscompress')
+            opts, flags = (column.split(',') for column in req_cols[3:])
+            self.assertNotIn('fscompress', opts)
+            self.assertEqual(flags.count('fscompress'), 1)
+            self.assertEqual('formattable' in flags, allow)
+        normal = userdata_policy(DATA, stock, False)
+        self.assertNotIn('fscompress', normal)
+        self.assertNotIn('compress_extension=', normal)
 
     def test_userdata_fscompress_keeps_policy_checks(self):
         for flag in ('fscompress', 'fscompress=1'):
             with self.assertRaisesRegex(ValueError, 'fscompress'):
                 userdata_policy(DATA + ',' + flag, F2FS, False, fscompress=True)
+        with self.assertRaisesRegex(ValueError, 'compression option'):
+            userdata_policy(DATA.replace('inlinecrypt', 'inlinecrypt,compress_mode=user'),
+                            F2FS, False, fscompress=True)
         bad = MIFS.replace('metadata_encryption=xts', 'metadata_encryption=other')
         with self.assertRaisesRegex(ValueError, 'metadata_encryption'):
             userdata_policy(DATA, F2FS + '\n' + bad, False, fscompress=True)
@@ -127,13 +140,28 @@ class RomLayoutTests(unittest.TestCase):
         second = MIFS.replace('discard,', 'nodiscard,').replace('gc_merge', 'nogc_merge')
         result = userdata_policy(DATA, first + '\n' + second, False)
         self.assertEqual([line.split()[3] for line in result.splitlines()],
-                         ['rw,nosuid,nodev,nodiscard,inlinecrypt',
-                          'rw,nosuid,nodev,inlinecrypt,nodiscard,nogc_merge'])
+                         ['rw,nosuid,nodev,nodiscard,inlinecrypt,reserve_root=32768,resgid=1065,fsync_mode=nobarrier'])
+        bad = MIFS.replace('gc_merge', 'gc_merge,nogc_merge')
+        with self.assertRaisesRegex(ValueError, 'Invalid ROM userdata gc_merge'):
+            userdata_policy(DATA, first + '\n' + bad, False)
 
     def test_reject_ambiguous_userdata_mount_options(self):
         for opt in ('nodiscard', 'discard', 'nogc_merge', 'gc_merge', 'atgc', 'discard=on'):
             bad = F2FS.replace('inlinecrypt', 'inlinecrypt,' + opt)
             with self.subTest(opt=opt), self.assertRaisesRegex(ValueError, 'Invalid ROM userdata'):
+                userdata_policy(DATA, bad, False)
+        for bad in (
+            F2FS.replace('reserve_root=32768', 'reserve_root=0'),
+            F2FS.replace('reserve_root=32768', 'reserve_root=abc'),
+            F2FS.replace('reserve_root=32768', 'reserve_root'),
+            F2FS.replace('reserve_root=32768', 'reserve_root=32768,reserve_root=1024'),
+            F2FS.replace('resgid=1065', 'resgid=bad'),
+            F2FS.replace('resgid=1065', 'resgid=1065,resgid=1000'),
+            F2FS.replace('fsync_mode=nobarrier', 'fsync_mode=unknown'),
+            F2FS.replace('fsync_mode=nobarrier', 'fsync_mode=posix,fsync_mode=nobarrier'),
+            F2FS.replace('reserve_root=32768,', ''),
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
                 userdata_policy(DATA, bad, False)
         with self.assertRaisesRegex(ValueError, 'Invalid ROM userdata gc_merge'):
             userdata_policy(DATA, F2FS + '\n' + MIFS.replace('gc_merge', 'gc_merge,nogc_merge'), False)

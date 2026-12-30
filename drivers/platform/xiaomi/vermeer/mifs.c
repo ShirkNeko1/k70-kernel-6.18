@@ -3,6 +3,8 @@
 #include <linux/fs.h>
 #include <linux/fs_context.h>
 #include <linux/init.h>
+#include <linux/kernfs.h>
+#include <linux/kobject.h>
 #include <linux/of.h>
 
 static struct file_system_type *vermeer_f2fs __ro_after_init;
@@ -24,6 +26,26 @@ static struct file_system_type vermeer_mifs = {
 	.init_fs_context = vermeer_mifs_init_context,
 };
 
+static void __init vermeer_mifs_link_sysfs(void)
+{
+	struct kernfs_node *f2fs_kn, *link;
+
+	if (!IS_ENABLED(CONFIG_SYSFS) || !fs_kobj || !fs_kobj->sd)
+		return;
+
+	f2fs_kn = kernfs_find_and_get(fs_kobj->sd, "f2fs");
+	if (!f2fs_kn) {
+		pr_warn("Vermeer: missing /sys/fs/f2fs node for mifs alias\n");
+		return;
+	}
+
+	link = kernfs_create_link(fs_kobj->sd, "mifs", f2fs_kn);
+	kernfs_put(f2fs_kn);
+	if (IS_ERR(link) && PTR_ERR(link) != -EEXIST)
+		pr_warn("Vermeer: failed to link /sys/fs/mifs -> f2fs: %pe\n",
+			link);
+}
+
 static int __init vermeer_mifs_init(void)
 {
 	int err;
@@ -38,8 +60,16 @@ static int __init vermeer_mifs_init(void)
 
 	vermeer_mifs.fs_flags = vermeer_f2fs->fs_flags;
 	err = register_filesystem(&vermeer_mifs);
-	if (err)
+	if (err) {
 		put_filesystem(vermeer_f2fs);
-	return err;
+		return err;
+	}
+
+	/*
+	 * Callers mounting via "mifs" may look up /sys/fs/mifs/<dev>, while
+	 * the superblock uses canonical "f2fs" sysfs nodes.
+	 */
+	vermeer_mifs_link_sysfs();
+	return 0;
 }
 late_initcall(vermeer_mifs_init);

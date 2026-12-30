@@ -536,9 +536,24 @@ def userdata_rows(text):
             if (fields := line.partition('#')[0].split())[1:2] == ['/data']]
 
 
-def userdata_mount_options(base, stock):
-    # Import only GC and discard switches. The F2FS and MIFS rows can
-    # differ even when both names resolve to the same filesystem driver.
+# Read-mostly bytecode and static assets avoid frequent fsync() (CP_COMPRESSED
+# full checkpoint) and atomic_write / pin_file conflicts. F2FS caps
+# compress_extension entries at COMPRESS_EXT_NUM (16).
+USERDATA_COMPRESS_EXTS = (
+    'apk', 'so', 'vdex', 'odex', 'oat', 'art', 'dex', 'pak',
+    'ttf', 'ttc', 'otf', 'wasm', 'js', 'css', 'html', 'svg',
+)
+USERDATA_COMPRESS_OPTIONS = (
+    'compress_algorithm=lz4',
+    'compress_log_size=2',
+    'compress_mode=fs',
+    *(f'compress_extension={ext}' for ext in USERDATA_COMPRESS_EXTS),
+)
+FSYNC_MODES = ('posix', 'strict', 'nobarrier')
+
+
+def userdata_mount_options(base, stock, fscompress=False):
+    # Import GC, discard, reservation and fsync switches from the ROM row.
     options = base.split(',')
     source = stock.split(',')
     for group in (('discard', 'nodiscard'), ('gc_merge', 'nogc_merge'), ('atgc',)):
@@ -549,12 +564,38 @@ def userdata_mount_options(base, stock):
             raise ValueError(f"Invalid ROM userdata {group[0]} policy")
         options = [opt for opt in options if opt not in group]
         options.append(selected[0])
+
+    for key in ('reserve_root', 'resgid', 'fsync_mode'):
+        selected = [opt for opt in source if opt.partition('=')[0] == key]
+        if not selected:
+            continue
+        if len(selected) != 1 or '=' not in selected[0]:
+            raise ValueError(f"Invalid ROM userdata {key} policy")
+        value = selected[0].split('=', 1)[1]
+        if key == 'fsync_mode':
+            if value not in FSYNC_MODES:
+                raise ValueError(f"Invalid ROM userdata {key} policy")
+        elif not value.isdigit() or not (0 <= int(value) <= 0xffffffff) or (
+                key == 'reserve_root' and int(value) == 0):
+            raise ValueError(f"Invalid ROM userdata {key} policy")
+        options = [opt for opt in options if opt.partition('=')[0] != key]
+        options.append(selected[0])
+
+    if (any(opt.partition('=')[0] == 'resgid' for opt in options) and
+            not any(opt.partition('=')[0] == 'reserve_root' for opt in options)):
+        raise ValueError("ROM userdata resgid requires reserve_root")
+
+    if fscompress:
+        if any(opt.partition('=')[0].startswith('compress_') for opt in options):
+            raise ValueError("Unexpected base userdata compression option")
+        options.extend(USERDATA_COMPRESS_OPTIONS)
     return ','.join(options)
 
 
 def userdata_policy(text, stock, allow_format, fscompress=False):
-    # The overlay supplies tested mount options. Only add the alternate name
-    # when the ROM authorizes the same device and encryption policy for it.
+    # The overlay supplies tested mount options. Validate every ROM /data row
+    # (including any MIFS fallback), then emit only the canonical f2fs row so
+    # vold uses atgc, /sys/fs/f2fs/<dev> and userdata_backup_sb consistently.
     base = userdata_rows(text)
     original = userdata_rows(stock)
     for row in base + original:
@@ -572,6 +613,7 @@ def userdata_policy(text, stock, allow_format, fscompress=False):
     policy = ['check', 'quota', 'checkpoint=fs']
     if allow_format:
         policy.append('formattable')
+    validated = []
     for row in original:
         if row[0] != original[0][0]:
             raise ValueError("Mismatched ROM userdata devices")
@@ -582,6 +624,7 @@ def userdata_policy(text, stock, allow_format, fscompress=False):
                 raise ValueError(f"Incompatible userdata {key}")
         if 'checkpoint=block' in source or any(source.count(flag) != 1 for flag in policy):
             raise ValueError("Missing or ambiguous ROM userdata policy")
+        validated.append((row[2], userdata_mount_options(opts, row[3], fscompress=fscompress)))
 
     # fscompress belongs to fs_mgr. It only requests a feature at mkfs
     # time and must never imply formattable or become a mount option.
@@ -590,8 +633,8 @@ def userdata_policy(text, stock, allow_format, fscompress=False):
             raise ValueError("Unexpected base userdata fscompress flag")
         policy.append('fscompress')
     flags += ''.join(',' + flag for flag in policy if flag not in current)
-    entries = [' '.join((device, '/data', row[2], userdata_mount_options(opts, row[3]), flags))
-               for row in original]
+    f2fs_type, f2fs_opts = validated[0]
+    entries = [' '.join((device, '/data', f2fs_type, f2fs_opts, flags))]
     lines = text.splitlines()
     index = next(i for i, line in enumerate(lines) if line.partition('#')[0].split() == base[0])
     lines[index:index + 1] = entries
