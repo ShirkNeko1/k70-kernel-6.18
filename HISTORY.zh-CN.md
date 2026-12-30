@@ -4,6 +4,23 @@
 
 这里按 Git 历史从新到旧索引修改过根目录中文指南的提交。日期取自提交作者。排查时先搜索错误原文或组件名，再用提交号查看当时的文档和实现。旧命令、默认值和实机结果只适用于相应版本。
 
+## 5f0b08ecbcb8、d9fc3001a7a6、64cb1708fe0c · ARC 来源、CPUSS 计数与 Kiwi 挂起窗口
+
+对照 MiCode SM8550 5.15 `7fad87dc178d` 的 rpmhpd、clk-rpmh、soc_sleep_stats、subsystem_sleep_stats 和 qcom_cpuss_sleep_stats。无配对域的 EBI 可仅有活动请求。调试版扩展 ARC 最后写入者和 MX、EBI 引用，按原厂 v1 布局只读已启用的 CPUSS 计数，区分 DDR 同步前后变化的行。原厂主机驱动中未找到额外开启 AOSD、CXSD 统计的命令。
+
+此前日志中出现 RX 排队和 DRV_ENABLE 应答后单次 L1SS 采样失败。快速挂起复用 WoW 后停 RX 的流程和限时 L1SS 复查，保留最终队列检查与失败回退。未改变 BCM 下限、时钟释放和 WoW 过滤策略。待实机验证。
+
+## e7452e63373e · 三路 BCM 空闲归零与 MC0 保底
+
+- 对照 MiCode 5.15 `7fad87dc178d` 的 `kalama.c`、`bcm-voter.c`。保活资源初始化后仅给 AMC 和 WAKE 补最低票。恢复 SN0、SH0、CN0 无请求时的睡眠归零，显式关闭 MC0 空闲撤票和 RPMh M3 自动撤票。四个参数的权限从 0655 修正为 0644。旧版拔线热复位记录见 `df6eddf78edb`，本轮尚未验证风险是否消除。
+- 原厂 `soc_sleep_stats.c` 和 `subsystem_sleep_stats.c` 未见独立开启 DDR LPM、AOSD 或 CXSD 的指令。后者的 DDR ioctl 在 freqsync 后等 500 微秒。调试版恢复回读增加同等最短等待并重新验证布局。
+- 上轮日志中 38 次恢复通知有 35 次晚于最后一次 flush。3 次 PSCI -EPERM 集中在最后一次 flush 前已激活 timerfd 的两个重试窗口。旧记录缺少失败调用的独立时间戳，新增每核最近一次失败起止计数用于核实先后，未改变 timerfd、闹钟或唤醒策略。
+
+## 00868e17fe74、ea7ebad04cf3 · Kalama PDC 触发类型与深睡返回值
+
+- 对照原厂 vendor_boot 的 APPS DRV2、CAM RSC、PDC 节点和 MiCode 5.15 `7fad87dc178d` 的 `drivers/soc/qcom/rpmh-rsc.c`、`drivers/irqchip/qcom-pdc.c`。APPS 仅有 channel@0，切换通道的握手位不适合作为其执行依据。保留 genpd 投票路径，改为统计忙、提交失败与电源域通知。补齐 PDC 第二段资源中按 GIC SPI 编号同步的触发类型，限定 Vermeer 原厂资源布局。
+- 上次待机日志中，41 个包含完整入口和 system_server FD 293 通知的窗口有配对的 RSC 时间戳，其中 38 个窗口从 flush 到退出超过一秒。原有 canceled 标记不能区分恢复回调和普通校时。依照同版本 `fs/timerfd.c` 保留取消通知和闹钟，补充调用来源及激活时刻。另采集 PSCI 最深请求在 cpuidle 归一化前的返回值。硬件效果待实机验证。
+
 ## N11 AOD 休眠定时冻结与唤醒光感丢样修复（aodfix12）
 
 - 国行 OS4.0.2.0.XNKCNXM、B 槽、`6.18.70-android17-6-4k-vermeer-n11line2` 室内亮处实机只读采样（基于工作区已暂存的 `n11line2` 改动）复现“遮挡有时熄屏、有时只降亮度，长遮挡移开后恢复延迟”，确认三项叠加根因：
@@ -16,6 +33,11 @@
 - 同步更新 `vendor/xiaomi/vermeer/README.zh-CN.md` 和 `vendor/xiaomi/vermeer/scripts/test_n11_doze.{c,py}`（补入 `n11_hold_locked`、`hold_ms`、`subscribe_nonwake_light` 去重回退以及三段实机室内非唤醒光感遮挡回放）。
 - 验证：基于 `64fb77fd943c`（与当前 `HEAD` 树哈希一致）与已暂存的 `n11line2` 改动，使用国行 OS4.0.2.0.XNKCNXM 构建 `out/aodfix12-debug-sukisu`（`6.18.70-android17-6-4k-vermeer-aodfix12`，开启调试、启动日志、KASAN 与 SukiSU）。`make -f build.mk check-vermeer` 通过 377 项单测（缺少 `qemu-aarch64` 跳过 1 项）、183 项配置覆盖和 ACK 基线校验；`git diff --check` 与 `git diff --cached --check` 通过；`verify-boot`、`verify-modules`（177 个 SELinux 标签、7 个 WLAN 模块 / 1099 项 CRC、22 个 EROFS 模块 / 3040 项 CRC）及 AnyKernel3 独立回读校验通过（确认含 `n11line2` 链路参数与 `vermeer-aod`）。未执行 `check-board-off`（本次未改动公共内核对象）。随包 SukiSU 沿用 `--skip-ksu-symbol-check`。
 - 实机刷入与核验：备份 B 槽旧三分区并核对哈希后，经授权在 TWRP 执行 `VERMEER_DRY_RUN=1` 演练与整包刷入，三份分区独立回读匹配。36 s 启动进入 Android（B 槽，`Enforcing`，`kernelsu` 与厂商模块已加载，`/vendor/vm-system/vermeer-aod` 哈希与产物一致，`vermeer-aod` 唤醒源已注册）。后续只读采样显示 `errors=0`、`aod_resumes=33`、`vermeer-aod` 唤醒源计数 `active=9 event=12 max_time_ms=974`，观察到 3 轮 `cover 2->3` 关屏及 `cover 3->1/2` 恢复成功。待机耗电与无 `DaemonSensorPolicy` 时的非唤醒光感 FIFO 行为仍待长期观察。
+
+## `e42ec6cd746d` · AOP 恢复同步及睡眠序列取证
+
+- 对照 MiCode 5.15 `7fad87dc178d` 的 `soc_sleep_stats.c`。原有待机采样只查 DRV 投票，DDR freqsync 依赖手动读取 debugfs。保留同步前被动读数，增加恢复后有间隔的同步、表布局复核和独立计数回读。
+- 按同版本 `rpmh-rsc.c` 的 v3 偏移只读通道完成位。补充各次重试的 PSCI 记录、按 CPU 独立统计及 SPMI 级联解析。通过现有 timerfd 和唤醒源跟踪点关联激活来源。未改 PCIe 时钟交接、Wi-Fi 唤醒、定时器或 BCM 投票策略。硬件执行与统计刷新待新实机日志核实。
 
 ## `169080a781c6` · N11 画面更新时的横向白条
 

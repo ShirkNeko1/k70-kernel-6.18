@@ -366,16 +366,20 @@ QCRIL 构造日志使用带日期、PID 和 TID 的 logcat threadtime 格式，�
 
 - `K70PSCI` 在集群 PSCI 调用返回后、genpd 恢复前读取同次 flush 的槽。状态 `0x41000044` 和 `0x4100c344` 对应 DT 中的两级集群请求。按 CN0、SH0、SN0、MC0、MC4、SH5 顺序，每项占两位，低位睡眠、高位唤醒。仅解读 valid 中有效位的 issued、complete 新变化。锁繁忙、无新 flush 或时序不匹配时可以没有记录。调用时长不能当作硬件驻留。
 - `K70PSCIStats` 按 CPU 统计 s2idle 域空闲调用返回次数，core 为单核请求，shallow 和 deep 为两级集群请求，runtime_cluster 单列同期非 s2idle 的集群返回。跟踪点不提供固件返回码。`K70PSCIRetry` 保留最近八次 flush 中成功配对的样本，最后一次可能与 `K70PSCI` 重复。
-- `K70RSCComplete` 读取 Vermeer APPS DRV2 v3 的通道 0 完成位。按同一 `K70Retry` 的 seq、open=1、ret=0 和有效 done 核对 flush、psci、exit。-1 表示缺样，位 1 为睡眠，位 0 为唤醒。只有从 0 到 1 的变化支持相应阶段在本次窗口完成。驱动不清位，连续置位或全零均无法判定。
+- `K70PSCIResult` 在设备恢复后汇总每个 CPU 的最深状态请求。calls、failed 为调用和失败次数，last_ret 和 last_error 为最近返回值和最近非零错误。`K70PSCIError` 记录每核最近一次失败调用的起止计数。用 suspend_votes.py 的 timer_vs_call 核对同一窗口内恢复通知的先后顺序，unknown 或 unpaired 表示无法判定。采集点位于 `psci_cpu_suspend_enter()` 返回后，数值是 Linux 返回码，不能直接换算硬件驻留时间。
+- `K70RSCMode` 核对启动时的 solver、hw_channel 和 genpd 路径。Vermeer APPS DRV2 使用单通道 0，由集群 genpd 触发。调试版 `K70RSCGenpd` 的 busy 和 flush_failed 分别表示控制器忙或 flush 失败导致的否决，off/on 统计通知次数，可能包含回滚。fresh=0 时 seq 沿用上次值。旧日志的 `K70RSCComplete` 仅保留原始位变化，不能判定 APPS 休眠成功或失败。
+- `K70PDC` 的 spi_mirror=1 表示映射了原厂中断触发类型表。调试版 `K70PDCWake` 在 noirq 挂起后和恢复前回读 PMIC 级联引脚 1。核对 enabled=1、type=4 和 SPI 481 的 level=1，分别表示已使能、高电平触发和固件表中对应的电平类型。另测 RTC 定时唤醒、电源键及 Wi-Fi 保活。
 - `K70WakeRoute` 记录首次唤醒 IRQ 及 PDC 引脚。spmi=1 表示沿 PMIC 仲裁器的 periph_irq 解析级联路由，-1 表示未找到引脚。路由存在不能证明 PDC 睡眠序列完成。
-- `K70TimerPending` 将仍活跃的 [timerfd] 唤醒源 ID、激活代次与同步 epoll 通知关联。用 cookie 对照 `K70Timer`，用同次启动的进程表查 setter。age_ms 是激活至采样的时长，canceled=1 表示时钟变更通知。碰撞、非同步激活或过期记录显示 unknown。日志限速，缺行不能排除定时器参与。
-- `K70AOP` 的 valid 为 1 时，count_up 和 reset_or_wrap 的位 0、1、2 分别对应 AOSD、CXSD 和 DDR。ddr_changed 是 DDR 表变化的行掩码。调试版在累计挂起时间至少一秒且 DRV 查询成功的恢复周期，于 PM_POST_SUSPEND 尝试一次 DDR freqsync。成功后至少间隔 30 秒，失败后退避 300 秒，debugfs 同步忙时跳过。没有定时唤醒。用 `K70DDRSync` 的 counts、durations 行掩码和 `K70DDRSyncLPM` 观察同步前后变化，empty 标出计数为零的有效频率行。用 `K70AOPSync` 与同轮 early 和 post_suspend 比较独立的三条记录。ret=0 不能证明统计更新。被动快照无变化时，在清醒状态核对原有 `K70FreqSync` 的 QMP 结果和同步后驻留，避免将未更新的统计判成未休眠。
+- `K70TimerPending` 将仍活跃的 [timerfd] 唤醒源 ID、激活代次与同步 epoll 通知关联。用 cookie 对照 `K70Timer`，用同次启动的进程表查 setter。age_ms 是激活至采样的时长，canceled=1 表示时钟变更通知，resume_work=1 表示由 timerfd_resume_work 发出。将激活时刻 tick 与同轮 K70TCSClock 对照，区分入睡前阻塞与恢复期间的通知。碰撞、非同步激活或过期记录显示 unknown。日志限速，缺行不能排除定时器参与。
+- `K70AOP` 的 valid 为 1 时，count_up 和 reset_or_wrap 的位 0、1、2 分别对应 AOSD、CXSD 和 DDR。ddr_changed 是 DDR 表变化的行掩码。调试版在累计挂起时间至少一秒且 DRV 查询成功的恢复周期，于 PM_POST_SUSPEND 尝试一次 DDR freqsync。收到应答后至少等待 500 微秒并复核表布局。成功后至少间隔 30 秒，失败后退避 300 秒，debugfs 同步忙时跳过。没有定时唤醒。用 `K70DDRSync` 的 counts、durations 行掩码和 `K70DDRSyncLPM` 观察同步前后变化，empty 标出计数为零的有效频率行。用 `K70AOPSync` 与同轮 early 和 post_suspend 比较独立的三条记录。ret=0 不能证明统计更新。被动快照无变化时，在清醒状态核对原有 `K70FreqSync` 的 QMP 结果和同步后驻留，避免将未更新的统计判成未休眠。
 
 分析 RPMh 执行证据时，保留 K70TCSClock、K70SlotExit、K70DDRTable、K70Slot、K70TCS、K70Vote、K70Boundary 和 K70XO。用 suspend_votes.py 核对命令槽状态是否变化。定位熄屏唤醒还需 K70Timer、K70Alarm、K70Touch、K70LinkFail 及完整的 PM 入口和出口。
 
 分析显示域关断时，保留同次挂起的 K70MDSS、K70SyncPD 和 K70GDSC。按[电源域与收包关联](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#s2idle-电源域与收包关联)区分软件状态与硬件完成位。
 
-分析 CX 和 MMCX 引用时请保留 K70Links、K70Domain、K70ARCSource、K70ARC 和 K70Extra。用 [suspend_votes.py](vendor/xiaomi/vermeer/scripts/suspend_votes.py) 读取同轮子域状态、缓存写入者、MC0 命令候选槽和各子系统驻留。
+调试版的 `K70CPUSS` 按 `seq` 配对 late 和 early。debugfs 根目录的 `vermeer_cpuss` 中 0–7 为 CPU，8 为集群。count 四列按 C1/C2D/C3/C4 或 D1/D2D/D3/D4 排列，ticks 为 C2/C3/C4 或 D2/占位/D4。仅解释 cfg_rc 成功且 cfg 对应位启用的列，c4_sum 只汇总 cpu_mask 中的核。D4 增长只证明集群进入过该状态。`K70DDRPublish` 的三类掩码分别标明 freqsync 前后 LPM、频率及其他行的变化，decreased 表示可能清零或回绕。统计发布时刻由固件决定。
+
+分析 CX、MX、EBI、XO 和 MMCX 引用时请保留 K70Links、K70Domain、K70ARCInput、K70ARCSource、K70ARC 和 K70Extra。用 [suspend_votes.py](vendor/xiaomi/vermeer/scripts/suspend_votes.py) 读取同轮子域状态、缓存写入者、MC0 命令候选槽和各子系统驻留。K70ARCInput 记录最近一次聚合尝试的发起域及对端输入。peer=none 时只提交活动请求，sleep_input 不代表已发送睡眠票。K70ARCSource 的 equal 表示缓存两端相同，partial 表示缺少一端。槽位匹配本身无法确认硬件执行。
 
 排查 DRV 2 时同时保留 K70RSC、K70MCSource、K70MCScale、K70TCS、K70Vote 和 K70DRV。按[MC0 峰值来源与换算](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#mc0-峰值来源与换算)核对唤醒、睡眠命令以及实际峰值来源。low14 没有直接的 MHz 单位。
 
@@ -387,14 +391,16 @@ DWC3 使用 `dr_mode=otg` 和 `usb-role-switch`，默认角色为 peripheral。G
 
 默认 `mem_sleep_default=s2idle`。PSCI `deep` 有卡死重启风险，长时待机功耗需单独测量。用 `/sys/power/mem_sleep` 查看当前模式。DWC3 在已配置的 USB 数据会话中保留连接和唤醒中断。FunctionFS 的 adb 端点完成非空传输后提供 2 秒唤醒保护，每 500 ms 检查一次可续期的子进程和 USB 在线状态。空读和闲置 PTY 不续期。无线 ADB 离线不能单独证明系统卡死。
 
-Vermeer 默认内建 `CONFIG_INTERCONNECT_QCOM_BCM_VOTER_VERMEER=y`。`bcm-voter-vermeer` 在 `core_initcall` 阶段先于 `qnoc-sm8550` 注册回调，仅匹配 `xiaomi,vermeer`。内建时使用 `bcm_voter_vermeer.` 前缀，启动后可查看 `/sys/module/bcm_voter_vermeer/parameters/`。四个布尔参数默认均为 0，内建模块权限为 `0655`，root 可在运行时读写。
+Vermeer 默认内建 `CONFIG_INTERCONNECT_QCOM_BCM_VOTER_VERMEER=y`。`bcm-voter-vermeer` 在 `core_initcall` 阶段先于 `qnoc-sm8550` 注册回调，仅匹配 `xiaomi,vermeer`。内建时使用 `bcm_voter_vermeer.` 前缀，启动后可查看 `/sys/module/bcm_voter_vermeer/parameters/`。四个布尔参数的文件权限为 `0644`。板级启动值见下表。不要在挂起过程中修改，参数变化只影响后续聚合。
 
 | 参数 | 板级启动值 | 作用 |
 | --- | --- | --- |
 | `vermeer_allow_mc0_idle` | 0 | MC0 空闲时保留最小睡眠投票，合成的投票由 RPMh 单独标记 |
-| `vermeer_allow_sn0_idle` | 0 | 保留 SN0 睡眠下限；放开后拔线深睡会触发 SoC 热复位 |
-| `vermeer_allow_sh0_idle` | 0 | 保留 SH0 睡眠下限；放开后拔线深睡会触发 SoC 热复位 |
-| `vermeer_allow_cn0_idle` | 0 | 保留 CN0 睡眠掩码；放开后拔线深睡会触发 SoC 热复位 |
+| `vermeer_allow_sn0_idle` | 1 | SN0 无真实睡眠请求时允许归零 |
+| `vermeer_allow_sh0_idle` | 1 | SH0 无真实睡眠请求时允许归零 |
+| `vermeer_allow_cn0_idle` | 1 | CN0 无真实睡眠请求时允许归零 |
+
+**拔线待机有热复位风险。** 旧版本曾在这三路同时归零时发生 SoC 热复位。测试前备好可恢复镜像，先核对 `qcom_rpmh.mc_auto=0` 和 `vermeer_allow_mc0_idle=0`，避免 M3 交接撤销 MC0 下限。核对 `K70Vote`、`K70TCS` 的 mc_drop 和 mc_fault，再测 Wi-Fi 保活、RTC 闹钟及电源键唤醒。如需恢复保护，将 board.config 的 SN0、SH0、CN0 三项启动值全部改回 0，保留两个 MC0 开关为 0。
 
 如改为 `m`，应让 SM8550 互连驱动也按模块加载。先加载 RPMh 和 `icc-bcm-voter`，再加载 `bcm-voter-vermeer.ko`，最后加载 `qnoc-sm8550`。直接加载策略模块时传入 `vermeer_allow_sn0_idle=1 vermeer_allow_sh0_idle=1 vermeer_allow_cn0_idle=1`，不带模块前缀。注册和注销只影响后续提交，不会重放已有投票。为覆盖启动阶段，请保留默认内建组合。
 
@@ -429,7 +435,7 @@ cat /sys/kernel/debug/devices_deferred
 
 ### Wi-Fi 启动与待机
 
-Kiwi 调试版启用 `VERMEER_KIWI_MODE1=1` 时，RX 投递线程在 WoW 握手期间继续收包，在 HIF 挂起前停止。若挂起失败，按[Kiwi 收包时序](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#收包线程与总线挂起)区分线程停止失败和队列仍有数据。
+Kiwi 调试版启用 `VERMEER_KIWI_FAST_PM=1`（板级 DRV）或 `VERMEER_KIWI_MODE1=1` 时，RX 投递线程在 WoW 握手期间继续收包，在 HIF 挂起前停止。若挂起失败，按[Kiwi 收包时序](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#收包线程与总线挂起)区分线程停止失败和队列仍有数据。
 
 | 对照项 | 常规值 | 核对位置 |
 | --- | --- | --- |

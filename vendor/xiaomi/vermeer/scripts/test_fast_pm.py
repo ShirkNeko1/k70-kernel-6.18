@@ -123,6 +123,13 @@ int main(void) {
     assert(!drv_link_ready(&reg, true, "pre", true) && now == 1600);
     assert(strstr(logline, "reason=wake"));
     wake_at = -1;
+    ready_at = 1800;
+    assert(drv_link_ready(&reg, true, "enabled", true) && now == 1800);
+    ready_at = 5000;
+    assert(!drv_link_ready(&reg, true, "enabled", true) && now == 2800);
+    wake_at = 2900;
+    assert(!drv_link_ready(&reg, true, "enabled", true) && now == 2900);
+    wake_at = -1;
     ready_at = 0;
     channel = 0;
     assert(vermeer_drv_prepare(&id) == -EOPNOTSUPP);
@@ -506,6 +513,40 @@ int main(void)
         self.execute(code)
         self.execute(debug + code)
         self.execute(debug + '#define VERMEER_KIWI_MODE1\n#define EXPECT_DEFER\n' + code)
+
+        fast = debug + '#define VERMEER_KIWI_RX_AFTER_WOW\n'
+        self.execute(fast + code)
+        self.execute(fast + '#define CONFIG_PCIE_QCOM_VERMEER_DRV\n#define EXPECT_DEFER\n' + code)
+
+    def test_cpuss_banks(self):
+        src = (ROOT / 'drivers/platform/xiaomi/vermeer/cpuss-stats.c').read_text()
+        body = src[src.index('#define APSS_SEQ_BASE'):src.index('static int cpuss_show')]
+        self.execute(r"""
+typedef uint32_t u32;
+typedef uint64_t u64;
+#define __iomem
+#define BIT(n) (1u << (n))
+#define ARRAY_SIZE(a) (sizeof(a)/sizeof(*a))
+static unsigned char regs[65536];
+static int reads;
+#define readq_relaxed(p) (++reads, (uintptr_t)(p) - (uintptr_t)regs)
+""" + body + r"""
+int main(void) {
+    struct cpuss_sample s;
+    seq_base = regs;
+    configs[7] = (struct cpuss_cfg){8, 16, 0, 0};
+    cpuss_read(7, &s);
+    assert(reads == 2 && s.count[3] == 0x8110 && s.ticks[2] == 0xc108);
+    configs[8] = (struct cpuss_cfg){8, 5, 0, 0};
+    cpuss_read(8, &s);
+    assert(reads == 5 && s.count[3] == 0x8118 && s.ticks[2] == 0xc110);
+    assert(s.ticks[0] == 0xc080 && !s.ticks[1]);
+    configs[8].count_rc = configs[8].residency_rc = -1;
+    cpuss_read(8, &s);
+    assert(reads == 5 && !s.count[3] && !s.ticks[2]);
+    return 0;
+}
+""")
 
     def test_tcs_execution_evidence(self):
         src = (ROOT / 'drivers/soc/qcom/rpmh.c').read_text()
@@ -982,6 +1023,108 @@ ddr_mhz=200 cp=1 count=1 ticks=100
                 self.assertEqual('ACK snapshot' in r.stdout, available)
                 self.assertEqual('ddr_stats rc=0' in r.stdout, available)
 
+    def test_vermeer_idle_votes(self):
+        src = (ROOT / 'drivers/interconnect/qcom/bcm-voter-vermeer.c').read_text()
+        cfg = (ROOT / 'arch/arm64/configs/vermeer/board.config').read_text()
+        self.assertIn('qcom_rpmh.mc_auto=0 ', cfg)
+        for name in ('sn0', 'sh0', 'cn0', 'mc0'):
+            param = f'vermeer_allow_{name}_idle'
+            self.assertIn(f'bcm_voter_vermeer.{param}={int(name != "mc0")}', cfg)
+            self.assertIn(f'module_param_named({param}, {param}, bool, 0644);', src)
+        self.execute(r"""
+#include <string.h>
+#define QCOM_ICC_BUCKET_SLEEP 2
+#define WRITE_ONCE(a, b) ((a) = (b))
+struct bcm_voter { int id; };
+static struct bcm_voter *mc_floor_voter;
+struct qcom_icc_bcm {
+    const char *name;
+    int enable_mask, keepalive, vote_x[3], vote_y[3];
+};
+static bool vermeer_allow_sn0_idle, vermeer_allow_sh0_idle;
+static bool vermeer_allow_cn0_idle, vermeer_allow_mc0_idle;
+""" + src[src.index('static void vermeer_adjust_sleep'):src.index('static bool vermeer_use_sleep_cache')] + r"""
+int main(void) {
+    struct bcm_voter voter = {};
+    const char *names[] = {"CN0", "SN0", "SH0", "MC0"};
+    for (int enable = 0; enable <= 1; enable++) {
+        vermeer_allow_sn0_idle = vermeer_allow_sh0_idle = vermeer_allow_cn0_idle = enable;
+        for (int n = 0; n < 4; n++) {
+            struct qcom_icc_bcm b = {.name=names[n], .enable_mask=!n, .keepalive=1,
+                                     .vote_y={3, 5, 0}};
+            vermeer_adjust_sleep(&voter, &b);
+            assert(b.vote_y[2] == (!enable || n == 3));
+            assert(b.vote_y[0] == 3 && b.vote_y[1] == 5);
+            if (n == 3) assert(mc_floor_voter == &voter);
+            b.vote_y[2] = n ? 27 : 1;
+            vermeer_adjust_sleep(&voter, &b);
+            assert(b.vote_y[2] == (n ? 27 : 1));
+            if (n == 3) assert(!mc_floor_voter);
+        }
+    }
+    return 0;
+}
+""")
+
+    def test_psci_result(self):
+        src = (ROOT / 'drivers/platform/xiaomi/vermeer/suspend.c').read_text()
+        self.execute(r"""
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int atomic_t;
+typedef u64 atomic64_t;
+#define atomic64_set(p, v) (*(p) = (v))
+#define arch_timer_read_counter() 99
+#define atomic_set(p, v) (*(p) = (v))
+#define atomic_inc(p) (++*(p))
+#define DEFINE_PER_CPU(t, n) t n
+#define this_cpu_ptr(p) (p)
+#define __ro_after_init
+""" + src[src.index('struct cluster_stats {'):src.index('static void vermeer_cluster_enter')] + r"""
+int main(void) {
+    vermeer_psci_result(0x4100c344, -EINVAL);
+    cluster_enabled = true;
+    vermeer_psci_result(0x41000044, -EINVAL);
+    assert(!cluster_stats.calls);
+    cluster_stats.begin = 75;
+    vermeer_psci_result(0x4100c344, -EPERM);
+    vermeer_psci_result(0x4100c344, 0);
+    assert(cluster_stats.calls == 2 && cluster_stats.failed == 1);
+    assert(cluster_stats.error_begin == 75 && cluster_stats.error_end == 99);
+    assert(!cluster_stats.last_ret && cluster_stats.last_error == -EPERM);
+    return 0;
+}
+""")
+
+    def test_vermeer_spi_mirror(self):
+        src = (ROOT / 'drivers/irqchip/qcom-pdc.c').read_text()
+        self.execute(r"""
+#define __iomem
+typedef unsigned long irq_hw_number_t;
+typedef uint32_t u32;
+#define IRQ_TYPE_LEVEL_MASK 12
+#define BIT(n) (1UL << (n))
+#define raw_spin_lock_irqsave(l, f) ((f) = 0)
+#define raw_spin_unlock_irqrestore(l, f) ((void)(f))
+#define readl(p) (*(u32 *)(p))
+#define writel(v, p) (*(u32 *)(p) = (v))
+""" + src[src.index('#define VERMEER_SPI_BYTES'):src.index('#endif', src.index('#define VERMEER_SPI_BYTES'))] + r"""
+int main(void) {
+    u32 bank[26] = { [15] = 0xa0 };
+    vermeer_spi_type(513, 4);
+    vermeer_spi = bank;
+    vermeer_spi_type(513, 4);
+    assert(bank[15] == 0xa2);
+    vermeer_spi_type(513, 1);
+    assert(bank[15] == 0xa0);
+    vermeer_spi_type(31, 4);
+    vermeer_spi_type(832, 4);
+    vermeer_spi_type(831, 4);
+    assert(bank[24] == BIT(31) && !bank[25]);
+    return 0;
+}
+""")
+
     def test_timer_source_generation(self):
         src = (ROOT / 'drivers/platform/xiaomi/vermeer/timerfd.c').read_text()
         self.execute(r"""
@@ -998,6 +1141,7 @@ typedef long long s64;
 #define ARRAY_SIZE(a) (sizeof(a)/sizeof(*(a)))
 #define pm_suspend_target_state 1
 #define PM_SUSPEND_TO_IDLE 1
+#define arch_timer_read_counter() 192000ULL
 #define ktime_get_boottime_ns() 10000000ULL
 #define div_u64(a,b) ((a)/(b))
 #define NSEC_PER_MSEC 1000000
@@ -1018,7 +1162,12 @@ int main(void) {
     timer_event(NULL, "clock_change", 18, 0, 11, 12, 7, 0, 0);
     timer_source_event(NULL, 9, true, 4);
     vermeer_timerfd_pending(9, 4);
-    assert(strstr(line, "canceled=1"));
+    assert(strstr(line, "canceled=1 resume_work=0"));
+    timer_event(NULL, "notified", 18, 0, 11, 12, 7, 0, 0);
+    timer_event(NULL, "resume_change", 18, 0, 11, 12, 7, 0, 0);
+    timer_source_event(NULL, 10, true, 5);
+    vermeer_timerfd_pending(10, 5);
+    assert(strstr(line, "canceled=1 resume_work=1 tick=192000"));
     timer_source_event(NULL, 137, true, 4);
     vermeer_timerfd_pending(9, 4);
     assert(strstr(line, "unknown"));
@@ -1050,7 +1199,12 @@ static u64 mock_time;
 #define ktime_get_boottime_ns() mock_time
 #define ktime_mono_to_any(mono, offs) mock_time
 static u64 readq(void *p) { u64 v; memcpy(&v, p, 8); return v; }
-static int calls, error, change, words, syncs;
+static int calls, error, change, words, syncs, waits;
+static void usleep_range(int lo, int hi) {
+    assert(lo >= 500 && hi >= lo && waits < syncs);
+    waits++;
+    mem[0xc8/4]++;
+}
 static u32 readl(void *p) {
     assert((uintptr_t)p - (uintptr_t)mem <= sizeof(mem)-4);
     if ((u32 *)p >= mem + 0x1f0/4)
@@ -1060,7 +1214,6 @@ static u32 readl(void *p) {
 static int qmp_send(void *qmp, const char *msg) {
     if (!strcmp(msg, "{class: ddr, action: freqsync}")) {
         syncs++;
-        mem[0xc8/4]++;
         mem[0xbc/4] += change;
         return error;
     }
@@ -1138,7 +1291,7 @@ int main(void) {
     assert(!syncs && v.sync_due);
     vermeer_freqsync(&v, true);
     assert(strstr(output, "aosd=0 cxsd=0 ddr=7"));
-    assert(syncs == 1 && strstr(output, "durations=0x1 empty=0x2 lpm=1"));
+    assert(syncs == 1 && waits == 1 && strstr(output, "durations=0x1 empty=0x2 lpm=1"));
     v.sync_due = true;
     vermeer_freqsync(&v, true);
     assert(syncs == 1);
