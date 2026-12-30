@@ -304,12 +304,28 @@ static void vermeer_changes(struct vermeer_votes *v, const char *phase, int off,
 	bool late = !strcmp(phase, "late");
 	bool pair = !late && v->saved_off == off && v->saved_seq == v->seq;
 	u32 records = 0, rows = 0, i, j;
+	u32 advanced = 0, reset = 0;
+	bool layout = true;
 
 	for (i = 0; i < ARRAY_SIZE(v->records); i++) {
 		u32 val = readl(v->base + 0x48 + i * 4);
 
-		if (pair && v->records[i] != val)
+		if (i % 8 == 0) {
+			/* Kalama AOSD, CXSD, DDR, each with a 32-bit entry count. */
+			static const u32 types[] = { 0x64736f61, 0x64737863, 0x726464 };
+
+			if ((i == 16 ? val & 0xffffff : val) != types[i / 8])
+				layout = false;
+		}
+		if (pair && v->records[i] != val) {
 			records |= BIT(i);
+			if (i % 8 == 1) {
+				if (val > v->records[i])
+					advanced |= BIT(i / 8);
+				else
+					reset |= BIT(i / 8);
+			}
+		}
 		if (late)
 			v->records[i] = val;
 	}
@@ -327,7 +343,11 @@ static void vermeer_changes(struct vermeer_votes *v, const char *phase, int off,
 		v->saved_off = 0;
 		return;
 	}
-	v->saved_off = late ? off : 0;
+	if (!late)
+		pr_info("K70AOP: seq=%u valid=%d count_up=%#x reset_or_wrap=%#x ddr_changed=%#x\n",
+			v->seq, pair && layout && !(records & (BIT(0) | BIT(8) | BIT(16))),
+			advanced, reset, rows);
+	v->saved_off = late && layout ? off : 0;
 	v->saved_seq = v->seq + late;
 	pr_info("K70AOSSDelta: phase=%s seq=%u paired=%d records=%#x rows=%#x off=%#x tick=%llu\n",
 		phase, v->saved_seq, pair, records, rows, off, arch_timer_read_counter());

@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include <linux/init.h>
+#include <linux/irq.h>
+#include <linux/percpu.h>
+#include <clocksource/arm_arch_timer.h>
 #include <linux/of.h>
 #include <linux/suspend.h>
 #include <linux/vermeer_diag.h>
@@ -62,6 +65,75 @@ static void vermeer_attempt(void)
 }
 #endif
 
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_ARM_PSCI_CPUIDLE) && defined(CONFIG_QCOM_RPMH)
+/* SM8550 cluster states in vermeer.dts. Observe the actual PSCI request,
+ * including shallow cluster fallback. Never print in the idle callback.
+ */
+static DEFINE_PER_CPU(u64, cluster_entry);
+
+static void vermeer_cluster_enter(void *unused, unsigned int cpu, unsigned int state,
+				  bool s2idle)
+{
+	if (s2idle && (state == 0x41000044 || state == 0x4100c344))
+		this_cpu_write(cluster_entry, arch_timer_read_counter());
+}
+
+static void vermeer_cluster_exit(void *unused, unsigned int cpu, unsigned int state,
+				 bool s2idle)
+{
+	u64 start;
+
+	if (!s2idle || (state != 0x41000044 && state != 0x4100c344))
+		return;
+	start = this_cpu_read(cluster_entry);
+	this_cpu_write(cluster_entry, 0);
+	if (start)
+		vermeer_psci_return(cpu, state, start, arch_timer_read_counter());
+}
+
+static void __init vermeer_cluster_init(void)
+{
+	int ret;
+
+	ret = register_trace_psci_domain_idle_enter(vermeer_cluster_enter, NULL);
+	if (!ret) {
+		ret = register_trace_psci_domain_idle_exit(vermeer_cluster_exit, NULL);
+		if (ret)
+			unregister_trace_psci_domain_idle_enter(vermeer_cluster_enter, NULL);
+	}
+	if (ret)
+		pr_warn("K70PSCI: trace unavailable (%d)\n", ret);
+}
+#else
+static inline void vermeer_cluster_init(void) {}
+#endif
+
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_IRQ_DOMAIN_HIERARCHY)
+/* Report routing only. A wake IRQ on a PDC domain cannot attest to a
+ * completed power sequence. Do not acknowledge or reprogram the IRQ.
+ */
+static void vermeer_wake_route(void)
+{
+	unsigned int irq = pm_wakeup_irq();
+	struct irq_data *d;
+	int pin = -1;
+
+	rcu_read_lock();
+	for (d = irq ? irq_get_irq_data(irq) : NULL; d; d = d->parent_data) {
+		struct irq_chip *chip = irq_data_get_irq_chip(d);
+
+		if (chip && chip->name && !strcmp(chip->name, "PDC")) {
+			pin = d->hwirq;
+			break;
+		}
+	}
+	rcu_read_unlock();
+	pr_info("K70WakeRoute: irq=%u pdc_pin=%d\n", irq, pin);
+}
+#else
+static inline void vermeer_wake_route(void) {}
+#endif
+
 /* machine_suspend brackets each retry, including a pending wakeup. */
 static void vermeer_suspend_resume(void *unused, const char *action,
 				   int val, bool start)
@@ -87,6 +159,7 @@ static int vermeer_prepare_late(void)
 
 static void vermeer_restore_early(void)
 {
+	vermeer_wake_route();
 	vermeer_dsp_s2idle(false);
 	vermeer_xo_s2idle(false);
 	vermeer_cn0_s2idle(false);
@@ -113,6 +186,7 @@ static int __init vermeer_suspend_init(void)
 	if (ret)
 		pr_warn("K70Time: wakeup trace unavailable (%d)\n", ret);
 #endif
+	vermeer_cluster_init();
 	s2idle_set_ops(&vermeer_s2idle_ops);
 	return 0;
 }

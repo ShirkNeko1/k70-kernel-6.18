@@ -6295,16 +6295,28 @@ static int cnss_pci_suspend(struct device *dev)
 
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
 	if (pci_priv->vermeer_rc0 && READ_ONCE(vermeer_wow_fast)) {
-		if (ordinary || pci_priv->disable_pc || pci_priv->fast_saved.controller ||
-		    pm_suspend_target_state != PM_SUSPEND_TO_IDLE ||
-		    !device_may_wakeup(dev) || !dev->power.wakeirq)
+		/* Decide before WoW. Never change modes after sending a request
+		 * or while the prior MHI transaction is still outstanding.
+		 */
+		if (ordinary || pci_priv->fast_saved.controller) {
 			ret = -EBUSY;
-		else
-			ret = vermeer_drv_prepare(&pci_priv->fast_id);
-		cnss_kiwi_refs(pci_priv, "prepare");
-		cnss_pr_info("KiwiFast %u prepare=%d\n", pci_priv->fast_id, ret);
-		if (ret)
 			goto clear_flag;
+		}
+		if (pci_priv->l1_active && !pci_priv->disable_pc &&
+		    pm_suspend_target_state == PM_SUSPEND_TO_IDLE &&
+		    device_may_wakeup(dev) && dev->power.wakeirq) {
+			ret = vermeer_drv_prepare(&pci_priv->fast_id);
+			cnss_kiwi_refs(pci_priv, "prepare");
+			cnss_pr_info("KiwiFast %u prepare=%d\n", pci_priv->fast_id, ret);
+			if (ret == -EOPNOTSUPP)
+				ret = 0;
+			if (ret)
+				goto clear_flag;
+		}
+		if (!pci_priv->fast_id)
+			cnss_pr_info("KiwiFast ordinary WoW l1=%d disable_pc=%d wake=%d\n",
+				     pci_priv->l1_active, !!pci_priv->disable_pc,
+				     device_may_wakeup(dev) && !!dev->power.wakeirq);
 	}
 #endif
 	/* The time sync worker takes bus_lock and may resume the endpoint. */

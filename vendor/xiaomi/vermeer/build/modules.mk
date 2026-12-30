@@ -31,8 +31,8 @@ args-qcacld-3.0 := WLAN_ROOT=$(wlan)/qcacld-3.0 MODNAME=kiwi_v2 \
 	CONFIG_ENABLE_SMMU_S1_TRANSLATION=n CONFIG_SMMU_S1_UNMAP=n \
 	CONFIG_WLAN_FEATURE_IPA=n CONFIG_IPA_OFFLOAD=n CONFIG_DRIVER_PASSTHRU_MODE=n \
 	CONFIG_FEATURE_WLAN_EXTSCAN=y CONFIG_BUS_AUTO_SUSPEND=y
-# Select matching CNSS and RC0 defaults only for the sleep test package.
-VERMEER_KIWI_FAST_PM ?= 0
+# Keep the CNSS and RC0 presets together. Release has no M3_FAST path.
+VERMEER_KIWI_FAST_PM ?= $(if $(filter 1,$(VERMEER_DEBUG)),1,0)
 ifneq ($(VERMEER_KIWI_FAST_PM),0)
 ifneq ($(VERMEER_DEBUG):$(VERMEER_KIWI_FAST_PM),1:1)
 $(error VERMEER_KIWI_FAST_PM must be 0, or 1 with VERMEER_DEBUG=1)

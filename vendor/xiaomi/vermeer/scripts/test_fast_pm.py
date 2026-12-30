@@ -52,7 +52,9 @@ static unsigned int keep_mask, keep_requested, votes_kept;
 #define BIT(i) (1u << (i))
 static struct phy *fast_phy;
 #define vermeer_phy_votes(p,s) ((void)0)
-#define __clk_get_enable_count(c) 1u
+static bool wrong_aux;
+#define clk_is_match(a,b) (!wrong_aux)
+#define __clk_get_enable_count(c) ((c)->id < 2 ? 2u : 1u)
 #define lockdep_assert_held(x)
 #define vermeer_pm_mark(x)
 #define dev_err(...)
@@ -123,7 +125,10 @@ int main(void) {
     wake_at = -1;
     ready_at = 0;
     channel = 0;
+    assert(vermeer_drv_prepare(&id) == -EOPNOTSUPP);
+    fault = true;
     assert(vermeer_drv_prepare(&id) == -EAGAIN);
+    fault = false;
     channel = 1;
     assert(!vermeer_drv_wow_gate(false) && !vermeer_drv_wow_gate(true));
     assert(!vermeer_drv_prepare(&id) && !vermeer_drv_wow_gate(false));
@@ -143,6 +148,10 @@ int main(void) {
     vermeer_drv_ack(id, 0x70);
     assert(!vermeer_drv_validate(id, false) && !vermeer_drv_armed());
     assert(!vermeer_drv_validate(id, true) && vermeer_drv_armed());
+    wrong_aux = true;
+    assert(vermeer_pcie_suspend(&dev, &reg, NULL, &aux) == -EAGAIN);
+    assert(!calls[DRV_ENABLE] && !access_blocked && !dropped);
+    wrong_aux = false;
     for (int i = 0; i < 5; i++) {
         ctrl = i == 0 ? 32 : i == 1 ? U32_MAX : 0;
         reg = i == 2 ? 2 : i == 3 ? U32_MAX : 0;
@@ -502,7 +511,7 @@ int main(void)
         src = (ROOT / 'drivers/soc/qcom/rpmh.c').read_text()
         header = (ROOT / 'drivers/soc/qcom/rpmh-internal.h').read_text()
         slot = header[header.index('struct vermeer_slot {'):header.index('void vermeer_read_slot')]
-        match = src[src.index('static bool vermeer_same_command'):src.index('/* Snapshot before logging.')]
+        match = src[src.index('static bool vermeer_same_command'):src.index('/* Sample before genpd resume')]
         self.execute('typedef uint32_t u32;\n' + slot + match + r"""
 int main(void) {
     struct vermeer_slot a = {.addr = 0x50060, .data = 0x60000000, .matched = true};

@@ -158,7 +158,37 @@ def machine_clock(block):
         return seq, a, b, c, d
 
 
+def psci_evidence(block):
+    """Correlate the last RSC flush and the return before genpd resume."""
+    if 'K70PSCI:' not in block:
+        return
+    clock = machine_clock(block)
+    rows = re.findall(r'K70PSCI: seq=(\d+) cpu=\d+ state=(0x41000044|0x4100c344) '
+                      r'begin=(\d+) end=(\d+) valid=(\w+) issued=(\w+) complete=(\w+)', block)
+    if not clock or len(rows) != 1 or block.count('K70PSCI:') != 1:
+        yield '  psci=unpaired'
+        return
+    seq, state, start, end, *masks = rows[0]
+    if (clock[0] != seq or not clock[2] <= int(start) <= int(end) <= clock[3] or
+            not all(re.fullmatch(r'0|0x[0-9a-f]{1,3}', m) for m in masks)):
+        yield '  psci=unpaired'
+        return
+    valid, issued, complete = (int(m, 0) for m in masks)
+    if not valid or (issued | complete) & ~valid:
+        yield '  psci=invalid_slots'
+        return
+    yield f'  psci_request={state} call_ms={(int(end)-int(start))/19200:.3f}'
+    for i, name in enumerate(('CN0', 'SH0', 'SN0', 'MC0', 'MC4', 'SH5')):
+        for j, phase in enumerate(('sleep', 'wake')):
+            bit = 1 << (2*i+j)
+            if valid & bit:
+                result = ('completion_edge' if complete & bit else
+                          'issue_edge' if issued & bit else 'no_new_evidence')
+                yield f'  psci_slot={name}/{phase} {result}'
+
+
 def interval_evidence(block):
+    yield from psci_evidence(block)
     clock = machine_clock(block)
     if clock:
         seq, a, b, c, d = clock
@@ -232,7 +262,8 @@ def slot_evidence(block):
 
 
 def wake_context(block):
-    for tag in ('K70PCIeClk', 'K70TCSExec', 'K70Alarm', 'K70Timer', 'K70Touch', 'K70LinkFail', 'K70AOSSClients'):
+    for tag in ('K70PCIeClk', 'K70TCSExec', 'K70WakeRoute', 'K70AOP',
+                'K70Alarm', 'K70Timer', 'K70Touch', 'K70LinkFail', 'K70AOSSClients'):
         for line in re.findall(tag + r': [^\n]+', block):
             yield '  ' + line
     for cookie in set(re.findall(r'K70Alarm: .*?source=timerfd cookie=([1-9]\d*) ', block)):
@@ -286,7 +317,9 @@ def summarize(block):
                 or int(early[5], 16) not in range(0xd0, 0x201, 16)):
             yield 'invalid_drv_pair'
             return
-        yield f'seq={early[1]} late=passive early_query_ticks={early[4]}'
+        fast = re.findall(r'K70FastMC: seq=\d+ handoff=([01]) idle=([01])', block)
+        detail = f' handoff={fast[0][0]} mc_idle={fast[0][1]}' if len(fast) == 1 else ''
+        yield f'seq={early[1]} late=passive early_query_ticks={early[4]}{detail}'
         yield from mc_evidence(block, [early])
         for i in range(20):
             value = int(early[6][8*i:8*i+8], 16)

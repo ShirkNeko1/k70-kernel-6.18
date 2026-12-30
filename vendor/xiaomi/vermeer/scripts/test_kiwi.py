@@ -1005,7 +1005,8 @@ static int done, active;
 #define pm_suspend_target_state 1
 #define PM_SUSPEND_TO_IDLE 1
 #define device_may_wakeup(d) true
-#define vermeer_drv_prepare(id) (*(id)=42,0)
+static int prepare_error;
+#define vermeer_drv_prepare(id) (prepare_error ? prepare_error : (*(id)=42,0))
 #define cnss_kiwi_refs(priv, stage) ((void)0)
 #define vermeer_drv_validate(id,a) (ack ? 0 : -EAGAIN)
 #define cnss_fast_finish(p,r) do { if ((p)->fast_id) done++; (p)->fast_id=0; } while (0)
@@ -1048,6 +1049,7 @@ int main(void) {
     vermeer_wow_m3 = vermeer_wow_fast = true;
     assert(cnss_pci_suspend(&d) == -EBUSY && !bus && !priv.fast_id);
     vermeer_wow_m3 = false;
+    priv.l1_active = true;
     assert(cnss_pci_suspend(&d) == -EAGAIN && !bus && done==1 && resumed==4);
     ack = true;
     assert(!cnss_pci_suspend(&d) && active && bus==1 && !priv.fast_enter);
@@ -1059,6 +1061,19 @@ int main(void) {
     intact = false;
     assert(cnss_pci_suspend(&d) == -EAGAIN && !bus && !locked);
     assert(!priv.l1_active && !vermeer_l1ss && !plat.driver_state);
+    vermeer_wow_fast = true;
+    intact = true;
+    for (int i = 0; i < 4; i++) {
+        priv.disable_pc = i == 0;
+        priv.l1_active = i != 1;
+        d.power.wakeirq = i != 2;
+        prepare_error = i == 3 ? -EOPNOTSUPP : 0;
+        assert(!cnss_pci_suspend(&d) && priv.vermeer_skip_m3 && !priv.fast_id && !bus);
+        assert(!cnss_pci_resume(&d) && !bus && !locked);
+    }
+    prepare_error = -EAGAIN;
+    assert(cnss_pci_suspend(&d) == -EAGAIN && !priv.fast_id && !bus);
+    priv.l1_active = false;
     priv.l1_fault = true;
     assert(cnss_pci_suspend(&d) == -EUCLEAN && !bus && !locked);
 #endif

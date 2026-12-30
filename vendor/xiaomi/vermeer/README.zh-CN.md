@@ -65,7 +65,7 @@ IPC Lite 和 EVA 在工作队列注册 RPMSG 驱动。模块插入成功后还�
 
 ### Kiwi v2
 
-7 个 WLAN 模块包含在 22 个发布模块中。固件诊断和快速挂起预设分别默认 `VERMEER_KIWI_MODE1=0`、`VERMEER_KIWI_FAST_PM=0`。后者在专用调试包中同时选择 RC0 和 CNSS 的初值，参见[快速挂起预设](kiwi-fast-pm.zh-CN.md#快速挂起预设)。诊断包另建目录，沿用同一 ROM、构建号和调试开关执行镜像校验。验证时区分内核中的 RC0 参数、CNSS 挂起策略和 Kiwi 固件上报，三者分别记录。系统进入 s2idle 后，以 WAKE# 中断、RTC 和电源键记录判断唤醒来源，随后再关联 WMI 事件。
+7 个 WLAN 模块包含在 22 个发布模块中。固件诊断默认 `VERMEER_KIWI_MODE1=0`。调试版默认 `VERMEER_KIWI_FAST_PM=1`，普通版为 0。此项同时选择 RC0 和 CNSS 的初值，参见[快速挂起预设](kiwi-fast-pm.zh-CN.md#快速挂起预设)。诊断包另建目录，沿用同一 ROM、构建号和调试开关执行镜像校验。验证时区分内核中的 RC0 参数、CNSS 挂起策略和 Kiwi 固件上报，三者分别记录。系统进入 s2idle 后，以 WAKE# 中断、RTC 和电源键记录判断唤醒来源，随后再关联 WMI 事件。
 
 
 调试版用 KiwiRefs 对照 HIF 停止、CNSS 投票和 MHI 队列。恢复遇到 PRE_DETECT_QUIET 时检查 KiwiLink 的稳定失联判定及 PERST 后验证，详见[时钟对照与恢复诊断](kiwi-fast-pm.zh-CN.md#v10-时钟对照与恢复诊断)。

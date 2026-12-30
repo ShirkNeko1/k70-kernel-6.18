@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 import unittest
 
-from suspend_votes import report
+from suspend_votes import psci_evidence, report
 
 LATE = 'K70DRV: seq=7 phase=late counter=1 ticks=1 off=0x1f0 words=' + '00000000' * 20
 EARLY = LATE.replace('late', 'early').replace('counter=1', 'counter=3')[:-8] + 'deaddead'
@@ -9,6 +9,20 @@ LOG = f'PM: suspend entry (s2idle)\n{LATE}\n{EARLY}\nK70FastMC: seq=5 handoff=1 
 
 
 class SuspendVotes(unittest.TestCase):
+    def test_psci_return(self):
+        log = """K70TCS: seq=9 dirty=1 ret=0
+K70TCSClock: seq=9 paired=1 entry=1 flush=20 exit=300 post=400
+K70PSCI: seq=9 cpu=3 state=0x4100c344 begin=23 end=299 valid=0xf00 issued=0x100 complete=0x800"""
+        rows = list(psci_evidence(log))
+        self.assertIn('  psci_slot=MC4/sleep issue_edge', rows)
+        self.assertIn('  psci_slot=SH5/wake completion_edge', rows)
+        self.assertIn('  psci_slot=SH5/sleep no_new_evidence', rows)
+        for bad in (log + log, log.replace('begin=23', 'begin=19'),
+                    log.replace('seq=9 cpu', 'seq=8 cpu')):
+            self.assertEqual(list(psci_evidence(bad)), ['  psci=unpaired'])
+        self.assertEqual(list(psci_evidence(log.replace('valid=0xf00', 'valid=0x100'))),
+                         ['  psci=invalid_slots'])
+
     def test_passive_late(self):
         log = LOG.replace(LATE, 'K70DRV: seq=7 phase=late passive=1')
         rows = list(report(log))

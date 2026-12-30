@@ -360,6 +360,12 @@ QCRIL 构造日志使用带日期、PID 和 TID 的 logcat threadtime 格式，�
 
 `K70TCSExec` 的 `wake=0/1` 分别对应睡眠和唤醒命令。两段依次为 flush 到 machine_suspend 退出、退出到恢复采样。只在对应段 `valid=1` 时读 `issued_new` 和 `complete_new`，表示命令状态寄存器出现新的发出位或完成位。全零或保持置位都无法判定本轮是否执行。MC4、SH5 在这里跟踪的是普通睡眠和唤醒槽，不能据此推断主动快速投票或 DDR 实际驻留。
 
+调试版可在同轮日志中检查以下记录，配合 `vendor/xiaomi/vermeer/scripts/suspend_votes.py` 解析。
+
+- `K70PSCI` 在集群 PSCI 调用返回后、genpd 恢复前读取同次 flush 的槽。状态 `0x41000044` 和 `0x4100c344` 对应 DT 中的两级集群请求。按 CN0、SH0、SN0、MC0、MC4、SH5 顺序，每项占两位，低位睡眠、高位唤醒。仅解读 valid 中有效位的 issued、complete 新变化。锁繁忙、无新 flush 或时序不匹配时可以没有记录。调用时长不能当作硬件驻留。
+- `K70WakeRoute` 记录首次唤醒 IRQ 及其 PDC 父中断号，-1 表示未找到该路由。路由存在不能证明 PDC 睡眠序列完成。
+- `K70AOP` 的 valid 为 1 时，count_up 和 reset_or_wrap 的位 0、1、2 分别对应 AOSD、CXSD 和 DDR。ddr_changed 是 DDR 表变化的行掩码。被动快照无变化时，在清醒状态核对原有 `K70FreqSync` 的 QMP 结果和同步后驻留，避免将未更新的统计判成未休眠。
+
 分析 RPMh 执行证据时，保留 K70TCSClock、K70SlotExit、K70DDRTable、K70Slot、K70TCS、K70Vote、K70Boundary 和 K70XO。用 suspend_votes.py 核对命令槽状态是否变化。定位熄屏唤醒还需 K70Timer、K70Alarm、K70Touch、K70LinkFail 及完整的 PM 入口和出口。
 
 分析显示域关断时，保留同次挂起的 K70MDSS、K70SyncPD 和 K70GDSC。按[电源域与收包关联](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#s2idle-电源域与收包关联)区分软件状态与硬件完成位。
@@ -422,12 +428,12 @@ Kiwi 调试版启用 `VERMEER_KIWI_MODE1=1` 时，RX 投递线程在 WoW 握手�
 
 | 对照项 | 常规值 | 核对位置 |
 | --- | --- | --- |
-| Kiwi 专用诊断包 | `VERMEER_KIWI_MODE1=0`、`VERMEER_KIWI_FAST_PM=0` | 构建参数 |
-| 快速挂起、普通 M3、L1SS 实验 | `vermeer_wow_fast=N`、`vermeer_wow_m3=N`、`vermeer_l1ss=N` | `/sys/module/cnss2/parameters/` |
-| RC0 时钟与握手实验 | `keep_mask=0`、`keep_clocks=N`、`enable_first=N` | `/sys/module/pcie_qcom_vermeer/parameters/` |
+| Kiwi 调试版 | `VERMEER_KIWI_MODE1=0`、`VERMEER_KIWI_FAST_PM=1` | 构建参数 |
+| 快速挂起、普通 M3、L1SS 实验 | `vermeer_wow_fast=Y`、`vermeer_wow_m3=N`、`vermeer_l1ss=Y` | `/sys/module/cnss2/parameters/` |
+| RC0 时钟与握手实验 | `keep_mask=0x8`、`keep_clocks=N`、`enable_first=N` | `/sys/module/pcie_qcom_vermeer/parameters/` |
 | WMI 诊断 | `vermeer_wow_wmi=N` | `/sys/module/kiwi_v2/parameters/` |
 
-表中为常规构建初值。专用调试包传入 `VERMEER_KIWI_FAST_PM=1` 时，L1SS 和 Fast WoW 初值为 Y，`keep_clocks=N`、`keep_mask=0x8` 只保留 PIPE，普通 M3 仍为 N。详见[快速挂起预设](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#快速挂起预设)。普通版可以没有调试节点。实验结束后核对原始值和本轮启用的跟踪项，不能把构建默认值当作实机读数。
+表中为调试版初值。普通版和显式指定 `VERMEER_KIWI_FAST_PM=0` 的调试版沿用 M0 保活。回退时用同一组参数重新生成内核和 WLAN 模块。详见[快速挂起预设](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#快速挂起预设)。普通版可以没有调试节点。实验结束后核对原始值和本轮启用的跟踪项，不能把构建默认值当作实机读数。
 
 使用默认 DDK 构建。外部 CNSS 和 Kiwi v2 依赖本轮内核，保留内建 cfg80211、mac80211 和 WCN 共享供电，关闭 ath12k。旧覆盖层不含这套模块。默认使用国行固件，其他地区的板文件覆盖方式见[板级说明](vendor/xiaomi/vermeer/README.zh-CN.md)。
 
@@ -457,13 +463,13 @@ Kiwi 自动恢复时，先看 `Kiwi runtime M3 RDDM collection ret=`，返回 0 
 
 调试版通过 [休眠诊断说明](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#v8-休眠诊断) 关联 timerfd 唤醒、WLAN 挂起拒绝、LPASS 命令和固件清醒计数。跟踪事件默认关闭。
 
-RC0 的 LPASS 交接若无法确认远端已退出，即使本地时钟恢复也会保持访问阻断。请保留首个 DRV 报错和回滚结果，不要反复触发休眠。调试版通过 CNSS 参数 `vermeer_wow_fast` 单独选择 [系统 WoW 快速挂起](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md)，常规构建默认关闭。它与 `vermeer_wow_m3` 同时开启时拒绝本轮 RC0 系统挂起。按 `KiwiFast` 后的轮次关联各阶段，出现负返回值时核对最早的失败与回滚。 调试参数 `/sys/module/pcie_qcom_vermeer/parameters/enable_first` 默认关闭。与快速挂起同时开启时仅验证 ENABLE/DISABLE，每轮主动中止休眠，详见上述快速挂起说明。
+RC0 的 LPASS 交接若无法确认远端已退出，即使本地时钟恢复也会保持访问阻断。请保留首个 DRV 报错和回滚结果，不要反复触发休眠。调试版通过 CNSS 参数 `vermeer_wow_fast` 单独选择 [系统 WoW 快速挂起](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md)，调试版默认开启。它与 `vermeer_wow_m3` 同时开启时拒绝本轮 RC0 系统挂起。按 `KiwiFast` 后的轮次关联各阶段，出现负返回值时核对最早的失败与回滚。 调试参数 `/sys/module/pcie_qcom_vermeer/parameters/enable_first` 默认关闭。与快速挂起同时开启时仅验证 ENABLE/DISABLE，每轮主动中止休眠，详见上述快速挂起说明。
 
-常规调试版 RC0 的 `keep_mask` 默认 0，兼容开关 `keep_clocks` 在常规构建默认 N。只供 Fast WoW 对照实验。调试版可读 `/sys/kernel/debug/qcom_stats/vermeer_sleep` 核对 AOP 统计表。参见[逐路时钟与深睡诊断](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#v11-逐路时钟与深睡诊断)。
+默认调试版 RC0 的 `keep_mask` 为 8，只保留 PIPE，兼容开关 `keep_clocks` 在常规构建默认 N。只供 Fast WoW 对照实验。调试版可读 `/sys/kernel/debug/qcom_stats/vermeer_sleep` 核对 AOP 统计表。参见[逐路时钟与深睡诊断](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#v11-逐路时钟与深睡诊断)。
 
-调试版可通过 `/sys/module/cnss2/parameters/vermeer_l1ss` 独立请求 WLAN ASPM L1.1 和 L1.2，常规构建默认关闭。先保持普通 M3、Fast Suspend 和 enable_first 关闭，按 [L1SS 实验说明](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#v7-的独立-aspm-l1ss-实验) 检查 KiwiL1 和两端读回。
+调试版可通过 `/sys/module/cnss2/parameters/vermeer_l1ss` 独立请求 WLAN ASPM L1.1 和 L1.2，默认调试版开启。单独验证 L1SS 时先保持普通 M3、Fast Suspend 和 enable_first 关闭，按 [L1SS 实验说明](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#v7-的独立-aspm-l1ss-实验) 检查 KiwiL1 和两端读回。
 
-RC0 系统 WoW 默认跳过 MHI M3。仅调试版提供 `/sys/module/cnss2/parameters/` 下默认关闭的 root 实验开关。`vermeer_wow_m3=Y` 允许系统挂起尝试 M3，仍尊重驱动的禁止省电投票。`vermeer_wow_delay=Y` 在成功退出 M3 后、恢复 WLAN 主机驱动前等待 450 ms，会增加唤醒延迟。实验存在固件崩溃和 Wi-Fi 失联风险。拔线熄屏前记录启动 ID、挂起统计和 dmesg，恢复后立即采集并将两项写回 N。按日志顺序对照 `WoW M3 resumed`、`WoW host resume`、主机唤醒指示与 RDDM。没有第一条标记时不能认定延迟实验已执行。
+RC0 系统 WoW 默认跳过 MHI M3。仅调试版提供 `/sys/module/cnss2/parameters/` 下的 root 实验开关。普通 M3 实验前先关闭快速挂起。`vermeer_wow_m3=Y` 允许系统挂起尝试 M3，仍尊重驱动的禁止省电投票。`vermeer_wow_delay=Y` 在成功退出 M3 后、恢复 WLAN 主机驱动前等待 450 ms，会增加唤醒延迟。实验存在固件崩溃和 Wi-Fi 失联风险。拔线熄屏前记录启动 ID、挂起统计和 dmesg，恢复后立即采集并将两项写回 N。按日志顺序对照 `WoW M3 resumed`、`WoW host resume`、主机唤醒指示与 RDDM。没有第一条标记时不能认定延迟实验已执行。
 
 调试版 Kiwi 的 `/sys/module/kiwi_v2/parameters/vermeer_wow_ce` 默认关闭，仅 root 可写。设为 Y 后，系统 WoW 恢复时会在发送唤醒命令前和等待期间采样 DMA 共享内存，结束后输出 `KiwiCE`，采集完写回 N。`tx`、`buf`、`status` 分别是 CE3 发送、CE2 缓冲区、CE2 完成环的 HP/TP。长度来自下一个完成描述符，4294967295 表示读取时消费指针发生变化。指针可能滞后，需配合中断跟踪判断。采样使用单调时钟，不能直接与 dmesg 绝对时间相减。
 

@@ -98,7 +98,8 @@ extern void k70_cmd_db_addr_to_name(u32 addr, char out[9]);
 
 static u32 k70_xo_addr;
 static u32 vermeer_mc_addr;
-static bool mc_auto = true;
+/* A clock handoff alone must not opt into the MC0 floor experiment. */
+static bool mc_auto = !IS_ENABLED(CONFIG_XIAOMI_VERMEER_DEBUG);
 module_param(mc_auto, bool, 0600);
 MODULE_PARM_DESC(mc_auto, "Release the Vermeer MC0 floor during idle M3 s2idle");
 static struct rpmh_ctrlr *k70_apps_ctrlr;
@@ -246,12 +247,66 @@ static bool vermeer_same_command(const struct vermeer_slot *a,
 	       a->addr == b->addr && a->data == b->data;
 }
 
+/* Sample before genpd resume can reuse sleep/wake slots. Never wait on
+ * a competing flush. Bits 2*i and 2*i+1 are sleep/wake for fabric_names[i].
+ */
+struct vermeer_psci_sample {
+	u64 begin, end;
+	u32 state, valid, issued, complete;
+	unsigned int cpu;
+	int seq;
+};
+static struct vermeer_psci_sample psci_edge;
+
+void vermeer_psci_return(unsigned int cpu, u32 state, u64 begin, u64 end)
+{
+	struct rpmh_ctrlr *ctrlr = READ_ONCE(k70_apps_ctrlr);
+	struct vermeer_psci_sample edge = {
+		.cpu = cpu, .state = state, .begin = begin, .end = end,
+	};
+	unsigned long flags;
+	unsigned int i, j;
+
+	if (!ctrlr || !vermeer_mc_addr || !spin_trylock_irqsave(&ctrlr->cache_lock, flags))
+		return;
+	edge.seq = atomic_read(&k70_susp_flush_cnt);
+	if (!machine_open || entry_seq == edge.seq || last_tcs.result ||
+	    flush_tick < entry_tick || begin < flush_tick || end < begin ||
+	    edge.seq == psci_edge.seq)
+		goto out;
+
+	for (i = 0; i < ARRAY_SIZE(fabric_names); i++) {
+		for (j = 0; j < 2; j++) {
+			const struct vermeer_slot *a = &sleep_entry.values[i][j];
+			const struct fabric_vote *v = &last_tcs.fabric.votes[i][j];
+			struct vermeer_slot b = {};
+			u32 bit = BIT(2 * i + j);
+
+			if (!a->matched)
+				continue;
+			vermeer_read_slot(ctrlr_to_drv(ctrlr), j, v->tcs, v->slot, &b);
+			b.matched = b.sampled && b.enabled;
+			if (!vermeer_same_command(a, &b))
+				continue;
+			edge.valid |= bit;
+			if (b.status & ~a->status & CMD_STATUS_ISSUED)
+				edge.issued |= bit;
+			if (b.status & ~a->status & CMD_STATUS_COMPL)
+				edge.complete |= bit;
+		}
+	}
+	psci_edge = edge;
+out:
+	spin_unlock_irqrestore(&ctrlr->cache_lock, flags);
+}
+
 /* Snapshot before logging. A reused status bit cannot date a transaction. */
 static noinline void vermeer_report_slots(struct rpmh_ctrlr *ctrlr, int seq)
 {
 	/* Keep the three PM_POST_SUSPEND snapshots off the kernel stack. */
 	static struct vermeer_slot_set before, after, edge;
 	struct vermeer_flush log[ARRAY_SIZE(retries)];
+	struct vermeer_psci_sample psci;
 	unsigned int count, lost;
 	u64 start, flush, end, post;
 	bool paired;
@@ -263,6 +318,7 @@ static noinline void vermeer_report_slots(struct rpmh_ctrlr *ctrlr, int seq)
 		spin_unlock_irqrestore(&ctrlr->cache_lock, flags);
 		return;
 	}
+	psci = psci_edge;
 	before = sleep_entry;
 	edge = machine_exit;
 	start = entry_tick;
@@ -285,6 +341,10 @@ static noinline void vermeer_report_slots(struct rpmh_ctrlr *ctrlr, int seq)
 			dev_name(ctrlr_to_drv(ctrlr)->dev));
 	pr_info("K70TCSClock: seq=%d paired=%d entry=%llu flush=%llu exit=%llu post=%llu\n",
 		seq, paired, start, flush, end, post);
+	if (paired && psci.seq == seq && psci.begin >= flush && psci.end <= end)
+		pr_info("K70PSCI: seq=%d cpu=%u state=%#x begin=%llu end=%llu valid=%#x issued=%#x complete=%#x\n",
+			seq, psci.cpu, psci.state, psci.begin, psci.end, psci.valid,
+			psci.issued, psci.complete);
 	for (i = 0; i < ARRAY_SIZE(fabric_names); i++) {
 		for (j = 0; j < 2; j++) {
 			const struct vermeer_slot *a = &before.values[i][j];

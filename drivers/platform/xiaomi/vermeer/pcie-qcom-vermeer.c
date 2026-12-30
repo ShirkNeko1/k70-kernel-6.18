@@ -315,9 +315,12 @@ EXPORT_SYMBOL_GPL(vermeer_drv_wow_gate);
 int vermeer_drv_prepare(u32 *id)
 {
 	guard(mutex)(&drv_lock);
-	if (ticket || !channel || fault || owner || once || !auto_handoff ||
-	    pm_wakeup_pending() || !vermeer_pcie_clocks_restored())
+	if (ticket || fault || owner || pm_wakeup_pending() ||
+	    !vermeer_pcie_clocks_restored())
 		return -EAGAIN;
+	/* Only a clean, unowned RC may continue ordinary WoW without DRV. */
+	if (!channel || once || !auto_handoff)
+		return -EOPNOTSUPP;
 	probe_only = READ_ONCE(enable_first);
 	keep_requested = READ_ONCE(keep_mask);
 	if (READ_ONCE(keep_clocks)) {
@@ -636,6 +639,14 @@ int vermeer_pcie_suspend(struct device *dev, void __iomem *parf,
 
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
 	if (fast) {
+		/* RC and QMP own separate handles to the same GCC AUX gate.
+		 * Refuse the handoff if a different tree or an incomplete
+		 * power-up would make the paired disable/enable unbalanced.
+		 */
+		if (votes[0] == votes[1] || !clk_is_match(votes[0], votes[1]) ||
+		    __clk_get_enable_count(votes[0]) < 2 ||
+		    !__clk_get_enable_count(votes[2]) || !__clk_get_enable_count(votes[3]))
+			return -EAGAIN;
 		pr_info("KiwiFast %u clock-count aux=%u phy_aux=%u rchng=%u pipe=%u probe=%d\n",
 			ticket, __clk_get_enable_count(votes[0]),
 			__clk_get_enable_count(votes[1]), __clk_get_enable_count(votes[2]),

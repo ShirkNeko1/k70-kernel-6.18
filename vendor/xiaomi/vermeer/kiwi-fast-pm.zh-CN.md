@@ -4,12 +4,14 @@
 
 |vermeer_wow_m3|vermeer_wow_fast|RC0 系统挂起|
 |---|---|---|
-|N|N|跳过系统 M3（常规构建）|
+|N|N|跳过系统 M3（关闭快速预设）|
 |Y|N|原有普通 M3 实验|
 |N|Y|主机侧 M3_FAST 与 LPASS 交接|
 |Y|Y|拒绝实验，返回 -EBUSY|
 
-快速路径要求板级 auto_handoff 开启且 once 为零，不改变运行时 PM、共享供电或蓝牙配置。没有强制设置全局 drv_connected。快速恢复跳过普通 M3 的延时和寄存器探测实验。若通道缺失、设备未就绪或唤醒正在发生，可能反复拒绝系统休眠。
+快速路径要求板级 auto_handoff 开启且 once 为零，不改变运行时 PM、共享供电或蓝牙配置。没有强制设置全局 drv_connected。快速恢复跳过普通 M3 的延时和寄存器探测实验。在发出 WoW 请求前，若 L1SS 未启用、禁止省电、缺少唤醒 IRQ 或无可用 LPASS 通道，则沿用普通 WoW 并保留本地时钟。有未完成事务、访问受阻、唤醒待处理或本轮握手失败时按原路径中止，禁止中途切换模式。
+
+默认调试版保留 PIPE。在已验证的 RC0 上，两个独立 AUX 句柄必须指向同一硬件，AUX 至少有两个使能引用，RCHNG 和 PIPE 各至少有一个。确认 LPASS ENABLE 后撤回 PHY RCHNG、PHY AUX、RC AUX，唤醒时按相反顺序恢复。检查 `KiwiFast` 和 `K70PCIeClk`，AP 撤票后其他主机仍可能维持分支。调试版默认关闭 `mc_auto` 降票实验，`K70FastMC` 的 handoff=1、idle=0 表示已交接且未请求释放 MC0 下限。
 
 ## 收包线程与总线挂起
 
@@ -21,7 +23,7 @@ Kiwi 调试版开启 `VERMEER_KIWI_MODE1=1` 且使用 DP RX 线程时，cfg80211
 
 ## 快速挂起预设
 
-`VERMEER_KIWI_FAST_PM` 默认 0，仅调试版允许设为 1。它独立于固件诊断开关 `VERMEER_KIWI_MODE1`。使用独立目录，内核、CNSS 和覆盖层必须来自同一轮构建。例如在仓库根目录执行以下命令，ROM 指向官方全量 OTA。
+`VERMEER_KIWI_FAST_PM` 在调试版默认 1，普通版固定为 0。调试版设为 0 可回退。它独立于固件诊断开关 `VERMEER_KIWI_MODE1`。使用独立目录，内核、CNSS 和覆盖层必须来自同一轮构建。例如在仓库根目录执行以下命令，ROM 指向官方全量 OTA。
 
 ```bash
 args=(ROM_ZIP="$ROM" OUT_DIR=out/fast-v35 KBUILD_BUILD_VERSION=v35 VERMEER_KIWI_MODE1=1 VERMEER_KIWI_FAST_PM=1)
@@ -78,7 +80,7 @@ args=(ROM_ZIP="$ROM" OUT_DIR=out/fast-v35 KBUILD_BUILD_VERSION=v35 VERMEER_KIWI_
 
 ## v7 的独立 ASPM L1SS 实验
 
-调试版 CNSS 参数 `/sys/module/cnss2/parameters/vermeer_l1ss` 为 0600，常规构建默认 N。它独立于普通 M3、快速挂起和 ENABLE 优先握手。首次验证建议将这三项都保持 N。开启后会影响日常运行时链路节能，熄屏前也可能进入 L1 子状态。关闭时同步撤销本实验增加的两项请求。读回参数只表示软件请求，实际链路状态需结合寄存器和 PARF 判断。
+调试版 CNSS 参数 `/sys/module/cnss2/parameters/vermeer_l1ss` 为 0600，默认调试版为 Y。它独立于普通 M3、快速挂起和 ENABLE 优先握手。首次验证建议将这三项都保持 N。开启后会影响日常运行时链路节能，熄屏前也可能进入 L1 子状态。关闭时同步撤销本实验增加的两项请求。读回参数只表示软件请求，实际链路状态需结合寄存器和 PARF 判断。
 
 - 仅接受 Vermeer 的 RC0 Kiwi 端点。运行时写入查找 0000:01:00.0，持有设备引用、设备锁和运行时电源引用，串行检查 CNSS 总线及恢复状态。设备忙、正在挂起、链路不可访问时拒绝请求。模组加载参数在枚举后处理，先保留关 DMA 的原始 PERST 恢复镜像，再尝试变更当前链路。设备复位前撤销实验，避免恢复混合配置。
 - 要求两端 D0、LTR 路径和 LTR 使能、ASPM L1、原有 L1SS 低四位均为零，PCI 策略为 default，已启用状态与默认掩码一致，两项 ASPM 子状态均可用且未被禁用。仅请求 ASPM L1.1 和 L1.2。保持 CLKPM、PCI-PM、LTR 门限、全局策略和其他设备不变。
@@ -107,7 +109,7 @@ LINK_DOWN 与固件错误共用一次性恢复额度。只有已注册、已启�
 
 ## v11 逐路时钟与深睡诊断
 
-调试版在 `/sys/module/pcie_qcom_vermeer/parameters/` 下增加 `keep_mask`。写入 0 到 15，接受十六进制，读回十进制。位 0 到 3 依次保留 RC AUX、PHY AUX、RCHNG、PIPE。常规构建默认 0。旧开关 `keep_clocks=Y` 且掩码为 0 时等效于 0xf。两项同时非零，或保留投票与 `enable_first` 同开，prepare 返回 -EINVAL。系统 Fast WoW 在 prepare 锁存选择，以 `KiwiFast clocks` 的 mask 确认本轮值。逆序撤票，恢复和失败回滚只补回撤掉的引用。
+调试版在 `/sys/module/pcie_qcom_vermeer/parameters/` 下增加 `keep_mask`。写入 0 到 15，接受十六进制，读回十进制。位 0 到 3 依次保留 RC AUX、PHY AUX、RCHNG、PIPE。默认调试版为 8，关闭快速预设时为 0。旧开关 `keep_clocks=Y` 且掩码为 0 时等效于 0xf。两项同时非零，或保留投票与 `enable_first` 同开，prepare 返回 -EINVAL。系统 Fast WoW 在 prepare 锁存选择，以 `KiwiFast clocks` 的 mask 确认本轮值。逆序撤票，恢复和失败回滚只补回撤掉的引用。
 
 对照时保持旧开关 N、普通 M3 和 enable_first 关闭。先验证 0xf，再分别与 0xe、0xd、0xb、0x7 比较，每次只撤一路。确认单项稳定后再组合，每次只改一位。出现失联、链路超时或交接失败立即停止，保留首错。不要同时改变 ICC 下限、USB 引用、L1SS 或网络条件。保留引用不能证明物理时钟运转，也不能保证组合稳定。
 
@@ -140,7 +142,7 @@ Vermeer 当前设备树预期 14 个 provider。启动稳定后确认 14 条路�
 
 快速路径沿用 CNSS 的 MHI 空闲和唤醒检查。RC0 完成 L1SS 检查并收到 LPASS SLEEP 成功响应后才记录交接。按 seq 联查 `K70FastMC`、`K70MC0`、`K70TCS` 和 `K70RPMH`。handoff=1 表示交接完成。idle=1 表示本轮 machine_suspend 在 mc_auto 开启、无故障且本地缓存只有唯一带合成标记的 MC0 休眠下限时允许快速路径上报 idle_m3。此条件无法证明其他处理器或物理 DDR 已空闲。
 
-最后一颗 CPU 提交时再次核对交接和缓存。只有进入 s2idle 才临时改写命令副本。缓存仍显示原始 MC0 下限，需结合 mc_rewritten、ret 和 post 的 mc0_idle_writes 计数判断。当次退出后标记缓存待恢复，下一次正常 flush 使用原投票。提交失败会锁止自动撤票。CN0、SH0、SN0 保护继续开启。
+仅在启用 mc_auto 实验时，最后一颗 CPU 提交时再次核对交接和缓存。只有进入 s2idle 才临时改写命令副本。缓存仍显示原始 MC0 下限，需结合 mc_rewritten、ret 和 post 的 mc0_idle_writes 计数判断。当次退出后标记缓存待恢复，下一次正常 flush 使用原投票。提交失败会锁止自动撤票。CN0、SH0、SN0 保护继续开启。
 
 ### DDR 统计刷新对照
 

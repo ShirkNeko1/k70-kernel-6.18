@@ -4,6 +4,11 @@
 
 这里按 Git 历史从新到旧索引修改过根目录中文指南的提交。日期取自提交作者。排查时先搜索错误原文或组件名，再用提交号查看当时的文档和实现。旧命令、默认值和实机结果只适用于相应版本。
 
+## 未提交 · RC0 时钟交接与睡眠序列采样
+
+- 对照 MiCode 5.15 [msm_pcie_drv_suspend](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/7fad87dc178d09489b74a714e4a525d56f546855/drivers/pci/controller/pci-msm.c#L8313)，原厂在 DRV ENABLE 成功、阻止本地配置访问后才释放不可抑制的时钟。此前普通 WoW 走 M0，未进入交接。调试版复用仅保留 PIPE 的 M3_FAST，增加 AUX 句柄校验和请求前普通 WoW 回退，默认禁止 MC0 自动降票。普通版仍走 M0。
+- 核对同版本 `soc_sleep_stats.c` 的目录地址按位或、三条 SoC 记录及 DDR 表布局，以及 `rpmh-rsc.c` 发出位 8 和完成位 16。补充集群 PSCI 返回时的命令状态、PDC 唤醒路由与 AOP 计数变化。此前计数全零无法证明序列未执行。未构建或实机验证本轮修改。
+
 ## `169080a781c6` · N11 画面更新时的横向白条
 
 - 外拍视频约 1.93 至 2.50 秒可见一条夹杂彩色噪点的横向亮带，间歇穿过 USB 图标。用户说明其他场景也会出现。缺少同一时刻的合成画面、TE 波形和 DPU 追踪，无法据此断定故障位置。`76c70bcc06dc` 减少 AOD 调光指令，`47879b66db1c` 对可见 AOD 补充整帧完成等待，两者都没有改变传输开始前的行计数周期。
@@ -12,7 +17,7 @@
 - 从 `6316df1a59a4` 单独提取源码并应用本次显示改动，排除工作区其他未提交修改。使用国行 OS4.0.2.0.XNKCNXM 构建 `6.18.70-android17-6-4k-vermeer-n11line1` 调试版，开启启动日志、KASAN 和 SukiSU。预编译时并发生成 BTF 发生内存不足，错开任务后完整构建通过，保留 BTF。工作区和隔离源码的 `check-vermeer` 各运行 369 项，缺少 qemu-aarch64 各跳过 1 项帧历史并发测试。`check-board-off` 通过 73 个对象，`verify-boot`、`verify-modules` 和 AnyKernel3 载荷回读通过。预编译 SukiSU 有 66 个导入符号不在导出表中，无符号 CRC 记录。亮屏切换、息屏更新、指纹、功耗及模块加载未逐项验证。
 - 用户反馈实机暂未复现白条。该现象间歇出现，目前只能判断可能修复，仍需持续观察。
 
-## 未提交 · Kalama CPUCP 与 DCVS
+## `616fc72c23d7` · Kalama CPUCP 与 DCVS
 
 - 原厂 bwmon4/5 与主线 ICC BWMON 使用同一平台驱动名，实验包两处原厂设备未绑定。将原厂名称改为 `qcom-dcvs-bwmon`，保留 DT 互斥。仅在探测成功后向定时回调发布节点，失败时注销投票者。调试版增加 PCIe AUX、PHY RCHNG 消费者余额和 GCC 边界读数，扩展 MC4、SH5 的睡眠与唤醒命令采样，区分有效状态变化与缺失证据。保留原有 BCM 下限和唤醒策略。
 

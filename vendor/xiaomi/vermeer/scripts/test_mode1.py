@@ -38,7 +38,7 @@ probe:
                 continue
             self.assertEqual(proc.returncode, 0, proc.stderr)
             expected = ['-DVERMEER_KIWI_FAST_PM=1'] * 2 + ['VERMEER_KIWI_FAST_PM=1']
-            self.assertEqual(proc.stdout.split(), expected if flag == '1' else [])
+            self.assertEqual(proc.stdout.split(), expected if debug and flag != '0' else [])
 
     def test_mode1_ingress(self):
         src = (WLAN / 'qca-wifi-host-cmn/wmi/src/wmi_unified.c').read_text()

@@ -38,6 +38,10 @@ void vermeer_mc_idle_m3(bool active);
 static inline void vermeer_mc_idle_m3(bool active) { }
 #endif
 
+#if defined(CONFIG_QCOM_RPMH) && defined(CONFIG_XIAOMI_VERMEER_DEBUG)
+void vermeer_psci_return(unsigned int cpu, u32 state, u64 begin, u64 end);
+#endif
+
 #ifdef CONFIG_QCOM_RPMH
 void vermeer_mc_window(bool entering);
 #else
