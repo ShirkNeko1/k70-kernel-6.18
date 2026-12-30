@@ -120,6 +120,9 @@ struct clk {
 	unsigned int exclusive_count;
 	struct hlist_node clks_node;
 	bool pinning;
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	int prepare_balance;
+#endif
 };
 
 /***           runtime pm          ***/
@@ -469,6 +472,34 @@ int clk_snapshot_prepared(const char *name, clk_snapshot_fn visit, void *data)
 	mutex_unlock(&prepare_lock);
 	return ret;
 }
+
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+/* Only public prepare/unprepare calls have a consumer. Internal holds and
+ * child clocks are included in the core total but have no handle balance.
+ */
+int clk_snapshot_consumers(const char *name, char *buf, size_t size)
+{
+	struct clk_core *core;
+	struct clk *user;
+	size_t used;
+
+	if (!mutex_trylock(&prepare_lock))
+		return -EBUSY;
+	core = clk_core_lookup(name);
+	if (!core) {
+		mutex_unlock(&prepare_lock);
+		return -ENOENT;
+	}
+	used = scnprintf(buf, size, "prepared=%u enabled=%u", core->prepare_count,
+			 READ_ONCE(core->enable_count));
+	hlist_for_each_entry(user, &core->clks, clks_node)
+		used += scnprintf(buf + used, size - used, " [%s/%s=%d]",
+				  user->dev_id ?: "-", user->con_id ?: "-",
+				  user->prepare_balance);
+	mutex_unlock(&prepare_lock);
+	return used + 1 >= size ? -ENOSPC : 0;
+}
+#endif
 #endif
 
 #ifdef CONFIG_OF
@@ -1121,10 +1152,14 @@ static void clk_core_unprepare(struct clk_core *core)
 	clk_pm_runtime_put(core);
 }
 
-static void clk_core_unprepare_lock(struct clk_core *core)
+static void clk_core_unprepare_lock(struct clk_core *core, struct clk *consumer)
 {
 	clk_prepare_lock();
 	clk_core_unprepare(core);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	if (consumer)
+		consumer->prepare_balance--;
+#endif
 	clk_prepare_unlock();
 }
 
@@ -1144,7 +1179,7 @@ void clk_unprepare(struct clk *clk)
 	if (IS_ERR_OR_NULL(clk))
 		return;
 
-	clk_core_unprepare_lock(clk->core);
+	clk_core_unprepare_lock(clk->core, clk);
 }
 EXPORT_SYMBOL_GPL(clk_unprepare);
 
@@ -1197,12 +1232,16 @@ runtime_put:
 	return ret;
 }
 
-static int clk_core_prepare_lock(struct clk_core *core)
+static int clk_core_prepare_lock(struct clk_core *core, struct clk *consumer)
 {
 	int ret;
 
 	clk_prepare_lock();
 	ret = clk_core_prepare(core);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	if (consumer && !ret)
+		consumer->prepare_balance++;
+#endif
 	clk_prepare_unlock();
 
 	return ret;
@@ -1225,7 +1264,7 @@ int clk_prepare(struct clk *clk)
 	if (!clk)
 		return 0;
 
-	return clk_core_prepare_lock(clk->core);
+	return clk_core_prepare_lock(clk->core, clk);
 }
 EXPORT_SYMBOL_GPL(clk_prepare);
 
@@ -1476,13 +1515,13 @@ static int clk_core_prepare_enable(struct clk_core *core)
 {
 	int ret;
 
-	ret = clk_core_prepare_lock(core);
+	ret = clk_core_prepare_lock(core, NULL);
 	if (ret)
 		return ret;
 
 	ret = clk_core_enable_lock(core);
 	if (ret)
-		clk_core_unprepare_lock(core);
+		clk_core_unprepare_lock(core, NULL);
 
 	return ret;
 }
@@ -1490,7 +1529,7 @@ static int clk_core_prepare_enable(struct clk_core *core)
 static void clk_core_disable_unprepare(struct clk_core *core)
 {
 	clk_core_disable_lock(core);
-	clk_core_unprepare_lock(core);
+	clk_core_unprepare_lock(core, NULL);
 }
 
 static void __init clk_unprepare_unused_subtree(struct clk_core *core)

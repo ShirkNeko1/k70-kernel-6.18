@@ -8,6 +8,31 @@ menuconfig XIAOMI_VERMEER
 
 if XIAOMI_VERMEER
 
+config XIAOMI_VERMEER_DCVS
+	bool "Vermeer CPUCP memory latency and DCVS"
+	depends on ARM_SCMI_PROTOCOL=y && ARM_SCMI_TRANSPORT_MAILBOX=y
+	depends on QCOM_RPMH=y && PERF_EVENTS && QCOM_ICC_BWMON=y
+	select QCOM_DCVS
+	select QCOM_PMU_LIB
+	select QCOM_LLCC_PMU
+
+config QCOM_LLCC_PMU
+	bool
+
+config XIAOMI_VERMEER_BWMON
+	bool "Replace Vermeer ICC monitors with DCVS monitors"
+	depends on XIAOMI_VERMEER_DCVS
+
+config QCOM_DCVS
+	bool
+
+config QCOM_PMU_LIB
+	bool
+
+config QCOM_DCVS_FP
+	bool "Vermeer experimental RPMh fast path"
+	depends on XIAOMI_VERMEER_DCVS
+
 config XIAOMI_VERMEER_VENDOR_BOOT
 	bool "Load Vermeer DTB and vendor overlay from vendor_boot"
 	depends on BLK_DEV_INITRD && RD_LZ4

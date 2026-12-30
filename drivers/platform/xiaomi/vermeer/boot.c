@@ -121,6 +121,88 @@ static void __init vermeer_filter_bootargs(char *args)
 			 loglevel_filtered);
 }
 
+#define DCVS_BUS "/soc/vermeer-dcvs"
+
+/* Keep an older DTB usable and never expose both owners of either monitor. */
+static int __init vermeer_select_dcvs(void *fdt, const void *abl)
+{
+	static const struct {
+		const char *path;
+		bool enable;
+	} monitors[] = {
+		{ "/soc/pmu@24091000", false },
+		{ "/soc/pmu@240b6400", false },
+		{ DCVS_BUS "/qcom,bwmon-ddr@24091000", true },
+		{ DCVS_BUS "/qcom,bwmon-llcc@240b6300", true },
+	};
+	static const char * const paths[] = {
+		DCVS_BUS "/qcom,dcvs/ddr/fp", DCVS_BUS "/qcom,dcvs/llcc/fp",
+	};
+	static const char * const groups[] = {
+		DCVS_BUS "/qcom,memlat/ddr", DCVS_BUS "/qcom,memlat/llcc",
+	};
+	const fdt32_t *id;
+	int node, ret, i, len;
+	u32 phandle;
+
+	if (!IS_ENABLED(CONFIG_XIAOMI_VERMEER_DCVS) ||
+	    fdt_path_offset(fdt, DCVS_BUS) < 0)
+		return 0;
+
+	/* ABL selects a single Kalama revision. Only the monitor maps differ. */
+	id = fdt_getprop(abl, 0, "qcom,msm-id", &len);
+	if (id && len == 2 * sizeof(*id) && fdt32_to_cpu(id[1]) == 0x10000 &&
+	    (fdt32_to_cpu(id[0]) == 0x207 || fdt32_to_cpu(id[0]) == 0x218)) {
+		int mon = -1;
+
+		while ((mon = fdt_node_offset_by_compatible(fdt, mon, "qcom,memlat-mon")) >= 0) {
+			const fdt32_t *map;
+			fdt32_t tmp[32];
+
+			map = fdt_getprop(fdt, mon, "xiaomi,kalama-v1-freq-table", &len);
+			if (!map || len <= 0 || len > sizeof(tmp) || len % 8)
+				return -FDT_ERR_BADVALUE;
+			/* Resizing a property may relocate the original map. */
+			memcpy(tmp, map, len);
+			ret = fdt_setprop(fdt, mon, "qcom,cpufreq-memfreq-tbl", tmp, len);
+			if (ret)
+				return ret;
+		}
+	}
+
+	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER_BWMON)) {
+		for (i = 0; i < ARRAY_SIZE(monitors); i++) {
+			node = fdt_path_offset(fdt, monitors[i].path);
+			ret = fdt_setprop_string(fdt, node, "status",
+						 monitors[i].enable ? "okay" : "disabled");
+			if (ret)
+				return ret;
+		}
+	}
+
+	if (IS_ENABLED(CONFIG_QCOM_DCVS_FP)) {
+		node = fdt_path_offset(fdt, "/soc/rsc@17a00000/qcom,dcvs-fp");
+		ret = fdt_setprop_string(fdt, node, "status", "okay");
+		if (ret)
+			return ret;
+		for (i = 0; i < ARRAY_SIZE(paths); i++) {
+			node = fdt_path_offset(fdt, paths[i]);
+			phandle = fdt_get_phandle(fdt, node);
+			if (!phandle)
+				return -FDT_ERR_BADPHANDLE;
+			ret = fdt_setprop_string(fdt, node, "status", "okay");
+			if (ret)
+				return ret;
+			node = fdt_path_offset(fdt, groups[i]);
+			ret = fdt_setprop_u32(fdt, node, "qcom,sampling-path", phandle);
+			if (ret)
+				return ret;
+		}
+	}
+
+	return fdt_setprop_string(fdt, fdt_path_offset(fdt, DCVS_BUS), "status", "okay");
+}
+
 static void __init vermeer_merge_scm_irq(void *target, const void *abl);
 
 /* ABL assigns queue capabilities and IRQs at boot. Never transplant handles
@@ -248,7 +330,8 @@ static int __init vermeer_merge_boot_params(void *target, int capacity, const vo
 	vermeer_merge_scm_irq(target, abl);
 	if (IS_BUILTIN(CONFIG_GUNYAH))
 		vermeer_merge_rm(target, abl);
-	return fdt_pack(target);
+	ret = vermeer_select_dcvs(target, abl);
+	return ret ?: fdt_pack(target);
 }
 
 /*

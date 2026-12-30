@@ -17,4 +17,7 @@ struct clk_snapshot {
 typedef int (*clk_snapshot_fn)(const struct clk_snapshot *sample, void *data);
 int clk_snapshot_prepared(const char *name, clk_snapshot_fn visit, void *data);
 
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+int clk_snapshot_consumers(const char *name, char *buf, size_t size);
+#endif
 #endif

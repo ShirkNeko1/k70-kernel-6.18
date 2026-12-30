@@ -8,6 +8,9 @@ ifeq ($(CONFIG_DRM_MSM)$(CONFIG_DRM_MSM_KMS)$(CONFIG_DRM_CLIENT)$(CONFIG_FONT_8x
 obj-y += bootscreen.o
 endif
 obj-$(CONFIG_XIAOMI_VERMEER_DEBUG) += debug.o
+ifeq ($(CONFIG_XIAOMI_VERMEER_DCVS),y)
+obj-$(CONFIG_XIAOMI_VERMEER_DEBUG) += dcvs-debug.o
+endif
 obj-$(CONFIG_XIAOMI_VERMEER_DEBUG) += sleep-stats.o
 ifneq ($(filter y,$(CONFIG_XIAOMI_VERMEER_BOOT_LOG) $(CONFIG_XIAOMI_VERMEER_ALT_PSTORE)),)
 obj-y += bootlog.o

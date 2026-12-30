@@ -1207,11 +1207,368 @@
 	};
 
 	soc {
+
 		compatible = "simple-bus";
 		ranges = <0x00 0x00 0x00 0x00 0x10 0x00>;
 		dma-ranges = <0x00 0x00 0x00 0x00 0x10 0x00>;
 		#address-cells = <0x02>;
 		#size-cells = <0x02>;
+
+		/* OS4.0.2.0 Kalama CPUCP resources. Enabled by board boot code. */
+		vermeer-dcvs {
+			compatible = "simple-bus";
+			#address-cells = <2>;
+			#size-cells = <2>;
+			ranges;
+			status = "disabled";
+
+			sram@17d09400 {
+				#address-cells = <0x02>;
+				#size-cells = <0x02>;
+				compatible = "mmio-sram";
+				reg = <0x00 0x17d09400 0x00 0x400>;
+				ranges = <0x00 0x00 0x00 0x17d09400 0x00 0x400>;
+
+				scmi-shmem@0 {
+					compatible = "arm,scmi-shmem";
+					reg = <0x00 0x00 0x00 0x400>;
+					phandle = <0x7831>;
+				};
+			};
+
+			qcom,rimps@17400000 {
+				#address-cells = <0x02>;
+				#size-cells = <0x02>;
+				compatible = "qcom,rimps";
+				reg = <0x00 0x17400000 0x00 0x10 0x00 0x17d90000 0x00 0x2000>;
+				#mbox-cells = <0x01>;
+				interrupts = <0x00 0x3e 0x04 0x00>;
+				phandle = <0x7830>;
+			};
+
+			qcom,scmi {
+				#address-cells = <0x01>;
+				#size-cells = <0x00>;
+				compatible = "arm,scmi";
+				mboxes = <0x7830 0x00>;
+				mbox-names = "tx";
+				shmem = <0x7831>;
+
+				protocol@80 {
+					reg = <0x80>;
+					#clock-cells = <0x01>;
+				};
+
+				protocol@86 {
+					reg = <0x86>;
+					#clock-cells = <0x01>;
+				};
+
+				protocol@87 {
+					reg = <0x87>;
+					#clock-cells = <0x01>;
+				};
+			};
+
+			llcc-pmu@24095000 {
+				compatible = "qcom,llcc-pmu-ver2";
+				reg = <0x00 0x24095000 0x00 0x300>;
+				reg-names = "lagg-base";
+			};
+
+			qcom,pmu {
+				compatible = "qcom,pmu";
+				qcom,long-counter;
+				reg = <0x00 0x17d09880 0x00 0x380>;
+				reg-names = "pmu-base";
+				qcom,pmu-events-tbl = <0x08 0xff 0x02 0x02 0x11 0xff 0x01 0x00 0x17 0xff 0xff 0x04 0x24 0xff 0x03 0x03 0x37 0xff 0xff 0x06 0x1000 0xff 0xff 0x08>;
+			};
+
+			ddr-freq-table {
+				qcom,freq-tbl = <0x858b8 0xbb800 0x17ba38 0x1a0fe0 0x1febe0 0x29bf80 0x30a138 0x383e70 0x407400>;
+				phandle = <0x7881>;
+			};
+
+			llcc-freq-table {
+				qcom,freq-tbl = <0x493e0 0x71c50 0x927c0 0xc4c70 0xe3c88 0x104410>;
+				phandle = <0x7883>;
+			};
+
+			ddrqos-freq-table {
+				qcom,freq-tbl = <0x00 0x01>;
+				phandle = <0x7884>;
+			};
+
+			qcom,dcvs {
+				compatible = "qcom,dcvs";
+				#address-cells = <0x02>;
+				#size-cells = <0x02>;
+				ranges;
+
+				l3 {
+					compatible = "qcom,dcvs-hw";
+					qcom,dcvs-hw-type = <0x02>;
+					qcom,bus-width = <0x20>;
+					reg = <0x00 0x17d90000 0x00 0x4000 0x00 0x17d90100 0x00 0xa0>;
+					reg-names = "l3-base", "l3tbl-base";
+					phandle = <0x7889>;
+
+					sp {
+						compatible = "qcom,dcvs-path";
+						qcom,dcvs-path-type = <0x00>;
+						qcom,shared-offset = <0x90>;
+						phandle = <0x788a>;
+					};
+				};
+
+				ddr {
+					compatible = "qcom,dcvs-hw";
+					qcom,dcvs-hw-type = <0x00>;
+					qcom,bus-width = <0x04>;
+					qcom,freq-tbl = <0x7881>;
+					phandle = <0x7885>;
+
+					sp {
+						compatible = "qcom,dcvs-path";
+						qcom,dcvs-path-type = <0x00>;
+						interconnects = <0x1f 0x00 0x03 0x1f 0x01 0x03>;
+						phandle = <0x7bba>;
+					};
+
+					fp {
+						status = "disabled";
+						compatible = "qcom,dcvs-path";
+						qcom,dcvs-path-type = <0x01>;
+						qcom,fp-voter = <0x7882>;
+						phandle = <0x7886>;
+					};
+				};
+
+				llcc {
+					compatible = "qcom,dcvs-hw";
+					qcom,dcvs-hw-type = <0x01>;
+					qcom,bus-width = <0x10>;
+					qcom,freq-tbl = <0x7883>;
+					phandle = <0x7887>;
+
+					sp {
+						compatible = "qcom,dcvs-path";
+						qcom,dcvs-path-type = <0x00>;
+						interconnects = <0x39 0x02 0x03 0x39 0x0d 0x03>;
+						phandle = <0x7bbb>;
+					};
+
+					fp {
+						status = "disabled";
+						compatible = "qcom,dcvs-path";
+						qcom,dcvs-path-type = <0x01>;
+						qcom,fp-voter = <0x7882>;
+						phandle = <0x7888>;
+					};
+				};
+
+				ddrqos {
+					compatible = "qcom,dcvs-hw";
+					qcom,dcvs-hw-type = <0x03>;
+					qcom,bus-width = <0x01>;
+					qcom,freq-tbl = <0x7884>;
+					phandle = <0x788b>;
+
+					sp {
+						compatible = "qcom,dcvs-path";
+						qcom,dcvs-path-type = <0x00>;
+						interconnects = <0x1f 0x00 0x03 0x1f 0x01 0x03>;
+						phandle = <0x788c>;
+					};
+				};
+			};
+
+			qcom,memlat {
+				compatible = "qcom,memlat";
+
+				ddr {
+					compatible = "qcom,memlat-grp";
+					qcom,target-dev = <0x7885>;
+					qcom,sampling-path = <0x7bba>;
+					qcom,miss-ev = <0x1000>;
+
+					silver {
+						compatible = "qcom,memlat-mon";
+						qcom,cpulist = <0x15 0x16 0x17>;
+						qcom,cpufreq-memfreq-tbl = <0x10fe00 0x858b8 0x17bb00 0xbb800 0x1ec300 0x17ba38>;
+						xiaomi,kalama-v1-freq-table = <0x10fe00 0x858b8 0x172500 0xbb800 0x1bd500 0x17ba38>;
+						qcom,sampling-enabled;
+					};
+
+					gold {
+						compatible = "qcom,memlat-mon";
+						qcom,cpulist = <0x18 0x19 0x1a 0x1b>;
+						qcom,cpufreq-memfreq-tbl = <0x96000 0x858b8 0xe5b00 0xbb800 0x11df00 0x17ba38 0x156300 0x1a0fe0 0x1d4c00 0x29bf80 0x299a00 0x383e70 0x33db00 0x407400>;
+						xiaomi,kalama-v1-freq-table = <0xd7a00 0x858b8 0x10fe00 0xbb800 0x148200 0x17ba38 0x1cb600 0x1febe0 0x25cb00 0x30a138 0x294f00 0x407400>;
+						qcom,sampling-enabled;
+					};
+
+					prime {
+						compatible = "qcom,memlat-mon";
+						qcom,cpulist = <0x1c>;
+						qcom,cpufreq-memfreq-tbl = <0x96000 0x858b8 0xe5b00 0xbb800 0x11df00 0x17ba38 0x156300 0x1a0fe0 0x1d4c00 0x29bf80 0x299a00 0x383e70 0x33db00 0x407400>;
+						xiaomi,kalama-v1-freq-table = <0xd7a00 0x858b8 0x10fe00 0xbb800 0x148200 0x17ba38 0x1cb600 0x1febe0 0x25cb00 0x30a138 0x294f00 0x407400>;
+						qcom,sampling-enabled;
+					};
+
+					gold-compute {
+						compatible = "qcom,memlat-mon";
+						qcom,cpulist = <0x18 0x19 0x1a 0x1b 0x1c>;
+						qcom,cpufreq-memfreq-tbl = <0x1f5900 0x858b8 0x33db00 0x17ba38>;
+						xiaomi,kalama-v1-freq-table = <0x1cb600 0x858b8 0x294f00 0x17ba38>;
+						qcom,sampling-enabled;
+						qcom,compute-mon;
+					};
+
+					prime-latfloor {
+						compatible = "qcom,memlat-mon";
+						qcom,cpulist = <0x1c>;
+						qcom,cpufreq-memfreq-tbl = <0x299a00 0x858b8 0x33db00 0x407400>;
+						xiaomi,kalama-v1-freq-table = <0x25cb00 0x858b8 0x294f00 0x407400>;
+						qcom,sampling-enabled;
+					};
+				};
+
+				llcc {
+					compatible = "qcom,memlat-grp";
+					qcom,target-dev = <0x7887>;
+					qcom,sampling-path = <0x7bbb>;
+					qcom,miss-ev = <0x37>;
+
+					silver {
+						compatible = "qcom,memlat-mon";
+						qcom,cpulist = <0x15 0x16 0x17>;
+						qcom,cpufreq-memfreq-tbl = <0xdc500 0x493e0 0x17bb00 0x71c50 0x1ec300 0x927c0>;
+						xiaomi,kalama-v1-freq-table = <0x96000 0x493e0 0x172500 0x71c50 0x1bd500 0x927c0>;
+						qcom,sampling-enabled;
+					};
+
+					gold {
+						compatible = "qcom,memlat-mon";
+						qcom,cpulist = <0x18 0x19 0x1a 0x1b 0x1c>;
+						qcom,cpufreq-memfreq-tbl = <0x96000 0x493e0 0x11df00 0x71c50 0x156300 0x927c0 0x1d4c00 0xc4c70 0x299a00 0xe3c88 0x33db00 0x104410>;
+						xiaomi,kalama-v1-freq-table = <0x9f600 0x493e0 0x10fe00 0x71c50 0x148200 0x927c0 0x1cb600 0xc4c70 0x25cb00 0xe3c88 0x294f00 0x104410>;
+						qcom,sampling-enabled;
+					};
+
+					gold-compute {
+						compatible = "qcom,memlat-mon";
+						qcom,cpulist = <0x18 0x19 0x1a 0x1b 0x1c>;
+						qcom,cpufreq-memfreq-tbl = <0x1d4c00 0x493e0 0x33db00 0x927c0>;
+						xiaomi,kalama-v1-freq-table = <0x1cb600 0x493e0 0x294f00 0x927c0>;
+						qcom,sampling-enabled;
+						qcom,compute-mon;
+					};
+				};
+
+				l3 {
+					compatible = "qcom,memlat-grp";
+					qcom,target-dev = <0x7889>;
+					qcom,sampling-path = <0x788a>;
+					qcom,miss-ev = <0x17>;
+
+					silver {
+						compatible = "qcom,memlat-mon";
+						qcom,cpulist = <0x15 0x16 0x17>;
+						qcom,cpufreq-memfreq-tbl = <0x4b000 0x4b000 0x6bd00 0x5dc00 0x87f00 0x79e00 0xc0300 0xb2200 0xdc500 0xce400 0xf8700 0xe5b00 0x10fe00 0x101d00 0x12c000 0x119400 0x148200 0x135600 0x17bb00 0x168f00 0x1d0100 0x19c800 0x1ec300 0x1b8a00>;
+						xiaomi,kalama-v1-freq-table = <0x4b000 0x4b000 0x62700 0x62700 0x96000 0x96000 0xb2138 0xad700 0xc9900 0xc4e00 0xe1000 0xdc500 0x10fe00 0xf3c00 0x12c000 0x10fe00 0x143700 0x12c000 0x172500 0x15ae00 0x18e700 0x177000 0x1bd500 0x193200>;
+						qcom,sampling-enabled;
+					};
+
+					gold {
+						compatible = "qcom,memlat-mon";
+						qcom,cpulist = <0x18 0x19 0x1a 0x1b>;
+						qcom,cpufreq-memfreq-tbl = <0x79e00 0x4b000 0x96000 0x79e00 0xe5b00 0xb2200 0x11df00 0xe5b00 0x156300 0x101d00 0x193200 0x135600 0x1f5900 0x168f00 0x2ac600 0x19c800 0x33db00 0x1b8a00>;
+						xiaomi,kalama-v1-freq-table = <0x4b000 0x4b000 0x83400 0x96000 0xd7a00 0xad700 0x115580 0xdc500 0x148200 0xf3c00 0x17bb00 0x12c000 0x1e7800 0x15ae00 0x23be00 0x177000 0x294f00 0x193200>;
+						qcom,sampling-enabled;
+					};
+
+					prime {
+						compatible = "qcom,memlat-mon";
+						qcom,cpulist = <0x1c>;
+						qcom,cpufreq-memfreq-tbl = <0x79e00 0x4b000 0x96000 0x79e00 0xe5b00 0xb2200 0x11df00 0xe5b00 0x156300 0x101d00 0x193200 0x135600 0x1f5900 0x168f00 0x2ac600 0x19c800 0x33db00 0x1b8a00>;
+						xiaomi,kalama-v1-freq-table = <0x4b000 0x4b000 0x83400 0x96000 0xd7a00 0xad700 0x115580 0xdc500 0x148200 0xf3c00 0x17bb00 0x12c000 0x1e7800 0x15ae00 0x23be00 0x177000 0x294f00 0x193200>;
+						qcom,sampling-enabled;
+					};
+
+					prime-compute {
+						compatible = "qcom,memlat-mon";
+						qcom,cpulist = <0x1c>;
+						qcom,cpufreq-memfreq-tbl = <0x1f5900 0x4b000 0x33db00 0x1b8a00>;
+						xiaomi,kalama-v1-freq-table = <0x1e7800 0x4b000 0x294f00 0x193200>;
+						qcom,sampling-enabled;
+						qcom,compute-mon;
+					};
+				};
+
+				ddrqos {
+					compatible = "qcom,memlat-grp";
+					qcom,target-dev = <0x788b>;
+					qcom,sampling-path = <0x788c>;
+					qcom,miss-ev = <0x1000>;
+
+					gold {
+						compatible = "qcom,memlat-mon";
+						qcom,cpulist = <0x18 0x19 0x1a 0x1b 0x1c>;
+						qcom,cpufreq-memfreq-tbl = <0x1cb600 0x00 0x2db400 0x01>;
+						xiaomi,kalama-v1-freq-table = <0x1cb600 0x00 0x294f00 0x01>;
+						qcom,sampling-enabled;
+					};
+
+					prime {
+						compatible = "qcom,memlat-mon";
+						qcom,cpulist = <0x1c>;
+						qcom,cpufreq-memfreq-tbl = <0x156300 0x00 0x2db400 0x01>;
+						xiaomi,kalama-v1-freq-table = <0x156300 0x00 0x294f00 0x01>;
+						qcom,sampling-enabled;
+					};
+
+					prime-latfloor {
+						compatible = "qcom,memlat-mon";
+						qcom,cpulist = <0x1c>;
+						qcom,cpufreq-memfreq-tbl = <0x1f5900 0x00 0x2db400 0x01>;
+						xiaomi,kalama-v1-freq-table = <0x1e7800 0x00 0x294f00 0x01>;
+						qcom,sampling-enabled;
+					};
+				};
+			};
+
+			qcom,llcc-l3-vote {
+				qcom,target-dev = <0x7889>;
+				qcom,secondary-map = <0x493e0 0x493e0 0x71c50 0x79e00 0x927c0 0x96000 0xc4c70 0xb2200 0xe3c88 0xce400 0x104410 0xe5b00>;
+				phandle = <0x788d>;
+			};
+
+			qcom,bwmon-llcc@240b6300 {
+				status = "disabled";
+				compatible = "qcom,bwmon4";
+				reg = <0x00 0x240b6400 0x00 0x300 0x00 0x240b6300 0x00 0x200>;
+				reg-names = "base", "global_base";
+				interrupts = <0x00 0x245 0x04 0x00>;
+				qcom,mport = <0x00>;
+				qcom,hw-timer-hz = <0x124f800>;
+				qcom,count-unit = <0x10000>;
+				qcom,target-dev = <0x7887>;
+				qcom,second-vote = <0x788d>;
+			};
+
+			qcom,bwmon-ddr@24091000 {
+				status = "disabled";
+				compatible = "qcom,bwmon5";
+				reg = <0x00 0x24091000 0x00 0x1000>;
+				reg-names = "base";
+				interrupts = <0x00 0x51 0x04 0x00>;
+				qcom,hw-timer-hz = <0x124f800>;
+				qcom,count-unit = <0x10000>;
+				qcom,target-dev = <0x7885>;
+
+			};
+		};
 
 		/* N11 backlight metadata from the OS4.0.2.0.XNKCNXM DTBO. */
 		qcom,mdss_mdp@ae00000 {
@@ -5941,6 +6298,7 @@
 
 		rsc@17a00000 {
 			label = "apps_rsc";
+			xiaomi,fast-path-tcs = <7>;
 			compatible = "qcom,rpmh-rsc";
 			reg = <0x00 0x17a00000 0x00 0x10000 0x00 0x17a10000 0x00 0x10000 0x00 0x17a20000 0x00 0x10000>;
 			reg-names = "drv-0", "drv-1", "drv-2";
@@ -5949,6 +6307,14 @@
 			qcom,drv-id = <0x02>;
 			qcom,tcs-config = <0x02 0x03 0x00 0x02 0x01 0x02 0x03 0x00>;
 			power-domains = <0x27>;
+
+			qcom,dcvs-fp {
+				compatible = "qcom,dcvs-fp";
+				status = "disabled";
+				qcom,ddr-bcm-name = "MC4";
+				qcom,llcc-bcm-name = "SH5";
+				phandle = <0x7882>;
+			};
 
 			bcm-voter {
 				compatible = "qcom,bcm-voter";

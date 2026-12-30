@@ -232,7 +232,7 @@ def slot_evidence(block):
 
 
 def wake_context(block):
-    for tag in ('K70Alarm', 'K70Timer', 'K70Touch', 'K70LinkFail', 'K70AOSSClients'):
+    for tag in ('K70PCIeClk', 'K70TCSExec', 'K70Alarm', 'K70Timer', 'K70Touch', 'K70LinkFail', 'K70AOSSClients'):
         for line in re.findall(tag + r': [^\n]+', block):
             yield '  ' + line
     for cookie in set(re.findall(r'K70Alarm: .*?source=timerfd cookie=([1-9]\d*) ', block)):

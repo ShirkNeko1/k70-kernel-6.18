@@ -4,6 +4,17 @@
 
 这里按 Git 历史从新到旧索引修改过根目录中文指南的提交。日期取自提交作者。排查时先搜索错误原文或组件名，再用提交号查看当时的文档和实现。旧命令、默认值和实机结果只适用于相应版本。
 
+## 未提交 · Kalama CPUCP 与 DCVS
+
+- 原厂 bwmon4/5 与主线 ICC BWMON 使用同一平台驱动名，实验包两处原厂设备未绑定。将原厂名称改为 `qcom-dcvs-bwmon`，保留 DT 互斥。仅在探测成功后向定时回调发布节点，失败时注销投票者。调试版增加 PCIe AUX、PHY RCHNG 消费者余额和 GCC 边界读数，扩展 MC4、SH5 的睡眠与唤醒命令采样，区分有效状态变化与缺失证据。保留原有 BCM 下限和唤醒策略。
+
+- 基于 `446a7ff81552` 和 ACK 6.18.70 压缩基线 `5286e61c8c8e`。驱动来自 [MiCode 5.15](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/tree/7fad87dc178d09489b74a714e4a525d56f546855)，参照 `android_kernel_618_for_sm8550/kernel-6.18/k618_cpucp_scmi.py`。直接使用 ACK 的 `protocols.h`，按 6.18 邮箱限制申请接收缓冲，校验响应长度。内建客户端晚于协议注册，PMU 等待 LLCC PMU，memlat 等待最后一个 monitor。保留 8×9 字节 SET_PMU_MAP。移除依赖原厂用户空间解除的开机最高频请求。
+- OS4.0.2.0.XNKCNXM 的八份 vendor_boot DTB 都使用 RIMPS 通道 0、15 个主机采样 monitor 和 DRV2 channel 0 的一个 FAST_PATH_TCS。两份 Kalama v1 使用不同频率映射，按 ABL 的 `qcom,msm-id` 选择。没有给 monitor 额外加 `qcom,cpucp-enabled`。主线两个监控器占用 0x24091000 和 0x240b6400，原厂驱动按整对节点互斥切换。Metis 已有独立 ICC 消费者。沿用 `bcm-voter-vermeer.c` 和 `board.config` 的睡眠下限。
+- 同一 OTA 的 `aop.img`（SHA-256 `2d58ed07bcafa5795ca507bd45d0e6b27f66e21e4217be1754ef69673b8f2230`）在 0x1bea4 和 0x1c2a4 有两套 32 项 BCM 记录。按 24 字节 entry 和各表前的 8 字节 aux 数组解析，MC0/MC4 地址分别为 0x50000/0x50060，aux 为 `40 16 40 00 10 00 00 00`。SH0/SH5 分别为 0x50004/0x50064，aux 为 `40 16 40 00 40 00 01 00`。静态表中 unit 均为 4200000，width 分别为 16 和 64，VCD 分别为 0 和 1。运行时使用 cmd-db，未将静态地址写入投票代码。
+- 快速模式由父 RSC 校验槽位，排除在普通 TCS 位图外，轮询完成状态，不分配额外 IRQ。MC4/SH5 的活动请求使用快速槽，原厂睡眠和唤醒初始化值通过普通 RPMh 缓存分别投 0 和 1。未修改 `rpmh_write_batch()` 或 MC0/SH0 聚合。额外睡眠和唤醒命令的容量及驻留效果仍需实机核对。
+- 主机验证使用同一 OTA。默认调试版 `out/dcvs70` 构建 `6.18.70-android17-6-4k-vermeer-v2` 和 SukiSU AnyKernel3，`verify-boot`、`verify-modules`、8 份 ROM 布局板级 DTB 与压缩载荷回读通过。普通版 `out/dcvs70-opt` 同时启用原厂 BWMON 与快速通道并链接 Image，未打包。`check-vermeer` 通过 354 项测试，`check-board-off` 编译 73 个对象。独立审计随附 SukiSU 模块的 260 个导入，66 个不在导出表中，System.map 可找到同名符号，无模块 CRC 记录。该轮仅做主机验证。
+- 后续诊断包在同一 ROM 实测确认两个原厂 BWMON 和快速通道驱动绑定。保留的 51 轮挂起中 AOSD、CXSD 和 DDR 低功耗计数均为零，深睡与功耗问题仍待定位。同步到 `6316df1a59a4` 后沿用该包的 SoC 配置，将原厂 BWMON 和 FAST_PATH_TCS 设为默认，未重新构建。
+
 ## 未提交 · mifs4 实机重建压缩 /data、Android 验证与 TWRP GC 写入误拦修复（mifs5 待刷）
 
 - 实机 B 槽在 `6.18.70-android17-6-4k-vermeer-mifs4`、国行 `OS4.0.2.0.XNKCNXM` 与 TWRP `3.7.1_12-RedmiK70_v9.0_A15` 上核对三份启动分区哈希及暂存工具摘要后，确认 `mifs4` 的 `vermeer_twrp_encrypted_write()` 在 TWRP 读写挂载旧 `/data` 时拦截了 `sda29` 写入：TWRP 以 `discard` 挂载发出的 `REQ_OP_DISCARD` 仅记录 `Issue discard(...) failed, ret: -5`（未停止检查点）；但 `f2fs_gc` 迁移已加密文件块时按 `fs/f2fs/data.c` 设置 `bi_skip_dm_default_key` 且不带 `bio_crypt_ctx`（直接搬运密文），被误拦后返回 `-EIO`，触发 `STOP_CP_REASON_WRITE_FAIL`（`reason: 3`），导致 `/data/local/tmp` 不可写。

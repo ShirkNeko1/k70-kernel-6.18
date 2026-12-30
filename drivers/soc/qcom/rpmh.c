@@ -110,7 +110,9 @@ static char k70_susp_rpmh_buf[448];
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
 enum { ARC_CX, ARC_MX, ARC_EBI, ARC_COUNT };
 static u32 arc_addr[ARC_COUNT];
-static const char * const fabric_names[] = { "CN0", "SH0", "SN0", "MC0" };
+static const char * const fabric_names[] = { "CN0", "SH0", "SN0", "MC0", "MC4", "SH5" };
+/* Preserve K70Extra accounting for the DCVS commands. */
+enum { FIRST_DCVS_FABRIC = 4 };
 static u32 fabric_addr[ARRAY_SIZE(fabric_names)];
 struct fabric_vote {
 	u32 data, count, order;
@@ -156,7 +158,7 @@ void vermeer_record_tcs(struct rsc_drv *drv, const struct tcs_request *msg,
 			v->slot = slot + i;
 			break;
 		}
-		if (j != ARRAY_SIZE(fabric_names))
+		if (j < FIRST_DCVS_FABRIC)
 			continue;
 		if (msg->state == RPMH_SLEEP_STATE) {
 			unsigned int n = programmed_votes.sleep_count++;
@@ -223,18 +225,32 @@ static void vermeer_sample_set(struct rpmh_ctrlr *ctrlr, struct vermeer_slot_set
 	for (i = 0; i < ARRAY_SIZE(fabric_names); i++) {
 		for (j = 0; j < 2; j++) {
 			const struct fabric_vote *vote = &last_tcs.fabric.votes[i][j];
+			struct vermeer_slot *sample = &set->values[i][j];
 
-			if (vote->count == 1)
-				vermeer_read_slot(ctrlr_to_drv(ctrlr), j, vote->tcs, vote->slot,
-						  &set->values[i][j]);
+			if (vote->count != 1)
+				continue;
+			vermeer_read_slot(ctrlr_to_drv(ctrlr), j, vote->tcs, vote->slot, sample);
+			sample->matched = sample->sampled && sample->enabled &&
+					  sample->addr == fabric_addr[i] && sample->data == vote->data;
 		}
 	}
+}
+
+/* Only rising bits on an unchanged command can give fresh evidence.
+ * Missing or sticky bits cannot establish whether firmware ran the TCS.
+ */
+static bool vermeer_same_command(const struct vermeer_slot *a,
+				 const struct vermeer_slot *b)
+{
+	return a->matched && b->matched && a->msgid == b->msgid &&
+	       a->addr == b->addr && a->data == b->data;
 }
 
 /* Snapshot before logging. A reused status bit cannot date a transaction. */
 static noinline void vermeer_report_slots(struct rpmh_ctrlr *ctrlr, int seq)
 {
-	struct vermeer_slot_set before, after, edge;
+	/* Keep the three PM_POST_SUSPEND snapshots off the kernel stack. */
+	static struct vermeer_slot_set before, after, edge;
 	struct vermeer_flush log[ARRAY_SIZE(retries)];
 	unsigned int count, lost;
 	u64 start, flush, end, post;
@@ -274,7 +290,15 @@ static noinline void vermeer_report_slots(struct rpmh_ctrlr *ctrlr, int seq)
 			const struct vermeer_slot *a = &before.values[i][j];
 			const struct vermeer_slot *b = &after.values[i][j];
 			const struct vermeer_slot *e = &edge.values[i][j];
+			bool first = paired && vermeer_same_command(a, e);
+			bool second = paired && vermeer_same_command(e, b);
+			u32 early = first ? e->status & ~a->status : 0;
+			u32 late = second ? b->status & ~e->status : 0;
 
+			pr_info("K70TCSExec: seq=%d bcm=%s wake=%u valid=%d/%d issued_new=%d/%d complete_new=%d/%d\n",
+				seq, fabric_names[i], j, first, second,
+				!!(early & CMD_STATUS_ISSUED), !!(late & CMD_STATUS_ISSUED),
+				!!(early & CMD_STATUS_COMPL), !!(late & CMD_STATUS_COMPL));
 			if (!a->sampled || !b->sampled)
 				continue;
 			if (paired && e->sampled && !strcmp(fabric_names[i], "MC0"))
@@ -540,7 +564,8 @@ void k70_dump_rpmh_sleep_votes(void)
 	char snapshot[sizeof(k70_susp_rpmh_buf)];
 	int scnt;
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
-	struct vermeer_tcs_status tcs;
+	/* Only the serialized PM_POST_SUSPEND notifier consumes this copy. */
+	static struct vermeer_tcs_status tcs;
 #endif
 
 	if (!ctrlr) {

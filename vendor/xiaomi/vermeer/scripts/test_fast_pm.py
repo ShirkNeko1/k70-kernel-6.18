@@ -498,6 +498,28 @@ int main(void)
         self.execute(debug + code)
         self.execute(debug + '#define VERMEER_KIWI_MODE1\n#define EXPECT_DEFER\n' + code)
 
+    def test_tcs_execution_evidence(self):
+        src = (ROOT / 'drivers/soc/qcom/rpmh.c').read_text()
+        header = (ROOT / 'drivers/soc/qcom/rpmh-internal.h').read_text()
+        slot = header[header.index('struct vermeer_slot {'):header.index('void vermeer_read_slot')]
+        match = src[src.index('static bool vermeer_same_command'):src.index('/* Snapshot before logging.')]
+        self.execute('typedef uint32_t u32;\n' + slot + match + r"""
+int main(void) {
+    struct vermeer_slot a = {.addr = 0x50060, .data = 0x60000000, .matched = true};
+    struct vermeer_slot b = a;
+    b.status = 0x10100;
+    assert(vermeer_same_command(&a, &b));
+    b.msgid++;
+    assert(!vermeer_same_command(&a, &b));
+    b = a; b.data++;
+    assert(!vermeer_same_command(&a, &b));
+    b = a; b.addr++;
+    assert(!vermeer_same_command(&a, &b));
+    b = a; b.matched = false;
+    assert(!vermeer_same_command(&a, &b));
+}
+""")
+
     def test_tcs_votes(self):
         src = (ROOT / 'drivers/soc/qcom/rpmh.c').read_text()
         self.execute(r"""
@@ -542,6 +564,22 @@ int main(void) {
         vermeer_record_tcs(&a, &m, 5, n);
     assert(programmed_votes.wake_count == 17 && programmed_votes.wake[11].slot == 10);
     assert(v[1].count == 1 && !v[1].data && v[1].tcs == 6 && v[0].data == 17);
+    programmed_votes = (struct fabric_snapshot){0};
+    fabric_addr[4] = 0x50060;
+    fabric_addr[5] = 0x50064;
+    m.num_cmds = 2;
+    for (int j = 0; j < 2; ++j) {
+        m.state = j;
+        for (int i = 0; i < 2; ++i)
+            m.cmds[i].addr = fabric_addr[4 + i];
+        vermeer_record_tcs(&a, &m, 3 + 2*j, 10);
+        for (int i = 0; i < 2; ++i) {
+            v = &programmed_votes.votes[4 + i][j];
+            assert(v->count == 1 && v->slot == 10 + i && v->tcs == 3 + 2*j);
+        }
+    }
+    assert(programmed_votes.sleep_count == 2 && programmed_votes.wake_count == 2);
+    assert(programmed_votes.sleep[0].addr == 0x50060 && programmed_votes.wake[1].addr == 0x50064);
 }
 """)
 

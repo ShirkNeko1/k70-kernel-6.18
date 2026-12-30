@@ -355,6 +355,10 @@ python3 "$S/qcril_locks.py" --metadata request.meta radio.log power.log
 
 QCRIL 构造日志使用带日期、PID 和 TID 的 logcat threadtime 格式，保留 MirilMsgTunnelIfaceManager 和 QcrilOemhookMsgTunnel。仅本地处理原日志。`ex_candidate` 按同线程构造、同槽和 100 ms 窗口筛选，依次为 requestId 和 msgId。只有带同一 serial 的明确消息字段才列入 serial_msg_id。deadline_fit_1s 比较释放与首次、末次获取后 60 秒的偏差，需另查超时标记和实际属性值。
 
+调试版的 `K70PCIeClk` 在 s2idle 的 prepare_late 和 restore_early 分别读取 GCC。每对值按进入、退出排列，`vote=1` 为本地使能票，`off=1` 为分支 CBCR 的 CLK_OFF 置位。方括号按「设备/连接名=进入前 prepare 余额」列出消费者。余额仅覆盖当前句柄的公开 prepare/unprepare 调用，内部持有和子钟引用另计。`refs_ret` 非零时列表可能缺失或截断。边界读数无法证明整个睡眠期间的门控状态。
+
+`K70TCSExec` 的 `wake=0/1` 分别对应睡眠和唤醒命令。两段依次为 flush 到 machine_suspend 退出、退出到恢复采样。只在对应段 `valid=1` 时读 `issued_new` 和 `complete_new`，表示命令状态寄存器出现新的发出位或完成位。全零或保持置位都无法判定本轮是否执行。MC4、SH5 在这里跟踪的是普通睡眠和唤醒槽，不能据此推断主动快速投票或 DDR 实际驻留。
+
 分析 RPMh 执行证据时，保留 K70TCSClock、K70SlotExit、K70DDRTable、K70Slot、K70TCS、K70Vote、K70Boundary 和 K70XO。用 suspend_votes.py 核对命令槽状态是否变化。定位熄屏唤醒还需 K70Timer、K70Alarm、K70Touch、K70LinkFail 及完整的 PM 入口和出口。
 
 分析显示域关断时，保留同次挂起的 K70MDSS、K70SyncPD 和 K70GDSC。按[电源域与收包关联](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#s2idle-电源域与收包关联)区分软件状态与硬件完成位。
@@ -385,6 +389,31 @@ Vermeer 默认内建 `CONFIG_INTERCONNECT_QCOM_BCM_VOTER_VERMEER=y`。`bcm-voter
 记录 `/sys/power/suspend_stats/` 和 `vermeer-usb-session` 事件计数，熄屏后停止轮询，稍后发起一次有超时的查询。对比启动 ID、唤醒来源和 USB 枚举状态，再测拔线待机。保留 `CONFIG_SERIAL_QCOM_GENI_CONSOLE=y` 以完成 UART 探测及关联驱动的 `sync_state()`。
 
 在主机上运行 `python3 vendor/xiaomi/vermeer/scripts/suspend_residency.py < dmesg.txt`，输入同一次启动保存的内核日志。脚本配对 `K70PM(pre_suspend)` 和 `K70PM(post_suspend)`，沿用高通统计驱动的 19.2 MHz 计数器换算。各域单独统计有效窗口、进入次数、累计休眠毫秒数和按时长加权的驻留率。计数回退、缺失或超出窗口的异常样本会被排除。窗口含准备、恢复和中止尝试，需结合休眠成功计数和唤醒来源判断。驻留率不能直接换算为耗电量。
+
+### CPUCP、DCVS 与内存带宽
+
+在 [soc.config](arch/arm64/configs/vermeer/soc.config) 设置下列选项。更换组合时使用独立的 `OUT_DIR`，重新构建同一 ROM 的三份启动镜像和 AnyKernel3 包。安装包内的 DTB 默认禁用新增总线，板级启动代码根据编译选项启用节点。
+
+| 选项 | 默认值 | 行为 |
+| --- | --- | --- |
+| `CONFIG_XIAOMI_VERMEER_DCVS` | y | RIMPS 邮箱、SCMI 0x80/0x86/0x87、PMU、memlat 和 DCVS。设为 n 并移除两个可选项可回退到原有 ICC 路径 |
+| `CONFIG_XIAOMI_VERMEER_BWMON` | y | 启用原厂 bwmon4/5 时同时禁用两处主线 PMU 节点。保留 `CONFIG_QCOM_ICC_BWMON=y`，两个驱动不会同时绑定同一硬件 |
+| `CONFIG_QCOM_DCVS_FP` | y | 实验性 DRV2 快速投票。仅改变 memlat 的 DDR、LLCC 采样路径。L3 用 EPSS，DDRQoS 和 BWMON 保持普通路径 |
+
+默认由主机采样，memlat 对 DDR 和 LLCC 的活动投票通过 FAST_PATH_TCS 写入 MC4 和 SH5。关闭 `CONFIG_QCOM_DCVS_FP` 可回退到 active-only ICC 请求，关闭 `CONFIG_XIAOMI_VERMEER_BWMON` 可回退到主线监控器。Metis 通过自己的 DT 消费者申请 DDR。不要调整 BCM 睡眠下限来处理探测故障。调试版先查看 `vermeer-dcvs:` 中四个 BCM 的地址、单位、宽度、VCD 和 aux。快速模式需要额外槽 7 和独立有效的 MC4、SH5。资源检查失败会阻止快速路径完成初始化，依赖它的 memlat 可能持续等待。此时关闭快速模式重建。
+
+原厂模式检查 `/sys/bus/platform/drivers/qcom-dcvs-bwmon/` 下 DDR 和 LLCC 的设备链接，以及两条 `DCVS bandwidth monitor started`。主线驱动仍使用 `qcom-bwmon`。
+
+在已授权的调试环境中检查以下只读信息。
+
+```sh
+dmesg | grep -Ei 'scmi|rimps|cpucp|memlat|pmu|c1dcvs|bwmon|rpmh|vermeer-dcvs'
+ls /sys/devices/system/cpu/{c1dcvs,pmu_lib,bus_dcvs}
+cat /sys/devices/system/cpu/bus_dcvs/{DDR,LLCC,L3}/{available_frequencies,cur_freq}
+cat /sys/kernel/debug/devices_deferred
+```
+
+`cur_freq` 表示 DCVS 路径的请求值。对照 `dcvs/qcom_dcvs_update`、`dcvs/memlat_dev_update` 追踪事件和硬件频率驻留统计，分别记录空闲、持续负载和撤载后的变化。用相同亮度、温度、网络和场景对比帧时间、端到端延迟和功耗。拔线重复 s2idle、唤醒与 Wi-Fi 重连，核对 MC0 下限及睡眠前后 RPMh 统计。对照测试可单独关闭快路径。
 
 ### Wi-Fi 启动与待机
 

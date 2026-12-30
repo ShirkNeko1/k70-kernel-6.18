@@ -34,6 +34,9 @@
 #include <dt-bindings/soc/qcom,rpmh-rsc.h>
 
 #include "rpmh-internal.h"
+#ifdef CONFIG_QCOM_DCVS_FP
+#include "dcvs/fast.h"
+#endif
 
 #define CREATE_TRACE_POINTS
 #include "trace-rpmh.h"
@@ -90,8 +93,6 @@ enum {
 #define CMD_MSGID_LEN			8
 #define CMD_MSGID_RESP_REQ		BIT(8)
 #define CMD_MSGID_WRITE			BIT(16)
-#define CMD_STATUS_ISSUED		BIT(8)
-#define CMD_STATUS_COMPL		BIT(16)
 
 /*
  * Here's a high level overview of how all the registers in RPMH work
@@ -544,6 +545,49 @@ static void __tcs_buffer_write(struct rsc_drv *drv, int tcs_id, int cmd_id,
 	write_tcs_reg(drv, drv->regs[RSC_DRV_CMD_ENABLE], tcs_id, cmd_enable);
 }
 
+#ifdef CONFIG_QCOM_DCVS_FP
+/*
+ * Kalama DRV2 channel 0 has one extra polled TCS after the seven ACK
+ * slots. Never add it to the AMC bitmap or the sleep/wake allocator.
+ * Only the built-in DCVS voter supplies this fixed pair of commands.
+ */
+int vermeer_rpmh_fast(struct device *dev, struct tcs_cmd *cmds, u32 mask)
+{
+	struct rsc_drv *drv = dev_get_drvdata(dev->parent);
+	struct tcs_request msg = {
+		.state = RPMH_ACTIVE_ONLY_STATE,
+		.num_cmds = 2,
+		.cmds = cmds,
+	};
+	unsigned long flags;
+	u32 slot, status;
+	int ret, i;
+
+	if (!drv || !drv->vermeer_fast_slot || mask & ~GENMASK(1, 0))
+		return -ENODEV;
+	slot = drv->vermeer_fast_slot;
+	spin_lock_irqsave(&drv->lock, flags);
+	ret = readl_poll_timeout_atomic(tcs_reg_addr(drv, drv->regs[RSC_DRV_STATUS], slot),
+					status, status, 1, 5);
+	if (ret)
+		goto out;
+	if (!mask) {
+		enable_tcs_irq(drv, slot, false);
+		write_tcs_reg_sync(drv, drv->regs[RSC_DRV_CMD_ENABLE], slot, 0);
+		__tcs_buffer_write(drv, slot, 0, &msg);
+	} else {
+		for (i = 0; i < msg.num_cmds; i++)
+			if (mask & BIT(i))
+				write_tcs_cmd(drv, drv->regs[RSC_DRV_CMD_DATA],
+					      slot, i, cmds[i].data);
+		__tcs_set_trigger(drv, slot, true);
+	}
+out:
+	spin_unlock_irqrestore(&drv->lock, flags);
+	return ret;
+}
+#endif
+
 /**
  * check_for_req_inflight() - Look to see if conflicting cmds are in flight.
  * @drv: The controller.
@@ -810,6 +854,12 @@ static bool rpmh_rsc_ctrlr_is_busy(struct rsc_drv *drv)
 	unsigned long set;
 	const struct tcs_group *tcs = &drv->tcs[ACTIVE_TCS];
 	unsigned long max;
+
+#ifdef CONFIG_QCOM_DCVS_FP
+	if (drv->vermeer_fast_slot &&
+	    !read_tcs_reg(drv, drv->regs[RSC_DRV_STATUS], drv->vermeer_fast_slot))
+		return true;
+#endif
 
 	/*
 	 * If we made an active request on a RSC that does not have a
@@ -1078,6 +1128,12 @@ static int rpmh_probe_tcs_config(struct platform_device *pdev, struct rsc_drv *d
 	}
 
 	drv->num_tcs = st;
+#ifdef CONFIG_QCOM_DCVS_FP
+	if (of_machine_is_compatible("xiaomi,vermeer") && drv->id == 2 &&
+	    st == 7 && max_tcs > st && ncpt >= 2 && offset == 0xd00 &&
+	    !of_property_read_u32(dn, "xiaomi,fast-path-tcs", &config) && config == st)
+		drv->vermeer_fast_slot = st;
+#endif
 
 	return 0;
 }

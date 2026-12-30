@@ -118,6 +118,9 @@ struct rsc_ver {
  * @dev:                RSC device.
  */
 struct rsc_drv {
+#ifdef CONFIG_QCOM_DCVS_FP
+	u32 vermeer_fast_slot;
+#endif
 	const char *name;
 	void __iomem *base;
 	void __iomem *tcs_base;
@@ -138,9 +141,12 @@ struct rsc_drv {
 
 int rpmh_rsc_send_data(struct rsc_drv *drv, const struct tcs_request *msg);
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
+#define CMD_STATUS_ISSUED		BIT(8)
+#define CMD_STATUS_COMPL		BIT(16)
+
 struct vermeer_slot {
 	u32 addr, data, status, rsc, control, wait_mask, msgid;
-	bool enabled, sampled;
+	bool enabled, sampled, matched;
 };
 void vermeer_read_slot(struct rsc_drv *drv, bool wake, int tcs, int slot,
 		       struct vermeer_slot *out);
