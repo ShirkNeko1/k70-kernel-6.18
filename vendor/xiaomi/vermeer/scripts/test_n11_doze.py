@@ -114,6 +114,78 @@ int main(void)
                             "-o", str(binary)], input=code, text=True, check=True)
             subprocess.run([binary], check=True)
 
+    def test_nonwake_light(self):
+        source = (HERE.parent / "hal/display/aod.c").read_text()
+        code = r"""
+#include <assert.h>
+#include <stddef.h>
+#include <string.h>
+enum { LIGHT = 5, LIGHT_PERIOD_US = 20000 };
+static const char nonwake[] = "TCS3720ALSPRX Ambient Light Sensor Non-wakeup";
+static const char wake[] = "TCS3720ALSPRX Ambient Light Sensor Wakeup";
+static const void *const sensors[] = { wake, "other", nonwake };
+static void *light_queue;
+static int count, reg_fail, queue_fail, destroy_calls, reg_calls;
+static int dummy_q;
+static int ASensorManager_getSensorList(void *manager, const void *const **list)
+{
+    *list = sensors;
+    return count;
+}
+static int ASensor_getType(const void *s) { return s == sensors[1] ? 8 : LIGHT; }
+static const char *ASensor_getName(const void *s) { return s == sensors[1] ? nonwake : s; }
+static const void *ASensorManager_getDefaultSensor(void *manager, int type)
+{
+    assert(type == LIGHT);
+    return count == 1 ? wake : nonwake;
+}
+static void *ASensorManager_createEventQueue(void *m, void *l, int id, void *cb, void *d)
+{
+    return queue_fail ? NULL : &dummy_q;
+}
+static int ASensorManager_destroyEventQueue(void *m, void *q)
+{
+    assert(q == &dummy_q);
+    destroy_calls++;
+    return 0;
+}
+static int ASensorEventQueue_registerSensor(void *q, const void *s, int period, int latency)
+{
+    assert(q == &dummy_q && period == 20000 && !latency);
+    reg_calls++;
+    return reg_fail;
+}
+static int samples(int fd, int events, void *data) { return 1; }
+""" + source[source.index("static const void *find_light_by_name("):
+             source.index("/* The OS4 vendor bridge lacks")] + r"""
+int main(void)
+{
+    count = 3;
+    assert(subscribe_nonwake_light(NULL, NULL, wake) == nonwake);
+    assert(light_queue == &dummy_q && reg_calls == 1 && !destroy_calls);
+    light_queue = NULL;
+    count = 1;
+    assert(!subscribe_nonwake_light(NULL, NULL, wake));
+    assert(!light_queue && reg_calls == 1);
+    count = 3;
+    assert(!subscribe_nonwake_light(NULL, NULL, nonwake));
+    assert(!light_queue && reg_calls == 1);
+    reg_fail = 1;
+    assert(!subscribe_nonwake_light(NULL, NULL, wake));
+    assert(!light_queue && reg_calls == 2 && destroy_calls == 1);
+    reg_fail = 0;
+    queue_fail = 1;
+    assert(!subscribe_nonwake_light(NULL, NULL, wake));
+    assert(!light_queue && reg_calls == 2 && destroy_calls == 1);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "nonwake"
+            subprocess.run(["cc", "-Wall", "-Werror", "-O2", "-x", "c", "-",
+                            "-o", str(binary)], input=code, text=True, check=True)
+            subprocess.run([binary], check=True)
+
     def test_ambient_policy(self):
         code = r"""
 #define HOST_TEST
@@ -429,6 +501,82 @@ int main(void)
                    (i == 0 && j > 5 ? 300 : 0));
         assert(!a.cover_at && expire(&a, 3600000) != COVERED);
     }
+    /* Hold wake lock across pending cover/uncover/retry/large-jump timers,
+     * never for steady indoor flicker averaging.
+     */
+    a = (struct ambient){ .session = 1 };
+    a.sent = update(&a, LIGHT, 74, 0);
+    assert(!hold_ms(&a, 0));
+    assert(!update(&a, LIGHT, 78, 20));
+    assert(a.count && !hold_ms(&a, 20));
+    a = (struct ambient){ .session = 1 };
+    a.sent = update(&a, LIGHT, 74, 0);
+    assert(!update(&a, PROXIMITY, 0, 100));
+    assert(hold_ms(&a, 100) == 650);
+    assert(hold_ms(&a, 650) == 150);
+    assert(expire(&a, 600) == COVERED);
+    write_result(&a, COVERED, false, 600);
+    assert(hold_ms(&a, 600) == 400);
+    write_result(&a, COVERED, true, 850);
+    assert(!hold_ms(&a, 850));
+    assert(!update(&a, LIGHT, 0.5, 900));
+    assert(!update(&a, LIGHT, 74, 2000));
+    assert(hold_ms(&a, 2000) == 500);
+    assert(expire(&a, 2350) == light_dbv(74));
+    write_result(&a, a.dbv, true, 2350);
+    assert(!hold_ms(&a, 2350));
+    /* Pending dim->bright DBV jump across 256+ codes also holds wake lock. */
+    assert(!update(&a, LIGHT, 6, 3000));
+    a.sent = expire(&a, 3250);
+    assert(a.sent == light_dbv(6));
+    assert(!update(&a, LIGHT, 72, 3270));
+    assert(hold_ms(&a, 3270) == 400);
+    assert(expire(&a, 3520) == light_dbv(72));
+    write_result(&a, a.dbv, true, 3520);
+    assert(!hold_ms(&a, 3520));
+    /* Clamp long margin cleanly to 1500 ms. */
+    a.cover_at = 10000;
+    assert(hold_ms(&a, 8000) == 1500);
+
+    /* Three OS4 n11line2 indoor covers recorded from Non-wakeup ALS while
+     * Wakeup ALS dropped the intermediate samples in s2idle.
+     */
+    struct nw_sample { int ms; float lux; };
+    const struct nw_sample nw_c1[] = {
+        {0, 74.5}, {250, 78.5}, {488, 71.0}, {513, 58.38}, {538, 19.75},
+        {563, 6.25}, {578, 4.88}, {602, 3.12}, {627, 0.75}, {652, 0.25},
+        {692, 1.12}, {733, 0.50},
+    };
+    const struct nw_sample nw_c2[] = {
+        {0, 78.5}, {561, 76.12}, {576, 57.25}, {602, 9.75}, {626, 8.25},
+        {691, 7.00}, {716, 5.38}, {741, 3.75}, {756, 1.00}, {781, 0.25},
+    };
+    const struct nw_sample nw_c3[] = {
+        {0, 77.75}, {180, 73.00}, {220, 61.38}, {245, 8.75}, {260, 5.12},
+        {284, 3.38}, {312, 1.25}, {331, 0.50},
+    };
+    const struct { const struct nw_sample *pts; int n; } nw_all[] = {
+        {nw_c1, sizeof(nw_c1)/sizeof(nw_c1[0])},
+        {nw_c2, sizeof(nw_c2)/sizeof(nw_c2[0])},
+        {nw_c3, sizeof(nw_c3)/sizeof(nw_c3[0])},
+    };
+    for (unsigned i = 0; i < 3; i++) {
+        a = (struct ambient){ .session = 30 + i };
+        for (int j = 0; j < nw_all[i].n; j++) {
+            int64_t t = 10000 + nw_all[i].pts[j].ms;
+            unsigned v = update(&a, LIGHT, nw_all[i].pts[j].lux, t);
+            assert(v != COVERED);
+            if (v) write_result(&a, v, true, t);
+        }
+        assert(a.optical == DARK && a.cover_at);
+        int64_t due = a.cover_at;
+        assert(expire(&a, due - 1) != COVERED && expire(&a, due) == COVERED);
+        write_result(&a, COVERED, true, due);
+        update(&a, LIGHT, 73.38, due + 30000);
+        assert(a.uncover_at == due + 30350 && hold_ms(&a, due + 30000) == 500);
+        assert(expire(&a, due + 30350) == light_dbv(73.38) && !a.near);
+    }
+
     /* Partial shadows, slow fades, instant lights out, a dark room,
      * sparse samples and a burst with no elapsed time cannot blank. */
     const float fades[][6] = {
@@ -650,6 +798,7 @@ int main(void)
             + "\n" + driver[driver.index("enum n11_request {"):
                             driver.index("static int n11_fod_locked(")]
             + function("n11_aod_session_locked", "void")
+            + function("n11_hold_locked")
             + function("n11_ambient_locked")
             + function("n11_request"))
         with tempfile.TemporaryDirectory() as tmp:

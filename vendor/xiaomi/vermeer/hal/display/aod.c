@@ -310,6 +310,35 @@ static unsigned int expire(struct ambient *a, int64_t now)
 	return level;
 }
 
+static int hold_ms(const struct ambient *a, int64_t now)
+{
+	int64_t next = 0;
+
+	if (a->cover_at && !a->uncover_at)
+		next = a->cover_at;
+	if (a->uncover_at && (!next || a->uncover_at < next))
+		next = a->uncover_at;
+	if (a->retry_at && (!next || a->retry_at < next))
+		next = a->retry_at;
+	/* Only keep the AP awake across a large pending brightness change,
+	 * never for steady-state indoor flicker averaging.
+	 */
+	if (a->count) {
+		int target_dbv = (int)light_dbv(a->last_lux);
+		int base_dbv = (int)(a->sent > COVERED ? a->sent : a->dbv);
+
+		if (target_dbv - base_dbv >= 256 || base_dbv - target_dbv >= 256) {
+			if (!next || a->deadline < next)
+				next = a->deadline;
+		}
+	}
+	if (!next)
+		return 0;
+	int64_t ms = (next > now ? next - now : 0) + 150;
+
+	return ms > 1500 ? 1500 : (int)ms;
+}
+
 static int next_timeout(const struct ambient *a, int64_t now)
 {
 	int64_t next = a->count ? a->deadline : 0;
@@ -376,6 +405,9 @@ static _Atomic unsigned int generation;
 static _Atomic bool stopping;
 static struct ambient state;
 static void *queue;
+static void *light_queue;
+static int64_t held_until;
+static unsigned int held_session;
 
 static void *watch_panel(void *looper)
 {
@@ -434,12 +466,44 @@ static void apply_level(unsigned int level)
 	write_result(&state, level, written == len, now_ms());
 }
 
-static int samples(int fd, int events, void *data)
+static void update_hold(const struct ambient *a, int64_t now)
+{
+	int ms = hold_ms(a, now);
+
+	if (!(a->session & 1) || generation != a->session) {
+		held_until = 0;
+		held_session = 0;
+		return;
+	}
+	if (!ms) {
+		if (!held_until)
+			return;
+	} else if (held_session == a->session && held_until >= now + ms - 100) {
+		return;
+	}
+	char buf[48];
+	int len = snprintf(buf, sizeof(buf), "hold %u %d\n", a->session, ms);
+	int out = open(PANEL "doze_brightness", 1);
+
+	if (out < 0)
+		return;
+	long written = write(out, buf, len);
+
+	close(out);
+	if (written == len) {
+		held_until = ms ? now + ms : 0;
+		held_session = ms ? a->session : 0;
+	}
+}
+
+static bool drain_events(void *events, bool accept_light)
 {
 	struct event ev;
 	bool changed = false;
 
-	while (!stopping && ASensorEventQueue_getEvents(queue, &ev, 1) == 1) {
+	while (!stopping && events && ASensorEventQueue_getEvents(events, &ev, 1) == 1) {
+		if (ev.type == LIGHT && !accept_light)
+			continue;
 		if (ev.type == PROXIMITY && !fresh_proximity(&state, ev.timestamp))
 			continue;
 		int64_t now = now_ms();
@@ -450,6 +514,18 @@ static int samples(int fd, int events, void *data)
 		if (update(&state, ev.type, ev.data[0], sample))
 			changed = true;
 	}
+	return changed;
+}
+
+static int samples(int fd, int events, void *data)
+{
+	/* Drain the buffered non-wakeup light FIFO before processing wake-up
+	 * proximity events so a queued cover ramp is seen in order.
+	 */
+	bool changed = drain_events(light_queue, true);
+
+	if (drain_events(queue, !light_queue))
+		changed = true;
 	/* Never replay obsolete dimming writes from a suspended interval. */
 	if (changed)
 		apply_level(target(&state));
@@ -457,15 +533,66 @@ static int samples(int fd, int events, void *data)
 }
 
 /* A dead HIDL client can leave a framework subscription behind. */
-static void unsubscribe(void *manager, const void *light, const void *prox)
+static void unsubscribe(void *manager, const void *wake_light,
+			const void *nonwake, const void *prox)
 {
+	if (light_queue) {
+		if (nonwake)
+			ASensorEventQueue_disableSensor(light_queue, nonwake);
+		ASensorManager_destroyEventQueue(manager, light_queue);
+		light_queue = NULL;
+	}
 	if (!queue)
 		return;
-	if (light)
-		ASensorEventQueue_disableSensor(queue, light);
+	if (wake_light)
+		ASensorEventQueue_disableSensor(queue, wake_light);
 	ASensorEventQueue_disableSensor(queue, prox);
 	ASensorManager_destroyEventQueue(manager, queue);
 	queue = NULL;
+}
+
+/* The non-wakeup light stream keeps the full 20-25 ms FIFO across s2idle
+ * while the wakeup variant triggers smp2p-adsp without dense history.
+ */
+static const void *find_light_by_name(void *manager, const char *target_name)
+{
+	const void *const *list = NULL;
+	int count = ASensorManager_getSensorList(manager, &list);
+
+	for (int i = 0; list && i < count; i++) {
+		if (ASensor_getType(list[i]) != LIGHT)
+			continue;
+		const char *name = ASensor_getName(list[i]);
+
+		if (name && !strcmp(name, target_name))
+			return list[i];
+	}
+	return NULL;
+}
+
+static const void *subscribe_nonwake_light(void *manager, void *looper,
+					   const void *wake_light)
+{
+	const void *nonwake = find_light_by_name(manager,
+			"TCS3720ALSPRX Ambient Light Sensor Non-wakeup");
+
+	if (!nonwake) {
+		const void *fallback = ASensorManager_getDefaultSensor(manager, LIGHT);
+
+		if (fallback && fallback != wake_light)
+			nonwake = fallback;
+	}
+	if (!nonwake || nonwake == wake_light)
+		return NULL;
+	light_queue = ASensorManager_createEventQueue(manager, looper, 0, samples, NULL);
+	if (!light_queue)
+		return NULL;
+	if (ASensorEventQueue_registerSensor(light_queue, nonwake, LIGHT_PERIOD_US, 0)) {
+		ASensorManager_destroyEventQueue(manager, light_queue);
+		light_queue = NULL;
+		return NULL;
+	}
+	return nonwake;
 }
 
 /* The OS4 vendor bridge lacks getDefaultSensorEx. Match the wake-up
@@ -511,6 +638,7 @@ static void *control(void *unused)
 	if (!manager || !looper)
 		_exit(1);
 	const void *light = NULL;
+	const void *nonwake = NULL;
 	const void *prox = ASensorManager_getDefaultSensor(manager, PROXIMITY);
 	if (!prox || pthread_create(&thread, NULL, watch_panel, looper))
 		_exit(1);
@@ -518,8 +646,11 @@ static void *control(void *unused)
 		unsigned int session = generation;
 
 		if (state.session != session) {
-			unsubscribe(manager, light, prox);
+			unsubscribe(manager, light, nonwake, prox);
 			light = NULL;
+			nonwake = NULL;
+			held_until = 0;
+			held_session = 0;
 			state = (struct ambient){ .session = session };
 			if (session & 1) {
 				queue = ASensorManager_createEventQueue(manager, looper, 0, samples, NULL);
@@ -528,19 +659,26 @@ static void *control(void *unused)
 				light = subscribe_light(manager, queue);
 				if (!light)
 					break;
+				nonwake = subscribe_nonwake_light(manager, looper, light);
 			}
 		}
 		/* Keep proximity registered for the whole session. Restarting
 		 * it on a falling light edge can discard the approaching hand.
 		 * Expire after draining so a batched uncover cancels a stale cover.
+		 * Hold a bounded kernel wakeup source across pending transitions
+		 * so s2idle cannot freeze cover/uncover timers.
 		 */
-		apply_level(expire(&state, now_ms()));
-		int timeout = next_timeout(&state, now_ms());
+		int64_t now = now_ms();
+
+		apply_level(expire(&state, now));
+		now = now_ms();
+		update_hold(&state, now);
+		int timeout = next_timeout(&state, now);
 
 		if (stopping || ALooper_pollOnce(timeout, NULL, NULL, NULL) == -4)
 			break;
 	}
-	unsubscribe(manager, light, prox);
+	unsubscribe(manager, light, nonwake, prox);
 	_exit(1);
 }
 

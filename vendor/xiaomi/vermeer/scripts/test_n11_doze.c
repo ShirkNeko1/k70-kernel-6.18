@@ -23,6 +23,7 @@ typedef uint32_t u32;
 #define dev_dbg(...) ((void)0)
 #define dev_err_ratelimited(...) ((void)0)
 #define MIPI_DSI_MODE_LPM 1
+#define N11_AOD_HOLD_MAX_MS 1500
 #define mod_delayed_work(...) (restores++)
 #define vermeer_n11_flush_gamma_update_locked(ctx) 0
 #define vermeer_n11_apply_refresh_rate(ctx) 0
@@ -30,6 +31,21 @@ typedef uint32_t u32;
 #define mipi_dsi_dcs_set_display_brightness_large(dsi, bl) 0
 
 static int sent, fail, restores, queued;
+static int ws_active, ws_last_ms, ws_relax_calls;
+struct wakeup_source { int unused; };
+static struct wakeup_source mock_ws;
+static void __pm_wakeup_event(struct wakeup_source *ws, unsigned int ms)
+{
+	assert(ws == &mock_ws && ms > 0 && ms <= N11_AOD_HOLD_MAX_MS);
+	ws_active = 1;
+	ws_last_ms = (int)ms;
+}
+static void __pm_relax(struct wakeup_source *ws)
+{
+	assert(ws == &mock_ws);
+	ws_active = 0;
+	ws_relax_calls++;
+}
 static unsigned char stream[1024];
 static unsigned int length, last;
 
@@ -49,6 +65,7 @@ struct vermeer_n11 {
 	struct n11_low_power lp;
 	bool dsi_active, lhbm_on, bl_initialized, gamma_update_pending, rate_pending;
 	void *mi_dsi0_dev;
+	struct wakeup_source *aod_ws;
 	u16 aod_peak_dbv;
 	u32 aod_session, last_bl, lhbm_mode, doze_changes, doze_errors, pending_lhbm, power_events;
 };
@@ -103,7 +120,7 @@ static void dump(const char *name)
 int main(void)
 {
 	struct mipi_dsi_device dsi = { .mode_flags = MIPI_DSI_MODE_LPM };
-	struct vermeer_n11 ctx = { .dsi = &dsi };
+	struct vermeer_n11 ctx = { .dsi = &dsi, .aod_ws = &mock_ws };
 
 	assert(n11_request(&ctx, N11_POWER, 4, false) == -EINVAL);
 	assert(n11_request(&ctx, N11_BRIGHTNESS, 3, false) == -EINVAL);
@@ -120,6 +137,20 @@ int main(void)
 	assert(!thermal_screen && aod_visible);
 	dump("doze-lbm");
 	assert(ctx.aod_session == 1);
+	assert(n11_hold_locked(&ctx, 0, 500) == -EAGAIN);
+	assert(n11_hold_locked(&ctx, 2, 500) == -EAGAIN);
+	assert(n11_hold_locked(&ctx, 3, 500) == -EAGAIN);
+	assert(n11_hold_locked(&ctx, 1, 1501) == -EINVAL);
+	assert(!ws_active);
+	assert(!n11_hold_locked(&ctx, 1, 838) && ws_active && ws_last_ms == 838);
+	assert(!n11_hold_locked(&ctx, 1, 0) && !ws_active);
+	assert(!n11_hold_locked(&ctx, 1, 600) && ws_active);
+	assert(!n11_request(&ctx, N11_POWER, N11_OFF, false) && !ws_active);
+	assert(n11_hold_locked(&ctx, 1, 500) == -EAGAIN);
+	assert(!n11_request(&ctx, N11_POWER, N11_LP1, false));
+	ctx.aod_session = 1;
+	ctx.lp.blanking = false;
+	ctx.lp.requested = N11_DOZE_LBM;
 	assert(n11_ambient_locked(&ctx, 1, 4) == -EINVAL);
 	assert(n11_ambient_locked(&ctx, 1, 340) == -EINVAL);
 	assert(n11_ambient_locked(&ctx, 1, 4096) == -EINVAL);

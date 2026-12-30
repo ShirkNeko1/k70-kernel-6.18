@@ -4,20 +4,6 @@
 
 这里按 Git 历史从新到旧索引修改过根目录中文指南的提交。日期取自提交作者。排查时先搜索错误原文或组件名，再用提交号查看当时的文档和实现。旧命令、默认值和实机结果只适用于相应版本。
 
-## 未提交 · AOP 恢复同步及睡眠序列取证
-
-- 对照 MiCode 5.15 `7fad87dc178d` 的 `soc_sleep_stats.c`。原有待机采样只查 DRV 投票，DDR freqsync 依赖手动读取 debugfs。保留同步前被动读数，增加恢复后有间隔的同步、表布局复核和独立计数回读。
-- 按同版本 `rpmh-rsc.c` 的 v3 偏移只读通道完成位。补充各次重试的 PSCI 记录、按 CPU 独立统计及 SPMI 级联解析。通过现有 timerfd 和唤醒源跟踪点关联激活来源。未改 PCIe 时钟交接、Wi-Fi 唤醒、定时器或 BCM 投票策略。硬件执行与统计刷新待新实机日志核实。
-
-## 未提交 · EROFS 打包日志
-
-- 核对 [erofs-utils 1.9 的 libzstd 初始化](https://github.com/erofs/erofs-utils/blob/v1.9/lib/compressor_libzstd.c)，fitblk 和未对齐压缩提示不受 `-E48bit` 控制。成功打包后仅过滤两条固定提示，保留原有 Zstd 级别、压缩簇、ram15 容量限制及校验。
-
-## `fa330e366fad` · RC0 时钟交接与睡眠序列采样
-
-- 对照 MiCode 5.15 [msm_pcie_drv_suspend](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/7fad87dc178d09489b74a714e4a525d56f546855/drivers/pci/controller/pci-msm.c#L8313)，原厂在 DRV ENABLE 成功、阻止本地配置访问后才释放不可抑制的时钟。此前普通 WoW 走 M0，未进入交接。调试版复用仅保留 PIPE 的 M3_FAST，增加 AUX 句柄校验和请求前普通 WoW 回退，默认禁止 MC0 自动降票。普通版仍走 M0。
-- 核对同版本 `soc_sleep_stats.c` 的目录地址按位或、三条 SoC 记录及 DDR 表布局，以及 `rpmh-rsc.c` 发出位 8 和完成位 16。补充集群 PSCI 返回时的命令状态、PDC 唤醒路由与 AOP 计数变化。此前计数全零无法证明序列未执行。未构建或实机验证本轮修改。
-
 ## `169080a781c6` · N11 画面更新时的横向白条
 
 - 外拍视频约 1.93 至 2.50 秒可见一条夹杂彩色噪点的横向亮带，间歇穿过 USB 图标。用户说明其他场景也会出现。缺少同一时刻的合成画面、TE 波形和 DPU 追踪，无法据此断定故障位置。`76c70bcc06dc` 减少 AOD 调光指令，`47879b66db1c` 对可见 AOD 补充整帧完成等待，两者都没有改变传输开始前的行计数周期。

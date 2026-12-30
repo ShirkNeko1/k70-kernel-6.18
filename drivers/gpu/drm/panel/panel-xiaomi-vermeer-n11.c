@@ -19,6 +19,7 @@
 #include <linux/mutex.h>
 #include <linux/namei.h>
 #include <linux/poll.h>
+#include <linux/pm_wakeup.h>
 #include <linux/regulator/consumer.h>
 #include <linux/slab.h>
 #include <linux/suspend.h>
@@ -47,6 +48,7 @@
 #define N11_SLEEP_IN_MS		100
 #define N11_RESET_HOLD_US	12000
 #define N11_RAIL_HOLD_MS	350
+#define N11_AOD_HOLD_MAX_MS	1500
 
 struct vermeer_n11_cmd {
 	u8 data_type;
@@ -333,6 +335,7 @@ struct vermeer_n11 {
 	u32 aod_session;
 	u32 aod_resumes;
 	bool aod_retained;
+	struct wakeup_source *aod_ws;
 	u16 aod_peak_dbv;
 	u32 doze_changes;
 	u32 doze_errors;
@@ -1258,9 +1261,27 @@ static void n11_aod_session_locked(struct vermeer_n11 *ctx, bool active)
 	ctx->aod_session++;
 	if (active)
 		ctx->aod_peak_dbv = ctx->lp.applied_dbv;
+	else if (ctx->aod_ws)
+		__pm_relax(ctx->aod_ws);
 	ctx->lp.ambient = N11_NORMAL;
 	if (ctx->mi_dsi0_dev)
 		sysfs_notify(&ctx->mi_dsi0_dev->kobj, NULL, "doze_state");
+}
+
+static int n11_hold_locked(struct vermeer_n11 *ctx, u32 session, u32 ms)
+{
+	if (!(session & 1) || session != ctx->aod_session ||
+	    !ctx->lp.requested || ctx->lp.blanking)
+		return -EAGAIN;
+	if (ms > N11_AOD_HOLD_MAX_MS)
+		return -EINVAL;
+	if (!ctx->aod_ws)
+		return 0;
+	if (ms)
+		__pm_wakeup_event(ctx->aod_ws, ms);
+	else
+		__pm_relax(ctx->aod_ws);
+	return 0;
 }
 
 static int n11_ambient_locked(struct vermeer_n11 *ctx, u32 session, u32 level)
@@ -1894,6 +1915,12 @@ static ssize_t doze_brightness_store(struct device *dev,
 		mutex_unlock(&ctx->dsi_lock);
 		return ret ? ret : count;
 	}
+	if (sscanf(buf, "hold %u %u %c", &session, &value, &extra) == 2) {
+		mutex_lock(&ctx->dsi_lock);
+		ret = n11_hold_locked(ctx, session, value);
+		mutex_unlock(&ctx->dsi_lock);
+		return ret ? ret : count;
+	}
 	ret = kstrtou32(buf, 0, &value);
 	if (!ret)
 		ret = n11_request(dev_get_drvdata(dev), N11_BRIGHTNESS, value, false);
@@ -2401,6 +2428,7 @@ static int vermeer_n11_probe(struct mipi_dsi_device *dsi)
 	INIT_LIST_HEAD(&ctx->clients);
 	INIT_DELAYED_WORK(&ctx->rail_off_work, n11_rail_off_work);
 	INIT_WORK(&ctx->doze_work, n11_doze_work);
+	ctx->aod_ws = wakeup_source_register(dev, "vermeer-aod");
 	INIT_DELAYED_WORK(&ctx->fod_ready_work, n11_fod_ready);
 	INIT_DELAYED_WORK(&ctx->bl_work, vermeer_n11_bl_work_fn);
 	INIT_DELAYED_WORK(&ctx->gamma_work, vermeer_n11_gamma_work_fn);
@@ -2488,6 +2516,7 @@ static void vermeer_n11_remove(struct mipi_dsi_device *dsi)
 	n11_quiesce(ctx, true);
 	vermeer_n11_mi_disp_exit(ctx);
 	cancel_work_sync(&ctx->doze_work);
+	wakeup_source_unregister(ctx->aod_ws);
 	cancel_delayed_work_sync(&ctx->fod_ready_work);
 	if (ctx->panel.backlight)
 		device_remove_file(&ctx->panel.backlight->dev, &dev_attr_boled_state);
