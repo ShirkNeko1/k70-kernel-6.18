@@ -4,6 +4,16 @@
 
 这里按 Git 历史从新到旧索引修改过根目录中文指南的提交。日期取自提交作者。排查时先搜索错误原文或组件名，再用提交号查看当时的文档和实现。旧命令、默认值和实机结果只适用于相应版本。
 
+## `5a74972aaea5`、`14a111b548a0` · CPUSS 配置错误与原始计数分离
+
+- 上轮 Vermeer 调试版 CPU0–7 及集群两类配置均返回 -EINVAL。核对 MiCode 5.15 `7fad87dc178d` 的 qcom_cpuss_sleep_stats、qcom_scm 和原厂 vendor_boot。配置经 SCM IO_READ，v1 C4/D4 位于独立的 APSS 序列器计数区。SCM 调用号和参数与 ACK 一致，映射后的错误码不能区分参数和地址错误。保留失败状态并单列只读计数，未写入配置、使能或复位寄存器。配置失败时的 MMIO 可访问性和增长仍待实机验证。
+
+## `557daf888efc`、`8d0c75703947`、`7a6f4ecf9c01` · 区分统计发布、硬件执行和恢复通知
+
+- 上轮日志有 21 次 freqsync 成功且频率行变化，四个 LPM 行和 AOSD、CXSD、DDR 均未增长。5.15 soc_sleep_stats 与 subsystem_sleep_stats 读取 MSG RAM，频率同步和投票查询分开。未发现主机额外启用深睡统计的指令，也无法从消费者代码确定 AOP 内部 DDR LPM 准入门限。增加两次同步之间的变化记录，不增加 QMP 请求。
+- Vermeer APPS 使用单通道。按原厂 rpmh-rsc 的状态位核对同一命令，增加 genpd 恢复采样和 PDC 上级 IRQ 状态，未操作通道切换或清除完成位。
+- 5.15 和 ACK 的 timerfd 均在恢复工作中检查时钟偏移。timekeeping 注入休眠时长会同时更新实时时钟与启动时钟对单调时钟的偏移。仅在调试版关联两种变化和待消费取消，保留原有 EPOLLIN、ECANCELED 和闹钟语义。
+
 ## 5f0b08ecbcb8、d9fc3001a7a6、64cb1708fe0c · ARC 来源、CPUSS 计数与 Kiwi 挂起窗口
 
 对照 MiCode SM8550 5.15 `7fad87dc178d` 的 rpmhpd、clk-rpmh、soc_sleep_stats、subsystem_sleep_stats 和 qcom_cpuss_sleep_stats。无配对域的 EBI 可仅有活动请求。调试版扩展 ARC 最后写入者和 MX、EBI 引用，按原厂 v1 布局只读已启用的 CPUSS 计数，区分 DDR 同步前后变化的行。原厂主机驱动中未找到额外开启 AOSD、CXSD 统计的命令。

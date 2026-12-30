@@ -379,6 +379,14 @@ QCRIL 构造日志使用带日期、PID 和 TID 的 logcat threadtime 格式，�
 
 调试版的 `K70CPUSS` 按 `seq` 配对 late 和 early。debugfs 根目录的 `vermeer_cpuss` 中 0–7 为 CPU，8 为集群。count 四列按 C1/C2D/C3/C4 或 D1/D2D/D3/D4 排列，ticks 为 C2/C3/C4 或 D2/占位/D4。仅解释 cfg_rc 成功且 cfg 对应位启用的列，c4_sum 只汇总 cpu_mask 中的核。D4 增长只证明集群进入过该状态。`K70DDRPublish` 的三类掩码分别标明 freqsync 前后 LPM、频率及其他行的变化，decreased 表示可能清零或回绕。统计发布时刻由固件决定。
 
+调试版按以下顺序核对深睡证据。
+
+- 当 `cfg_rc=-22` 时，检查 `K70CPUSSSCM` 和 debugfs 的 `scm_idx`。两列依次为计数和驻留配置。仅在 seen=1 时解释固件 status，-2 表示参数无效，-3 表示地址无效。驱动仅在启动时跟踪本任务的配置读取。
+- 对计数配置返回 -EINVAL 的行，`K70CPUSSRaw` 与 `raw_idx` 单列 v1 计数区的原始值。mask 位 0–7 对应各 CPU C4，位 8 对应集群 D4。仅比较同一启动、同一 seq、相同掩码和有序时间戳的 late/early。未增长可能是计数器没开，下降可能是复位或回绕。配置失败时无法判定使能或驻留时间。首次实机验证应保留可恢复的旧镜像，确认计数窗口可读。
+- `K70DDRBetween` 比较上一次成功同步后和本次同步前的同布局表。对照 `K70DDRPublish` 和 `K70AOPSync`。前者可跨多个挂起周期。频率驻留增长只证明频点统计在刷新。
+- `K70RSCOn` 在同一次 genpd 关闭请求后的首次 ON 采样。solver_cfg 为刷新与恢复时的原始配置，位 24 表示 solver 配置。valid、issued、complete 按 CN0、SH0、SN0、MC0、MC4、SH5 排列，每组低位 sleep、高位 wake。只把相同命令上的状态位上升作为新证据。通知可能来自回滚，缺行可能因锁竞争。`K70PDCWake` 的 pending 是上级中断瞬时状态，负数为查询错误，零也可能是中断已处理。
+- `K70TimerPending` 中 offsets=1 时对比 real_delta_ns 和 boot_delta_ns。相等表示实时时钟相对单调时钟的偏移增量可由累计睡眠解释。差值还可能包含校时或采样误差。repeat=1 表示上次取消仍待消费，不计算实时时钟偏移差。结合激活 tick 和最后一次 flush 判断时序。
+
 分析 CX、MX、EBI、XO 和 MMCX 引用时请保留 K70Links、K70Domain、K70ARCInput、K70ARCSource、K70ARC 和 K70Extra。用 [suspend_votes.py](vendor/xiaomi/vermeer/scripts/suspend_votes.py) 读取同轮子域状态、缓存写入者、MC0 命令候选槽和各子系统驻留。K70ARCInput 记录最近一次聚合尝试的发起域及对端输入。peer=none 时只提交活动请求，sleep_input 不代表已发送睡眠票。K70ARCSource 的 equal 表示缓存两端相同，partial 表示缺少一端。槽位匹配本身无法确认硬件执行。
 
 排查 DRV 2 时同时保留 K70RSC、K70MCSource、K70MCScale、K70TCS、K70Vote 和 K70DRV。按[MC0 峰值来源与换算](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#mc0-峰值来源与换算)核对唤醒、睡眠命令以及实际峰值来源。low14 没有直接的 MHz 单位。
