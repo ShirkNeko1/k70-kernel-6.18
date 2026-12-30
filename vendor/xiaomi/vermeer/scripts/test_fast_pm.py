@@ -1310,9 +1310,16 @@ int main(void) {
     assert(syncs == 1);
     mock_time += 30 * NSEC_PER_SEC;
     v.sync_due = true;
+    assert(!strstr(output, "K70DDRBetween"));
+    output[0] = 0;
+    mem[0xc0/4 + 1]++;
+    vermeer_freqsync(&v, true);
+    assert(strstr(output, "K70DDRBetween") && strstr(output, "lpm_changed=0x1"));
+    mock_time += 30 * NSEC_PER_SEC;
+    v.sync_due = true;
     change = 1;
     vermeer_freqsync(&v, true);
-    assert(syncs == 2 && strstr(output, "ret=-11"));
+    assert(syncs == 3 && strstr(output, "ret=-11"));
     assert(v.next_sync == mock_time + 300 * NSEC_PER_SEC);
     return 0;
 }

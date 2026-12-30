@@ -161,6 +161,8 @@ struct vermeer_votes {
 	u32 records[3 * RECORD_SIZE / 4], rows[20][4];
 	int saved_off;
 	u32 saved_seq;
+	u32 sync_seq, sync_modes, sync_names[20], sync_counts[20];
+	u64 sync_ticks[20];
 };
 
 /* Only the stock Vermeer layout has a known 20-word tail. */
@@ -227,6 +229,8 @@ void vermeer_freqsync(struct vermeer_votes *v, bool acquired)
 	u64 now, start, freq = 0, lpm = 0;
 	u32 counts = 0, durations = 0, empty = 0;
 	u32 lpm_rows = 0, freq_rows = 0, decreased = 0, changed;
+	u32 between = 0, backwards = 0;
+	bool comparable;
 	int i, off, ret, modes;
 
 	if (!v || !v->sync_due)
@@ -291,6 +295,26 @@ void vermeer_freqsync(struct vermeer_votes *v, bool acquired)
 			pr_info("K70DDRSyncLPM: seq=%u row=%d name=%#x count=%u/%u ticks=%llu/%llu\n",
 				v->seq, i, after[i].name, before[i].count, after[i].count,
 				before[i].ticks, after[i].ticks);
+	/* Compare the previous published table with this pre-QMP snapshot.
+	 * The sync itself can leave already published LPM rows unchanged.
+	 */
+	comparable = v->sync_modes == modes;
+	for (i = 0; i < modes; i++) {
+		if (v->sync_names[i] != before[i].name)
+			comparable = false;
+		if (v->sync_counts[i] != before[i].count || v->sync_ticks[i] != before[i].ticks)
+			between |= BIT(i);
+		if (v->sync_counts[i] > before[i].count || v->sync_ticks[i] > before[i].ticks)
+			backwards |= BIT(i);
+		v->sync_names[i] = after[i].name;
+		v->sync_counts[i] = after[i].count;
+		v->sync_ticks[i] = after[i].ticks;
+	}
+	if (comparable)
+		pr_info("K70DDRBetween: prev=%u seq=%u lpm_changed=%#x freq_changed=%#x decreased=%#x\n",
+			v->sync_seq, v->seq, between & lpm_rows, between & freq_rows, backwards);
+	v->sync_seq = v->seq;
+	v->sync_modes = modes;
 	vermeer_synced_counts(v);
 	changed = counts | durations;
 	pr_info("K70DDRPublish: seq=%u lpm_changed=%#x freq_changed=%#x other_changed=%#x decreased=%#x\n",
