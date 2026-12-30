@@ -456,6 +456,99 @@ int main(void)
                             "-", "-o", str(binary)], input=code, text=True, check=True)
             subprocess.run([binary], check=True)
 
+    def test_tearcheck_fallback(self):
+        board = (HERE.parents[3] / "drivers/platform/xiaomi/vermeer/display.c").read_text()
+        cmd = (PANEL.parent / "msm/disp/dpu1/dpu_encoder_phys_cmd.c").read_text()
+        cmd = cmd[cmd.index("static void dpu_encoder_phys_cmd_tearcheck_config("):]
+        # Run the board callbacks and the DPU's line calculation with a mock clock.
+        code = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stddef.h>
+typedef uint32_t u32;
+typedef uint64_t u64;
+#define __init
+#define __ro_after_init
+#define EXPORT_SYMBOL_GPL(x)
+#define guard(x) (void)
+static int tearcheck_lock;
+#define WRITE_ONCE(a, b) ((a) = (b))
+#define MSEC_PER_SEC 1000
+#define DIV_ROUND_UP_ULL(x, y) (((x) + (y) - 1) / (y))
+#define max(x, y) ((x) > (y) ? (x) : (y))
+struct dpu_encoder_phys { int unused; };
+struct device { bool active; };
+struct device_node { bool available; };
+static struct device_node panel_node;
+static bool vermeer;
+#define of_machine_is_compatible(x) vermeer
+#define of_find_compatible_node(a, b, c) (&panel_node)
+#define of_device_is_available(p) ((p)->available)
+#define of_node_put(p) ((void)(p))
+#define alloc_workqueue(...) NULL
+#define pm_runtime_get_if_active(d) ((d)->active)
+#define pm_runtime_put(d) ((void)(d))
+typedef void (*vermeer_tearcheck_fn)(struct dpu_encoder_phys *, u32, u32);
+static struct { u32 vtotal, vdisplay; } timing = { 3236, 3200 }, *mode = &timing;
+#define drm_mode_vrefresh(m) 120
+static const u32 vsync_hz = 19200000;
+static struct { u32 vsync_count, hw_vsync_mode, sync_cfg_height; } tc_cfg;
+static void configure(struct dpu_encoder_phys *enc, u32 fps, u32 min_te_fallback_ms)
+{
+""" + cmd[cmd.index("if (!fps)"):cmd.index("tc_cfg.vsync_init_val =")] + r"""
+}
+""" + board[board.index("static struct workqueue_struct *commit_wq"):
+            board.index("subsys_initcall(vermeer_commit_init)")] + board[
+                board.index("static struct dpu_encoder_phys *dsi0;"):
+                board.index("static bool aod_visible;")] + board[
+                    board.index("bool vermeer_tearcheck_enable("):
+                    board.index("EXPORT_SYMBOL_GPL(vermeer_panel_set_rate)")] + r"""
+int main(void)
+{
+    struct device dev = { true };
+    struct dpu_encoder_phys enc;
+    vermeer_commit_init();
+    assert(!vermeer_tearcheck_enable(&enc, &dev, configure));
+    vermeer = true;
+    vermeer_commit_init();
+    assert(vermeer_tearcheck_enable(&enc, &dev, configure));
+    assert(tc_cfg.sync_cfg_height == 6472 && tc_cfg.vsync_count == 49);
+    assert(tc_cfg.sync_cfg_height * tc_cfg.vsync_count * 60 < vsync_hz);
+    vermeer_tearcheck_disable(&enc);
+    panel_node.available = true;
+    vermeer_commit_init();
+    assert(vermeer_tearcheck_enable(&enc, &dev, configure));
+    assert(tc_cfg.sync_cfg_height == 9796 && tc_cfg.hw_vsync_mode);
+    /* A 60 Hz TE arrives before fallback. On loss allow another native
+     * period for TX before the 41 ms frame-done watchdog.
+     */
+    u32 ticks = tc_cfg.sync_cfg_height * tc_cfg.vsync_count;
+    assert(ticks * 60 > vsync_hz);
+    assert(ticks + vsync_hz / 120 < vsync_hz / 1000 * 41);
+    vermeer_panel_set_rate(90);
+    assert(tc_cfg.vsync_count == 65 && tc_cfg.sync_cfg_height == 7385);
+    vermeer_panel_set_rate(60);
+    assert(tc_cfg.vsync_count == 98 && tc_cfg.sync_cfg_height == 6472);
+    dev.active = false;
+    vermeer_panel_set_rate(120);
+    assert(tc_cfg.vsync_count == 98);
+    dev.active = true;
+    assert(vermeer_tearcheck_enable(&enc, &dev, configure));
+    assert(tc_cfg.vsync_count == 49 && tc_cfg.sync_cfg_height == 9796);
+    vermeer_tearcheck_disable(&enc);
+    vermeer_panel_set_rate(60);
+    assert(tc_cfg.vsync_count == 49);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "tearcheck"
+            subprocess.run(["cc", "-std=gnu11", "-Wall", "-Werror", "-O2",
+                            "-x", "c", "-", "-o", str(binary)], input=code,
+                           text=True, check=True)
+            subprocess.run([binary], check=True)
+
     def test_aod_commit_completion(self):
         board = (HERE.parents[3] / "drivers/platform/xiaomi/vermeer/display.c").read_text()
         cmd = (PANEL.parent / "msm/disp/dpu1/dpu_encoder_phys_cmd.c").read_text()

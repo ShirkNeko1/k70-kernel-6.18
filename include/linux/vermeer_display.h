@@ -23,7 +23,8 @@ struct device;
 struct dpu_encoder_phys;
 struct workqueue_struct;
 
-typedef void (*vermeer_tearcheck_fn)(struct dpu_encoder_phys *enc, u32 fps);
+typedef void (*vermeer_tearcheck_fn)(struct dpu_encoder_phys *enc, u32 fps,
+				     u32 min_te_fallback_ms);
 
 #ifdef CONFIG_XIAOMI_VERMEER
 bool vermeer_dpu_ab30(struct device *dev);

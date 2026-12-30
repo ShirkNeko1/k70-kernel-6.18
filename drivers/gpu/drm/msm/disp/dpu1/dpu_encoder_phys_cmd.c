@@ -353,7 +353,7 @@ static void dpu_encoder_phys_cmd_irq_disable(struct dpu_encoder_phys *phys_enc)
 }
 
 static void dpu_encoder_phys_cmd_tearcheck_config(
-		struct dpu_encoder_phys *phys_enc, u32 fps)
+		struct dpu_encoder_phys *phys_enc, u32 fps, u32 min_te_fallback_ms)
 {
 	struct dpu_encoder_phys_cmd *cmd_enc =
 		to_dpu_encoder_phys_cmd(phys_enc);
@@ -407,6 +407,15 @@ static void dpu_encoder_phys_cmd_tearcheck_config(
 	 */
 	tc_cfg.hw_vsync_mode = 1;
 	tc_cfg.sync_cfg_height = mode->vtotal * 2;
+	/* Only extend the missing-TE fallback. Real TE still reloads the
+	 * read pointer at the panel cadence. Use the programmed line divisor.
+	 */
+	if (min_te_fallback_ms && tc_cfg.vsync_count) {
+		u32 lines = DIV_ROUND_UP_ULL((u64)vsync_hz * min_te_fallback_ms,
+					     tc_cfg.vsync_count * MSEC_PER_SEC);
+
+		tc_cfg.sync_cfg_height = max(tc_cfg.sync_cfg_height, lines);
+	}
 	tc_cfg.vsync_init_val = mode->vdisplay;
 	tc_cfg.sync_threshold_start = DEFAULT_TEARCHECK_SYNC_THRESH_START;
 	tc_cfg.sync_threshold_continue = DEFAULT_TEARCHECK_SYNC_THRESH_CONTINUE;
@@ -456,7 +465,7 @@ static void _dpu_encoder_phys_cmd_pingpong_config(
 				     dpu_encoder_phys_cmd_tearcheck_config))
 		return;
 
-	dpu_encoder_phys_cmd_tearcheck_config(phys_enc, 0);
+	dpu_encoder_phys_cmd_tearcheck_config(phys_enc, 0, 0);
 }
 
 static bool dpu_encoder_phys_cmd_needs_single_flush(

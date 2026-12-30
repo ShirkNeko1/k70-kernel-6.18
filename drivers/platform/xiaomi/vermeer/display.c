@@ -18,12 +18,28 @@
  */
 static struct workqueue_struct *commit_wq __ro_after_init;
 static bool vermeer_board __ro_after_init;
+static u32 min_te_fallback_ms __ro_after_init;
 
 static int __init vermeer_commit_init(void)
 {
+	struct device_node *panel;
+
 	vermeer_board = of_machine_is_compatible("xiaomi,vermeer");
-	if (vermeer_board)
-		commit_wq = alloc_workqueue("vermeer_dpu", WQ_UNBOUND | WQ_HIGHPRI, 0);
+	if (!vermeer_board)
+		return 0;
+
+	commit_wq = alloc_workqueue("vermeer_dpu", WQ_UNBOUND | WQ_HIGHPRI, 0);
+
+	/*
+	 * The DDIC can already be scanning at 60 Hz while tearcheck still
+	 * uses 120 Hz. Two truncated 120 Hz periods wrap before the next TE.
+	 * Allow three native periods, leaving room for a transfer before
+	 * the five-frame DPU watchdog even if the external edge is lost.
+	 */
+	panel = of_find_compatible_node(NULL, NULL, "xiaomi,vermeer-n11-42-02-0a");
+	if (panel && of_device_is_available(panel))
+		min_te_fallback_ms = 25;
+	of_node_put(panel);
 
 	return 0;
 }
@@ -128,7 +144,7 @@ bool vermeer_tearcheck_enable(struct dpu_encoder_phys *enc, struct device *dev,
 	WRITE_ONCE(dsi0, enc);
 	dpu_dev = dev;
 	update_tearcheck = configure;
-	configure(enc, panel_fps);
+	configure(enc, panel_fps, min_te_fallback_ms);
 	return true;
 }
 EXPORT_SYMBOL_GPL(vermeer_tearcheck_enable);
@@ -151,7 +167,7 @@ void vermeer_panel_set_rate(u32 fps)
 	panel_fps = fps;
 	/* Never wake the DPU under this lock. Resume reapplies the saved rate. */
 	if (dsi0 && pm_runtime_get_if_active(dpu_dev) > 0) {
-		update_tearcheck(dsi0, fps);
+		update_tearcheck(dsi0, fps, min_te_fallback_ms);
 		pm_runtime_put(dpu_dev);
 	}
 }
