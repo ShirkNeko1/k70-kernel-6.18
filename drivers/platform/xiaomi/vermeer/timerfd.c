@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Attribute synchronous EPOLLWAKEUP activation without changing timer policy. */
+#include <clocksource/arm_arch_timer.h>
 #include <linux/init.h>
 #include <linux/ktime.h>
 #include <linux/math64.h>
@@ -11,9 +12,9 @@
 #include <trace/events/vermeer_timerfd_ws.h>
 
 struct timer_origin {
-	u64 cookie, when;
+	u64 cookie, when, tick;
 	int clockid, creator, setter, fd;
-	bool canceled;
+	bool canceled, resume;
 };
 
 static DEFINE_PER_CPU(struct timer_origin, firing);
@@ -31,12 +32,13 @@ static void timer_event(void *unused, const char *phase, u64 cookie, int clockid
 			pid_t creator, pid_t setter, int fd, s64 value, s64 interval)
 {
 	struct timer_origin *o = this_cpu_ptr(&firing);
-	bool canceled = !strcmp(phase, "clock_change");
+	bool resume = !strcmp(phase, "resume_change");
+	bool canceled = resume || !strcmp(phase, "clock_change");
 
 	if (canceled || !strcmp(phase, "fire"))
 		*o = (struct timer_origin) {
 			.cookie = cookie, .clockid = clockid, .creator = creator,
-			.setter = setter, .fd = fd, .canceled = canceled,
+			.setter = setter, .fd = fd, .canceled = canceled, .resume = resume,
 		};
 	else if (!strcmp(phase, "notified"))
 		o->cookie = 0;
@@ -53,6 +55,7 @@ static void timer_source_event(void *unused, int id, bool active, unsigned long 
 		s->generation = gen;
 		s->origin = *this_cpu_ptr(&firing);
 		s->origin.when = ktime_get_boottime_ns();
+		s->origin.tick = arch_timer_read_counter();
 	} else if (s->id == id && s->generation == gen) {
 		s->origin.cookie = 0;
 	}
@@ -76,9 +79,10 @@ void vermeer_timerfd_pending(int id, unsigned long gen)
 		pr_info_ratelimited("K70TimerPending: id=%d gen=%lu unknown\n", id, gen);
 		return;
 	}
-	pr_info_ratelimited("K70TimerPending: id=%d gen=%lu cookie=%llu clock=%d creator=%d setter=%d fd=%d canceled=%d age_ms=%llu\n",
+	pr_info_ratelimited("K70TimerPending: id=%d gen=%lu cookie=%llu clock=%d creator=%d setter=%d fd=%d canceled=%d resume_work=%d tick=%llu age_ms=%llu\n",
 			    id, gen, o.cookie, o.clockid, o.creator, o.setter, o.fd,
-			    o.canceled, div_u64(ktime_get_boottime_ns() - o.when, NSEC_PER_MSEC));
+			    o.canceled, o.resume, o.tick,
+			    div_u64(ktime_get_boottime_ns() - o.when, NSEC_PER_MSEC));
 }
 
 static int __init vermeer_timer_init(void)

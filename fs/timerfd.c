@@ -160,7 +160,7 @@ u64 vermeer_alarm_owner(struct alarm *alarm, int *setter, u32 *uid)
  * wake-up requires ctx->ticks to be non zero, therefore we increment
  * it before calling wake_up_locked().
  */
-void timerfd_clock_was_set(void)
+static void timerfd_notify_clock_change(bool resume)
 {
 	ktime_t moffs = ktime_mono_to_real(0);
 	struct timerfd_ctx *ctx;
@@ -175,7 +175,8 @@ void timerfd_clock_was_set(void)
 			ctx->moffs = KTIME_MAX;
 			ctx->ticks++;
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
-			trace_vermeer_timerfd("clock_change", ctx->cookie, ctx->clockid,
+			trace_vermeer_timerfd(resume ? "resume_change" : "clock_change",
+					      ctx->cookie, ctx->clockid,
 					      ctx->creator, ctx->setter, ctx->setter_fd,
 					      ctx->ticks, ctx->tintv);
 #endif
@@ -191,9 +192,14 @@ void timerfd_clock_was_set(void)
 	rcu_read_unlock();
 }
 
+void timerfd_clock_was_set(void)
+{
+	timerfd_notify_clock_change(false);
+}
+
 static void timerfd_resume_work(struct work_struct *work)
 {
-	timerfd_clock_was_set();
+	timerfd_notify_clock_change(true);
 }
 
 static DECLARE_WORK(timerfd_work, timerfd_resume_work);
