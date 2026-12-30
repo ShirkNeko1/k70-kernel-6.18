@@ -12,7 +12,7 @@ Use a Linux filesystem that preserves ownership, modes, extended attributes and 
 | --- | --- |
 | `dump.erofs` | Read individual init files, vendor declarations and modules with `--cat --path=…` |
 | `fsck.erofs` | Extract with `--xattrs` and validate the rebuilt filesystem |
-| `mkfs.erofs` | Pack the overlay with Zstandard level 3, the configured UUID and timestamp zero |
+| `mkfs.erofs` | Pack the overlay with Zstandard level 12 and 4 KiB clusters, or level 19 and 32 KiB clusters with the optional SurfaceFlinger library. Both use a fixed UUID and timestamp zero |
 
 After the default DDK build, run `make -f build.mk verify-modules` with the same ROM, output directory and options. If metadata restoration fails, check host permissions and filesystem support before retrying. Preserve `security.selinux` labels. See the [board guide](../../vendor/xiaomi/vermeer/README.zh-CN.md) and [maintenance rules](../../AGENTS.md).
 

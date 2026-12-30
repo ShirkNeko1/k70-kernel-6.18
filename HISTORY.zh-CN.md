@@ -4,7 +4,11 @@
 
 这里按 Git 历史从新到旧索引修改过根目录中文指南的提交。日期取自提交作者。排查时先搜索错误原文或组件名，再用提交号查看当时的文档和实现。旧命令、默认值和实机结果只适用于相应版本。
 
-## 未提交 · RC0 时钟交接与睡眠序列采样
+## 未提交 · EROFS 打包日志
+
+- 核对 [erofs-utils 1.9 的 libzstd 初始化](https://github.com/erofs/erofs-utils/blob/v1.9/lib/compressor_libzstd.c)，fitblk 和未对齐压缩提示不受 `-E48bit` 控制。成功打包后仅过滤两条固定提示，保留原有 Zstd 级别、压缩簇、ram15 容量限制及校验。
+
+## `fa330e366fad` · RC0 时钟交接与睡眠序列采样
 
 - 对照 MiCode 5.15 [msm_pcie_drv_suspend](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/7fad87dc178d09489b74a714e4a525d56f546855/drivers/pci/controller/pci-msm.c#L8313)，原厂在 DRV ENABLE 成功、阻止本地配置访问后才释放不可抑制的时钟。此前普通 WoW 走 M0，未进入交接。调试版复用仅保留 PIPE 的 M3_FAST，增加 AUX 句柄校验和请求前普通 WoW 回退，默认禁止 MC0 自动降票。普通版仍走 M0。
 - 核对同版本 `soc_sleep_stats.c` 的目录地址按位或、三条 SoC 记录及 DDR 表布局，以及 `rpmh-rsc.c` 发出位 8 和完成位 16。补充集群 PSCI 返回时的命令状态、PDC 唤醒路由与 AOP 计数变化。此前计数全零无法证明序列未执行。未构建或实机验证本轮修改。

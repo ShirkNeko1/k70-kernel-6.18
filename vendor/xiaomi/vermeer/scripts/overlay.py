@@ -925,6 +925,30 @@ on property:sys.boot_completed=1 && property:ro.product.device=vermeer && proper
 """)
 
 
+# erofs-utils 1.9 emits both notices unconditionally in the Zstd initializer,
+# even with -E48bit. Keep the existing on-disk layout and all other diagnostics.
+ZSTD_NOTICES = (
+    b"<W> erofs: EXPERIMENTAL libzstd compressor in use. Note that `fitblk` isn't "
+    b"supported by upstream zstd for now.",
+    b"<W> erofs: If unaligned compression isn't used (without -E48bit), it will "
+    b"take more time in order to get the optimal result.",
+)
+
+
+def pack_overlay(root, image):
+    # A random filesystem UUID invalidates the kernel .incbin on every run.
+    fsid = uuid.uuid5(uuid.NAMESPACE_URL, "android://xiaomi/vermeer/vendor-overlay")
+    # Keep the optional system_ext library inside the 32 MiB ramdisk.
+    compression = (["-zzstd,level=19", "-C32768"] if (root / SF_NAME).is_file()
+                   else ["-zzstd,level=12", "-C4096"])
+    result = subprocess.run(["mkfs.erofs", *compression, "-T0", f"-U{fsid}", image, root],
+                            stderr=subprocess.PIPE)
+    for line in result.stderr.splitlines(keepends=True):
+        if result.returncode or line.rstrip(b"\r\n") not in ZSTD_NOTICES:
+            sys.stderr.buffer.write(line)
+    result.check_returncode()
+
+
 def main(out, aod, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2, modules, vendor_image,
          allow_userdata_format, rom_layout, userdata_fscompress):
     sources = {Path(m).name: out / "vendor-modules" / m for m in modules}
@@ -1022,13 +1046,7 @@ def main(out, aod, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2
         install_modules(root, sources, out / "vendor-modules")
         expected_labels = labels(root)
         image = root.parent / dest.name
-        # A random filesystem UUID invalidates the kernel .incbin on every run.
-        fsid = uuid.uuid5(uuid.NAMESPACE_URL, "android://xiaomi/vermeer/vendor-overlay")
-        # Keep the optional system_ext library inside the 32 MiB ramdisk.
-        compression = (["-zzstd,level=19", "-C32768"] if (root / SF_NAME).is_file()
-                       else ["-zzstd,level=12", "-C4096"])
-        subprocess.run(["mkfs.erofs", *compression, "-T0", f"-U{fsid}", image, root],
-                       check=True)
+        pack_overlay(root, image)
         subprocess.run(["fsck.erofs", image], check=True)
         verify_labels(image, expected_labels)
         if not dest.exists() or not filecmp.cmp(image, dest, shallow=False):
