@@ -218,6 +218,8 @@ struct vermeer_psci_sample {
 
 struct vermeer_flush {
 	struct vermeer_psci_sample sample;
+	u64 on_tick;
+	u32 solver, solver_on, on_valid, on_issued, on_complete;
 	u64 tick, done;
 	int seq, base, result;
 	u32 status;
@@ -263,22 +265,9 @@ static bool vermeer_same_command(const struct vermeer_slot *a,
  */
 static struct vermeer_psci_sample psci_edge;
 
-void vermeer_psci_return(unsigned int cpu, u32 state, u64 begin, u64 end)
+static void vermeer_compare_slots(struct rpmh_ctrlr *ctrlr, struct vermeer_psci_sample *edge)
 {
-	struct rpmh_ctrlr *ctrlr = READ_ONCE(k70_apps_ctrlr);
-	struct vermeer_psci_sample edge = {
-		.cpu = cpu, .state = state, .begin = begin, .end = end,
-	};
-	unsigned long flags;
 	unsigned int i, j;
-
-	if (!ctrlr || !vermeer_mc_addr || !spin_trylock_irqsave(&ctrlr->cache_lock, flags))
-		return;
-	edge.seq = atomic_read(&k70_susp_flush_cnt);
-	if (!machine_open || entry_seq == edge.seq || last_tcs.result ||
-	    flush_tick < entry_tick || begin < flush_tick || end < begin ||
-	    edge.seq == psci_edge.seq)
-		goto out;
 
 	for (i = 0; i < ARRAY_SIZE(fabric_names); i++) {
 		for (j = 0; j < 2; j++) {
@@ -293,13 +282,62 @@ void vermeer_psci_return(unsigned int cpu, u32 state, u64 begin, u64 end)
 			b.matched = b.sampled && b.enabled;
 			if (!vermeer_same_command(a, &b))
 				continue;
-			edge.valid |= bit;
+			edge->valid |= bit;
 			if (b.status & ~a->status & CMD_STATUS_ISSUED)
-				edge.issued |= bit;
+				edge->issued |= bit;
 			if (b.status & ~a->status & CMD_STATUS_COMPL)
-				edge.complete |= bit;
+				edge->complete |= bit;
 		}
 	}
+}
+
+/* A sibling may resume genpd before the last CPU runs the PSCI exit
+ * tracepoint. Capture the first ON for each flush, including retries.
+ * Never block the notifier on cache_lock or clear hardware status.
+ */
+void vermeer_genpd_on(struct rsc_drv *drv)
+{
+	struct rpmh_ctrlr *ctrlr = &drv->client;
+	struct vermeer_psci_sample edge = {};
+	struct vermeer_flush *f;
+	unsigned long flags;
+
+	if (ctrlr != READ_ONCE(k70_apps_ctrlr) ||
+	    !spin_trylock_irqsave(&ctrlr->cache_lock, flags))
+		return;
+	if (!retry_count || !machine_open)
+		goto out;
+	f = &retries[(retry_head - 1) % ARRAY_SIZE(retries)];
+	if (!f->from_pd || !f->open || f->result || f->on_tick ||
+	    f->seq != atomic_read(&k70_susp_flush_cnt) || f->tick < entry_tick)
+		goto out;
+	f->on_tick = arch_timer_read_counter();
+	f->solver_on = vermeer_solver_config(drv);
+	vermeer_compare_slots(ctrlr, &edge);
+	f->on_valid = edge.valid;
+	f->on_issued = edge.issued;
+	f->on_complete = edge.complete;
+out:
+	spin_unlock_irqrestore(&ctrlr->cache_lock, flags);
+}
+
+void vermeer_psci_return(unsigned int cpu, u32 state, u64 begin, u64 end)
+{
+	struct rpmh_ctrlr *ctrlr = READ_ONCE(k70_apps_ctrlr);
+	struct vermeer_psci_sample edge = {
+		.cpu = cpu, .state = state, .begin = begin, .end = end,
+	};
+	unsigned long flags;
+
+	if (!ctrlr || !vermeer_mc_addr || !spin_trylock_irqsave(&ctrlr->cache_lock, flags))
+		return;
+	edge.seq = atomic_read(&k70_susp_flush_cnt);
+	if (!machine_open || entry_seq == edge.seq || last_tcs.result ||
+	    flush_tick < entry_tick || begin < flush_tick || end < begin ||
+	    edge.seq == psci_edge.seq)
+		goto out;
+
+	vermeer_compare_slots(ctrlr, &edge);
 	psci_edge = edge;
 	if (retry_count) {
 		struct vermeer_flush *f = &retries[(retry_head - 1) % ARRAY_SIZE(retries)];
@@ -353,6 +391,11 @@ static noinline void vermeer_report_slots(struct rpmh_ctrlr *ctrlr, int seq)
 	for (i = 0; i < count; i++) {
 		const struct vermeer_psci_sample *p = &log[i].sample;
 
+		if (log[i].on_tick)
+			pr_info("K70RSCOn: seq=%d flush=%llu on=%llu solver_cfg=%#x/%#x valid=%#x issued=%#x complete=%#x\n",
+				log[i].seq, log[i].tick, log[i].on_tick, log[i].solver,
+				log[i].solver_on, log[i].on_valid, log[i].on_issued,
+				log[i].on_complete);
 		if (p->begin)
 			pr_info("K70PSCIRetry: seq=%d cpu=%u state=%#x begin=%llu end=%llu valid=%#x issued=%#x complete=%#x\n",
 				p->seq, p->cpu, p->state, p->begin, p->end,
@@ -1257,6 +1300,7 @@ exit:
 			unsigned int n;
 
 			*f = (struct vermeer_flush) {
+				.solver = vermeer_solver_config(ctrlr_to_drv(ctrlr)),
 				.tick = flush_tick, .seq = atomic_read(&k70_susp_flush_cnt),
 				.base = entry_seq, .open = machine_open,
 				.from_pd = from_pd, .cpu = raw_smp_processor_id(),

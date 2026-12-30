@@ -182,6 +182,31 @@ def retry_timing(block):
         yield f'  seq={seq} cpu={cpu} psci_error={rc} timer_vs_call={relation}'
 
 
+def genpd_evidence(block):
+    """Keep retry samples separate from the last TCS in a machine window."""
+    clock = machine_clock(block)
+    rows = re.findall(r'K70RSCOn: seq=(\d+) flush=(\d+) on=(\d+) '
+                      r'solver_cfg=(\w+)/(\w+) valid=(\w+) issued=(\w+) complete=(\w+)\b', block)
+    for seq, flush, on, *words in rows:
+        retry = re.findall(r'K70Retry: report=(\d+) seq=' + seq +
+                           r' base=\d+ open=1 dirty=[01] ret=0 tick=(\d+) .*?source=genpd\b', block)
+        if (not clock or retry != [(clock[0], flush)] or
+                sum(row[0] == seq for row in rows) != 1 or
+                not clock[1] <= int(flush) <= int(on) <= clock[3] or
+                (seq == clock[0] and int(flush) != clock[2]) or
+                not all(re.fullmatch(r'0|0x[0-9a-f]{1,8}', w) for w in words)):
+            yield f'  genpd_seq={seq} unpaired'
+            continue
+        a, b, valid, issued, complete = (int(w, 0) for w in words)
+        if not 0 < valid <= 0xfff or (issued | complete) & ~valid or 0xffffffff in (a, b):
+            yield f'  genpd_seq={seq} invalid'
+            continue
+        result = 'no_new_evidence'
+        if issued or complete:
+            result = f'issue_edge={issued:#x} completion_edge={complete:#x}'
+        yield f'  genpd_seq={seq} solver={(a >> 24) & 1}/{(b >> 24) & 1} {result}'
+
+
 def channel_evidence(block):
     """Only compare channel 0 inside the final verified machine window."""
     if 'K70RSCComplete:' not in block:
@@ -310,6 +335,7 @@ def slot_evidence(block):
 
 def wake_context(block):
     for tag in ('K70PCIeClk', 'K70TCSExec', 'K70WakeRoute', 'K70AOP',
+                'K70DDRBetween', 'K70DDRPublish', 'K70RSCOn',
                 'K70AOPSync', 'K70DDRSync', 'K70DDRSyncLPM', 'K70PSCIStats', 'K70PSCIRetry',
                 'K70PSCIError', 'K70PDCWake', 'K70PSCIResult', 'K70RSCGenpd', 'K70RSCComplete', 'K70TimerPending',
                 'K70Alarm', 'K70Timer', 'K70Touch', 'K70LinkFail', 'K70AOSSClients'):
@@ -411,6 +437,7 @@ def summarize(block):
         yield match[0]
     yield from interval_evidence(block)
     yield from retry_timing(block)
+    yield from genpd_evidence(block)
     yield from channel_evidence(block)
     yield from slot_evidence(block)
     yield from wake_context(block)

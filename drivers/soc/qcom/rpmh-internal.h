@@ -153,6 +153,8 @@ struct vermeer_slot {
 };
 void vermeer_read_slot(struct rsc_drv *drv, bool wake, int tcs, int slot,
 		       struct vermeer_slot *out);
+u32 vermeer_solver_config(struct rsc_drv *drv);
+void vermeer_genpd_on(struct rsc_drv *drv);
 void vermeer_record_tcs(struct rsc_drv *drv, const struct tcs_request *msg,
 			int tcs, int slot);
 #endif

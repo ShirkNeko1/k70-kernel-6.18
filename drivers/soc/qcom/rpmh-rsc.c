@@ -219,6 +219,11 @@ static u32 read_tcs_reg(const struct rsc_drv *drv, int reg, int tcs_id)
 
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
 /* APPS cache lock held. Read only the known sleep/wake command slots. */
+u32 vermeer_solver_config(struct rsc_drv *drv)
+{
+	return readl_relaxed(drv->base + drv->regs[DRV_SOLVER_CONFIG]);
+}
+
 void vermeer_read_slot(struct rsc_drv *drv, bool wake, int tcs, int slot,
 		       struct vermeer_slot *out)
 {
@@ -1038,8 +1043,10 @@ static int rpmh_rsc_pd_callback(struct notifier_block *nfb,
 	if (pm_suspend_target_state == PM_SUSPEND_TO_IDLE) {
 		if (action == GENPD_NOTIFY_OFF)
 			atomic_inc(&drv->vermeer_off);
-		else if (action == GENPD_NOTIFY_ON)
+		else if (action == GENPD_NOTIFY_ON) {
 			atomic_inc(&drv->vermeer_on);
+			vermeer_genpd_on(drv);
+		}
 	}
 #endif
 	return NOTIFY_OK;

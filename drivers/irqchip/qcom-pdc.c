@@ -297,12 +297,17 @@ static struct pdc_pin_region *get_pin_region(int pin)
 /* The Vermeer PMIC arbiter uses pin 1, GIC SPI 481. Sample after the
  * noirq mask change and before it is undone. Never ack pending IRQs.
  */
+static struct irq_domain *vermeer_wake_domain;
+
 void vermeer_pdc_snapshot(bool entering)
 {
 	struct pdc_pin_region *r;
 	u32 cfg, enabled, mirror;
+	unsigned int irq;
+	bool pending;
+	int ret;
 
-	if (!vermeer_spi)
+	if (!vermeer_spi || !vermeer_wake_domain)
 		return;
 	r = get_pin_region(1);
 	if (!r || pin_to_hwirq(r, 1) != 481)
@@ -313,8 +318,11 @@ void vermeer_pdc_snapshot(bool entering)
 	else
 		enabled = !!(cfg & BIT(IRQ_i_CFG_IRQ_ENABLE));
 	mirror = !!(readl(vermeer_spi + 4 * (481 / 32)) & BIT(481 % 32));
-	pr_info("K70PDCWake: phase=%s pin=1 spi=481 enabled=%u type=%u level=%u\n",
-		entering ? "enter" : "exit", enabled, (u32)(cfg & IRQ_i_CFG_TYPE_MASK), mirror);
+	irq = irq_find_mapping(vermeer_wake_domain, 1);
+	ret = irq ? irq_get_irqchip_state(irq, IRQCHIP_STATE_PENDING, &pending) : -ENXIO;
+	pr_info("K70PDCWake: phase=%s pin=1 spi=481 enabled=%u type=%u level=%u irq=%u pending=%d\n",
+		entering ? "enter" : "exit", enabled, (u32)(cfg & IRQ_i_CFG_TYPE_MASK), mirror,
+		irq, ret ? ret : (int)pending);
 }
 #endif
 
@@ -488,6 +496,10 @@ static int qcom_pdc_probe(struct platform_device *pdev, struct device_node *pare
 	}
 
 	irq_domain_update_bus_token(pdc_domain, DOMAIN_BUS_WAKEUP);
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_PDC)
+	if (vermeer_spi)
+		vermeer_wake_domain = pdc_domain;
+#endif
 
 	return 0;
 

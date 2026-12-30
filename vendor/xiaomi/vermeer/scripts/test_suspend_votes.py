@@ -36,6 +36,20 @@ class SuspendVotes(unittest.TestCase):
         for bad in (a, pair.replace('seq=4', 'seq=5', 1), pair.replace('0xff', '0', 1)):
             self.assertEqual(parse(bad), '  cpuss=unpaired')
 
+    def test_genpd_on(self):
+        from suspend_votes import genpd_evidence
+
+        log = """K70TCS: seq=9 dirty=1 ret=0
+K70TCSClock: seq=9 paired=1 entry=1 flush=20 exit=300 post=400
+K70Retry: report=9 seq=9 base=8 open=1 dirty=1 ret=0 tick=20 done=300 status=0 lost=0 source=genpd
+K70RSCOn: seq=9 flush=20 on=210 solver_cfg=0x1000000/0x1000000 valid=0xfff issued=0x100 complete=0"""
+        self.assertEqual(list(genpd_evidence(log)),
+                         ['  genpd_seq=9 solver=1/1 issue_edge=0x100 completion_edge=0x0'])
+        self.assertIn('no_new_evidence', next(genpd_evidence(log.replace('issued=0x100', 'issued=0'))))
+        self.assertIn('invalid', next(genpd_evidence(log.replace('0xfff', '0x1'))))
+        for bad in (log + log, log.replace('on=210', 'on=310'), log.replace('tick=20', 'tick=19')):
+            self.assertIn('unpaired', next(genpd_evidence(bad)))
+
     def test_psci_return(self):
         log = """K70TCS: seq=9 dirty=1 ret=0
 K70TCSClock: seq=9 paired=1 entry=1 flush=20 exit=300 post=400
