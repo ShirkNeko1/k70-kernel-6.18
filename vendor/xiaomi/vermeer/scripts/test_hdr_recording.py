@@ -133,6 +133,18 @@ class HdrRecordingTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 hdr_recording.patch_chi_selector_hdr(bytes(wrong_fmt))
 
+    def test_chi_selector_kernel_binding(self):
+        from verify_boot import verify_chi_selector_binding
+
+        source = b"/second_stage_resources/vermeer-fstab/mnt/lib64/com.qti.chiusecaseselector.so\0"
+        target = b"/odm/lib64/com.qti.chiusecaseselector.so\0"
+        digest = bytes.fromhex(hdr_recording.CHI_SELECTOR_STOCK_SHA256)
+        verify_chi_selector_binding(source + target + digest)
+        for invalid in (source + digest, target + digest, source + target,
+                        source + target[:-1] + b".bak\0" + digest):
+            with self.assertRaisesRegex(ValueError, r"4K HDR10\+"):
+                verify_chi_selector_binding(invalid)
+
     def test_chi_selector_input(self):
         with tempfile.TemporaryDirectory() as tmp:
             vendor = Path(tmp) / "vendor.img"

@@ -20,7 +20,8 @@ from face_unlock import (FILE_CONTEXT_LINE as FACE_FILE_CONTEXT,
                          WRAP_LINE as FACE_WRAP_LINE, WRAP_NAME as FACE_WRAP_NAME)
 from overlay_labels import verify_labels
 from config import read, verify_overlay_capacity
-from hdr_recording import (CHI_SELECTOR_LIB, COMPOSER3_HDR_SHA256, MAPPER4_HDR_SHA256, MAPPER4_LIB,
+from hdr_recording import (CHI_SELECTOR_PATH, CHI_SELECTOR_STOCK_SHA256, COMPOSER3_HDR_SHA256,
+                           MAPPER4_HDR_SHA256, MAPPER4_LIB,
                            MAPPER5_HDR_SHA256, MAPPER5_LIB, chi_selector_input,
                            patch_chi_selector_hdr)
 from overlay import (
@@ -181,7 +182,16 @@ def check_data_scan(text):
         raise ValueError("Unexpected OS4 /data relabel placement")
 
 
-def verify_overlay_compat(overlay, out, vendor_image=None, allow_userdata_format=False,
+def verify_chi_selector_binding(kernel):
+    # A correct library in EROFS alone does not change the ODM camera pipeline.
+    for path in ("/second_stage_resources/vermeer-fstab/mnt", "/odm"):
+        if (path + CHI_SELECTOR_PATH).encode() + b"\0" not in kernel:
+            raise ValueError(f"Missing 4K HDR10+ selector mount path in kernel: {path}{CHI_SELECTOR_PATH}")
+    if bytes.fromhex(CHI_SELECTOR_STOCK_SHA256) not in kernel:
+        raise ValueError("Missing 4K HDR10+ stock selector digest in kernel")
+
+
+def verify_overlay_compat(overlay, out, kernel, vendor_image=None, allow_userdata_format=False,
                           userdata_fscompress=False):
     if userdata_fscompress and (not vendor_image or overlay != out / "gki-ddk-assets/vendor-overlay.erofs"):
         raise ValueError("fscompress requires a matching vendor image and DDK overlay")
@@ -327,8 +337,8 @@ def verify_overlay_compat(overlay, out, vendor_image=None, allow_userdata_format
             raise ValueError("Unexpected OS4 offlinepostproc plugin")
     selector = chi_selector_input(vendor_image) if vendor_image else None
     if selector is not None:
-        binary = subprocess.check_output(
-            ["dump.erofs", "--cat", "--path=/lib64/" + CHI_SELECTOR_LIB, overlay])
+        verify_chi_selector_binding(kernel)
+        binary = read_vendor_file(overlay, CHI_SELECTOR_PATH)
         if binary != patch_chi_selector_hdr(selector):
             raise ValueError("Unexpected OS4 4K HDR10+ chiusecaseselector")
     for name in (*LIBRARIES, OPENCL_LIB, "libvermeer_qc2.so"):
@@ -466,7 +476,7 @@ def main():
     verify_overlay_capacity(config, len(overlay))
     verify_wlan(dtb, config)
     verify_labels(args.overlay)
-    verify_overlay_compat(args.overlay, args.out, args.vendor_image, args.allow_userdata_format,
+    verify_overlay_compat(args.overlay, args.out, kernel, args.vendor_image, args.allow_userdata_format,
                           args.userdata_fscompress)
     if (config.get("CONFIG_LOGO", "n") != "n" or config.get("CONFIG_FONT_8x16") != "y" or
             b"VERMEER   /   KERNEL BOOT LOG\0" not in kernel):
