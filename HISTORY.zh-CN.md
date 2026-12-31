@@ -4,6 +4,15 @@
 
 这里按 Git 历史从新到旧索引修改过根目录中文指南的提交。日期取自提交作者。排查时先搜索错误原文或组件名，再用提交号查看当时的文档和实现。旧命令、默认值和实机结果只适用于相应版本。
 
+## `c05480b66313` · `kiwifix1` 消除 `kiwi_v2` 刷屏并补充 `-EBUSY` 休眠诊断
+
+- `WMI service ext2 bit = 485` 对应 `WMI_SERVICE_WOW_STA_PS_PARAM_CACHE_SUPPORT`，`OS4.0.2.0.XNKCNXM` 的 `kiwi_v2` 固件返回的 `wmi_ext2_service_bitmap_len <= 7`，不包含该特性位。`is_service_enabled_tlv()` 将未限流的 `wmi_err` 降级为 `wmi_debug` 并保持返回 `false`，同时把 `service_id > WMI_MAX_EXT_SERVICE` 修正为 `>=` 防止 `len == 0` 时漏判 bit 256。
+- `hdd_suspend_wlan()` 原先在活跃链路循环外无条件调用 `hdd_enable_host_offloads(adapter, pmo_apps_suspend)`，导致无 `vdev` 或未连接的次级接口每次挂起打印 `vdev is NULL`。现改为仅当 `adapter->deflink` 在活跃链路中通过 `wlan_hdd_validate_vdev_id()`、非空 `vdev` 和 `ucfg_pmo_is_vdev_connected()` 校验后才调用，保留 `hdd_enable_host_offloads()` 内原有的空指针错误日志。
+- `cnss_pci_suspend_driver()` 会把 `driver_ops->suspend()` 的非零返回值统一转为 `-EAGAIN` (`-11`)。为 `vermeer_mhi_fast_suspend()`、`cnss_pci_suspend_bus()`、`cnss_rc0_suspend_late()`、`cnss_pci_suspend()` 与 `cnss_pci_suspend_noirq()` 的调试版 `-EBUSY` 分支补充不改变行为的 `KiwiFast` 状态输出，不重复调用可能自关闭的 `pm_wakeup_pending()`，并同步补齐 `test_kiwi.py` 的 `cnss_pr_info` 桩。
+- `git diff --check`、`test_kiwi.py` 与 `test_fast_pm.py`（92 项）、`make -f build.mk check-vermeer`（410 项，1 skipped）及 Clang r596125 单文件编译均通过。以同版 OS4.0.2.0 校验匹配的缓存 `ROM_DIR` 构建 `6.18.70-android17-6-4k-vermeer-kiwifix1` 调试版 + SukiSU 单包，通过 `verify-boot` 与 `verify-modules`（7 个 WLAN 模块 1103 项 CRC、22 个 EROFS 模块 3044 项 CRC、180 个 SELinux 标签）。`ota_payload.py` 缺少 `system_ext` 大小上限导致直接 `ROM_ZIP` 解包失败，本次未修改该脚本。
+- 国行 OS4.0.2.0.XNKCNXM、B 槽实测。刷前 `guest13` 抓包确认 `WMI service ext2 bit = 485` 累计 804 次、`hdd_enable_host_offloads: vdev is NULL` 累计 44 次；当时 `suspend_stats` 为 `fail=100, success=44, failed_freeze=57, failed_suspend=4, failed_suspend_late=1, failed_suspend_noirq=2`，`last_failed_errno=-16` 来自 `freeze`（`userspace-abort` 与 `[timerfd]`）及 `alarmtimer.0.auto`，而 `0000:01:00.0` 与 `1c00000.pcie` 实为 `-11` (`-EAGAIN`)。备份 B 槽三分区并核对 SHA-256，AnyKernel3 演练及正式写入回读均一致。
+- 重启后 B 槽完成启动，7 个 WLAN 模块与 KernelSU 正常加载，`KiwiL1 request=1 ret=0`、`vermeer_l1ss=Y`、`vermeer_wow_fast=Y`、`keep_mask=8`。执行 11 轮插线 `rtcwake -m mem -s 3`（`s2idle`）：`WMI service ext2 bit = 485`、`hdd_enable_host_offloads: vdev is NULL` 与 `BUG: KASAN` 均为 0 次；`WLAN being suspended by OS` 11 次、`WoW Entry` 10 次；`suspend_stats` 为 `success=9, fail=2`（`failed_freeze=0`、`failed_suspend_late=0`、`failed_suspend_noirq=0`），9 次成功均完成 `KiwiFast` LPASS 交接且 `ret=0`，2 次失败分别为 `alarmtimer.0.auto` 返回 `-16` 与 `KiwiReject stage=reject_pmo` 返回 `-11`。测试后 `wlan0` 保持连接，网关 ping 2/2 无丢包，未发生重启。未覆盖拔线长时待机、`userspace-abort` / `[timerfd]` 冻结中止排查及普通版构建。
+
 ## `0ef534ff6c68` · `guest13` 在 OS4 固定来宾启动时跳过 VM_SET_TIME_BASE
 
 - 同版 OS4 的 cpusys_vm 没有虚拟 RTC。旧版 RM 路径等待 VCPU_RUN 成功后直接复查请求与 READY 状态，再启动 VM 50。现代 RM 仍设置时间基准。未调整认证、内存保护初始化或其返回值处理。
