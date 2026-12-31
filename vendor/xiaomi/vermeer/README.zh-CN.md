@@ -282,7 +282,9 @@ OS4 的旧版 RM 接口只接受 root 调用的创建 VM、设置固定固件名
 
 `mem_prot_rc=7` 时按原厂逻辑将这项内存保护视为未启用，不能按 RM 错误码解读。该值可来自多个失败分支。定位时需要覆盖默认池注册后 SCM 调用本身的日志，认证窗口的 `hyp_log=quiet` 无法说明早期初始化情况。不要通过重复发起 SCM 初始化或改写返回值来验证。
 
-若 `stage=start done=1 rc=0` 且 `rpc=56000004 rm_error=00000000`，RM 已接受启动。`vm_status=3` 表示观察窗口内最后收到运行态通知，后续存活仍需复查 qcrosvm 的 PID、进程启动时间及其 VM 和 vCPU 文件描述符。内核日志中 `56000030` 的错误 6 属于认证后、启动前的时间基准请求。先检查签名来宾设备树的 `qcom,vm-config/vdevices` 是否提供虚拟 RTC，再核对原厂来宾启动路径是否发送此请求。
+若 `stage=start done=1 rc=0` 且 `rpc=56000004 rm_error=00000000`，RM 已接受启动。`vm_status=3` 表示观察窗口内最后收到运行态通知，后续存活仍需复查 qcrosvm 的 PID、进程启动时间及其 VM 和 vCPU 文件描述符。
+
+OS4 固定来宾的 `qcom,vm-config/vdevices` 仅声明 rm-rpc，未配置虚拟 RTC。旧版 RM 路径等待 `VCPU_RUN` 后直接复查启动请求和 READY 状态，不发送 `VM_SET_TIME_BASE`。现代 RM 路径保留该请求。若内核日志出现 `56000030` 的错误 6，先核对内核版本及实际使用的 RM 路径。该请求发生在认证之后，与认证 RPC `5600000a` 分开判读。
 
 首次解锁前后分别检查 `am get-started-user-state 0` 和 `getprop sys.user.0.ce_available`。解锁后应为 `RUNNING_UNLOCKED` 和 `true`，并确认 `/data/user/0/android`、`/data/media/0/Android` 可访问。指纹检查可对比一次实际指纹认证前后 `dumpsys fingerprint` 的成功、拒绝、锁定及 HAL 死亡计数，避免保存完整生物识别转储。
 

@@ -217,9 +217,15 @@ static struct device mock_device;
 #define atomic_cmpxchg(p,a,b) __sync_val_compare_and_swap(p,a,b)
 #define gunyah_rm_get_hyp_resources(r,v,p) (scenario == RESOURCES ? -EBADMSG : 0)
 #define kfree free
-#define cpusys_wait_run() 0
+static int wait_calls, time_calls;
+static void before_commit(void)
+{
+    if (scenario == CANCEL) requested = ABANDONED;
+    if (scenario == RESET) guest_state = GUEST_FAILED;
+}
+#define cpusys_wait_run() (assert(legacy), ++wait_calls, before_commit(), 0)
 #define cpusys_boot_complete(r) ((void)0)
-#define set_time_base() do { if (scenario == CANCEL) requested = ABANDONED; if (scenario == RESET) guest_state = GUEST_FAILED; } while (0)
+#define set_time_base() do { assert(!legacy); ++time_calls; before_commit(); } while (0)
 #define gunyah_rm_vm_start(r,v) (++starts, scenario == START ? -EIO : 0)
 #define qcom_scm_pas_shutdown(p) (assert(!legacy), ++stops, scenario == SHUTDOWN)
 #define pr_err(...) ((void)0)
@@ -233,8 +239,11 @@ int main(void)
     for (scenario = OK; scenario <= SHUTDOWN; scenario++) {
         guest_state = scenario == FAILED || scenario == SHUTDOWN ? GUEST_FAILED : GUEST_READY;
         requested = PREPARING;
-        starts = stops = frees = finished = 0;
+        starts = stops = frees = finished = wait_calls = time_calls = 0;
         start_guest(NULL);
+        bool ready = scenario == OK || (scenario >= CANCEL && scenario <= START);
+        assert(wait_calls == (ready && legacy));
+        assert(time_calls == (ready && !legacy));
         assert(registered == (legacy && scenario == OK) && finished == 1);
         registered = 0;
         assert((scenario == OK) == (result == 0));

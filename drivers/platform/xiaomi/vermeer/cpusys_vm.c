@@ -618,9 +618,13 @@ static int start_guest(void *unused)
 		ret = cpusys_wait_run();
 		if (ret)
 			goto shutdown;
+	} else {
+		/* OS4's fixed cpusys_vm has no vRTC. Its vCPU start path
+		 * goes directly from VCPU_RUN to the final state check.
+		 */
+		guest_phase("time_base");
+		set_time_base();
 	}
-	guest_phase("time_base");
-	set_time_base();
 	/* Never initiate a late start after the caller abandoned preparation. */
 	guest_phase("commit");
 	if (atomic_cmpxchg(&requested, PREPARING, STARTING) != PREPARING ||
