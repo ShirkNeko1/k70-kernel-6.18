@@ -371,8 +371,10 @@ static const struct vermeer_bind_entry vermeer_route_b_binds[] = {
 	  "/vendor/etc/init/vendor.qti.audio-adsprpc-service.rc", false },
 	{ VERMEER_FSTAB_MOUNT "/audioadsprpcd",
 	  "/vendor/bin/audioadsprpcd", false },
+#if !IS_ENABLED(CONFIG_XIAOMI_VERMEER_ADSPRPC_COMPAT)
 	{ VERMEER_FSTAB_MOUNT "/boot_hal_disabled.rc",
 	  "/vendor/etc/init/vendor.qti.cdsprpc-service.rc", false },
+#endif
 	{ VERMEER_FSTAB_MOUNT "/boot_hal_disabled.rc",
 	  "/vendor/etc/init/qwesd.rc", false },
 	{ VERMEER_FSTAB_MOUNT "/boot_hal_disabled.rc",
@@ -608,6 +610,27 @@ static void vermeer_mount_route_b_hw_overlays(void)
 					    "lowerdir=/vendor/vm-system/lib64:/vendor/lib64");
 	ovl32_rc = vermeer_fstab_mount_data("overlay", "/vendor/lib", "overlay", MS_RDONLY,
 					    "lowerdir=/vendor/vm-system/lib:/vendor/lib");
+	/*
+	 * fstab.qcom mounts /vendor/lib/rfsa/adsp before persist triggers this
+	 * function, so mounting /vendor/lib above shadows the ODM camera DSP
+	 * skeletons (libbitml_nsp_v2_skel.so, libSnpeHtpV73Skel.so, etc.).
+	 * Re-stack /vendor/lib/rfsa/adsp on top of /vendor/lib when present.
+	 */
+	if (!ovl32_rc) {
+		struct path adsp_path;
+
+		if (!kern_path("/odm/mount/camera/lib/rfsa/adsp",
+			       LOOKUP_FOLLOW | LOOKUP_DIRECTORY, &adsp_path)) {
+			int ovl_adsp_rc;
+
+			path_put(&adsp_path);
+			ovl_adsp_rc = vermeer_fstab_mount_data(
+				"overlay", "/vendor/lib/rfsa/adsp", "overlay",
+				MS_RDONLY,
+				"lowerdir=/odm/mount/camera/lib/rfsa/adsp:/vendor/lib/rfsa/adsp");
+			pr_emerg("K70ROUTEB: ovl_adsp=%d\n", ovl_adsp_rc);
+		}
+	}
 
 	if (!vermeer_check_exact_label("/vendor/lib64/hw/vulkan.freedreno.so",
 				       "u:object_r:same_process_hal_file:s0"))

@@ -1,0 +1,46 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef __FASTRPC_VERMEER_COMPAT_H__
+#define __FASTRPC_VERMEER_COMPAT_H__
+
+#include <linux/types.h>
+#include <uapi/misc/fastrpc.h>
+
+struct fastrpc_channel_ctx;
+struct fastrpc_user;
+
+#ifdef CONFIG_XIAOMI_VERMEER_ADSPRPC_COMPAT
+void vermeer_adsprpc_cdsp_probe(struct fastrpc_channel_ctx *cctx);
+void vermeer_adsprpc_cdsp_remove(struct fastrpc_channel_ctx *cctx);
+
+struct fastrpc_user *fastrpc_compat_open_user(struct fastrpc_channel_ctx *cctx,
+					      bool secure);
+void fastrpc_compat_release_user(struct fastrpc_user *fl);
+bool fastrpc_compat_channel_ready(struct fastrpc_channel_ctx *cctx);
+int fastrpc_compat_init_attach(struct fastrpc_user *fl, int pd);
+int fastrpc_compat_init_create(struct fastrpc_user *fl,
+			       const struct fastrpc_init_create *init);
+int fastrpc_compat_invoke(struct fastrpc_user *fl, u32 handle, u32 sc,
+			  struct fastrpc_invoke_args *args);
+int fastrpc_compat_mmap(struct fastrpc_user *fl,
+			struct fastrpc_req_mmap *req);
+int fastrpc_compat_mmap_fd(struct fastrpc_user *fl,
+			   struct fastrpc_req_mmap *req);
+int fastrpc_compat_munmap(struct fastrpc_user *fl,
+			  const struct fastrpc_req_munmap *req);
+int fastrpc_compat_mem_map(struct fastrpc_user *fl,
+			   struct fastrpc_mem_map *req);
+int fastrpc_compat_mem_unmap(struct fastrpc_user *fl,
+			     const struct fastrpc_mem_unmap *req);
+int fastrpc_compat_get_dsp_info(struct fastrpc_user *fl,
+				struct fastrpc_ioctl_capability *cap);
+#else
+static inline void vermeer_adsprpc_cdsp_probe(struct fastrpc_channel_ctx *cctx)
+{
+}
+
+static inline void vermeer_adsprpc_cdsp_remove(struct fastrpc_channel_ctx *cctx)
+{
+}
+#endif
+
+#endif /* __FASTRPC_VERMEER_COMPAT_H__ */

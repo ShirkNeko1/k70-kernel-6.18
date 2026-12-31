@@ -22,6 +22,7 @@
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <uapi/misc/fastrpc.h>
 #include <linux/of_reserved_mem.h>
+#include "fastrpc_vermeer_compat.h"
 
 #define ADSP_DOMAIN_ID (0)
 #define MDSP_DOMAIN_ID (1)
@@ -221,6 +222,9 @@ struct fastrpc_map {
 	u64 len;
 	u64 raddr;
 	u32 attr;
+#ifdef CONFIG_XIAOMI_VERMEER_ADSPRPC_COMPAT
+	bool init_mmap;
+#endif
 	struct kref refcount;
 };
 
@@ -1427,10 +1431,9 @@ err:
 	return err;
 }
 
-static int fastrpc_init_create_process(struct fastrpc_user *fl,
-					char __user *argp)
+static int fastrpc_init_create_process_kern(struct fastrpc_user *fl,
+					    const struct fastrpc_init_create *init)
 {
-	struct fastrpc_init_create init;
 	struct fastrpc_invoke_args *args;
 	struct fastrpc_phy_page pages[1];
 	struct fastrpc_map *map = NULL;
@@ -1452,12 +1455,7 @@ static int fastrpc_init_create_process(struct fastrpc_user *fl,
 	if (!args)
 		return -ENOMEM;
 
-	if (copy_from_user(&init, argp, sizeof(init))) {
-		err = -EFAULT;
-		goto err;
-	}
-
-	if (init.attrs & FASTRPC_MODE_UNSIGNED_MODULE)
+	if (init->attrs & FASTRPC_MODE_UNSIGNED_MODULE)
 		unsigned_module = true;
 
 	if (is_session_rejected(fl, unsigned_module)) {
@@ -1465,26 +1463,26 @@ static int fastrpc_init_create_process(struct fastrpc_user *fl,
 		goto err;
 	}
 
-	if (init.filelen > INIT_FILELEN_MAX) {
+	if (init->filelen > INIT_FILELEN_MAX) {
 		err = -EINVAL;
 		goto err;
 	}
 
 	inbuf.client_id = fl->client_id;
 	inbuf.namelen = strlen(current->comm) + 1;
-	inbuf.filelen = init.filelen;
+	inbuf.filelen = init->filelen;
 	inbuf.pageslen = 1;
-	inbuf.attrs = init.attrs;
-	inbuf.siglen = init.siglen;
+	inbuf.attrs = init->attrs;
+	inbuf.siglen = init->siglen;
 	fl->pd = USER_PD;
 
-	if (init.filelen && init.filefd) {
-		err = fastrpc_map_create(fl, init.filefd, init.filelen, 0, &map);
+	if (init->filelen && init->filefd) {
+		err = fastrpc_map_create(fl, init->filefd, init->filelen, 0, &map);
 		if (err)
 			goto err;
 	}
 
-	memlen = ALIGN(max(INIT_FILELEN_MAX, (int)init.filelen * 4),
+	memlen = ALIGN(max(INIT_FILELEN_MAX, (int)init->filelen * 4),
 		       1024 * 1024);
 	err = fastrpc_buf_alloc(fl, fl->sctx->dev, memlen,
 				&imem);
@@ -1500,9 +1498,9 @@ static int fastrpc_init_create_process(struct fastrpc_user *fl,
 	args[1].length = inbuf.namelen;
 	args[1].fd = -1;
 
-	args[2].ptr = (u64) init.file;
+	args[2].ptr = (u64) init->file;
 	args[2].length = inbuf.filelen;
-	args[2].fd = init.filefd;
+	args[2].fd = init->filefd;
 
 	pages[0].addr = imem->dma_addr;
 	pages[0].size = imem->size;
@@ -1520,7 +1518,7 @@ static int fastrpc_init_create_process(struct fastrpc_user *fl,
 	args[5].fd = -1;
 
 	sc = FASTRPC_SCALARS(FASTRPC_RMID_INIT_CREATE, 4, 0);
-	if (init.attrs)
+	if (init->attrs)
 		sc = FASTRPC_SCALARS(FASTRPC_RMID_INIT_CREATE_ATTR, 4, 0);
 
 	err = fastrpc_internal_invoke(fl, true, FASTRPC_INIT_HANDLE,
@@ -1541,6 +1539,17 @@ err:
 	kfree(args);
 
 	return err;
+}
+
+static int fastrpc_init_create_process(struct fastrpc_user *fl,
+					char __user *argp)
+{
+	struct fastrpc_init_create init;
+
+	if (copy_from_user(&init, argp, sizeof(init)))
+		return -EFAULT;
+
+	return fastrpc_init_create_process_kern(fl, &init);
 }
 
 static struct fastrpc_session_ctx *fastrpc_session_alloc(
@@ -1864,19 +1873,16 @@ static int fastrpc_req_munmap_impl(struct fastrpc_user *fl, struct fastrpc_buf *
 	return err;
 }
 
-static int fastrpc_req_munmap(struct fastrpc_user *fl, char __user *argp)
+static int fastrpc_req_munmap_kern(struct fastrpc_user *fl,
+				   const struct fastrpc_req_munmap *req)
 {
 	struct fastrpc_buf *buf = NULL, *iter, *b;
-	struct fastrpc_req_munmap req;
 	struct device *dev = fl->sctx->dev;
 	int err;
 
-	if (copy_from_user(&req, argp, sizeof(req)))
-		return -EFAULT;
-
 	spin_lock(&fl->lock);
 	list_for_each_entry_safe(iter, b, &fl->mmaps, node) {
-		if ((iter->raddr == req.vaddrout) && (iter->size == req.size)) {
+		if ((iter->raddr == req->vaddrout) && (iter->size == req->size)) {
 			list_del(&iter->node);
 			buf = iter;
 			break;
@@ -1886,7 +1892,7 @@ static int fastrpc_req_munmap(struct fastrpc_user *fl, char __user *argp)
 
 	if (!buf) {
 		dev_err(dev, "mmap\t\tpt 0x%09llx [len 0x%08llx] not in list\n",
-			req.vaddrout, req.size);
+			req->vaddrout, req->size);
 		return -EINVAL;
 	}
 
@@ -1900,33 +1906,41 @@ static int fastrpc_req_munmap(struct fastrpc_user *fl, char __user *argp)
 	return err;
 }
 
-static int fastrpc_req_mmap(struct fastrpc_user *fl, char __user *argp)
+static int fastrpc_req_munmap(struct fastrpc_user *fl, char __user *argp)
+{
+	struct fastrpc_req_munmap req;
+
+	if (copy_from_user(&req, argp, sizeof(req)))
+		return -EFAULT;
+
+	return fastrpc_req_munmap_kern(fl, &req);
+}
+
+static int fastrpc_req_mmap_kern(struct fastrpc_user *fl,
+				 struct fastrpc_req_mmap *req,
+				 bool add_to_list)
 {
 	struct fastrpc_invoke_args args[3] = { [0 ... 2] = { 0 } };
 	struct fastrpc_buf *buf = NULL;
 	struct fastrpc_mmap_req_msg req_msg;
 	struct fastrpc_mmap_rsp_msg rsp_msg;
 	struct fastrpc_phy_page pages;
-	struct fastrpc_req_mmap req;
 	struct device *dev = fl->sctx->dev;
 	int err;
 	u32 sc;
 
-	if (copy_from_user(&req, argp, sizeof(req)))
-		return -EFAULT;
-
-	if (req.flags != ADSP_MMAP_ADD_PAGES) {
-		dev_err(dev, "flag not supported 0x%x\n", req.flags);
+	if (req->flags != ADSP_MMAP_ADD_PAGES) {
+		dev_err(dev, "flag not supported 0x%x\n", req->flags);
 
 		return -EINVAL;
 	}
 
-	if (req.vaddrin) {
+	if (req->vaddrin) {
 		dev_err(dev, "adding user allocated pages is not supported\n");
 		return -EINVAL;
 	}
 
-	err = fastrpc_buf_alloc(fl, dev, req.size, &buf);
+	err = fastrpc_buf_alloc(fl, dev, req->size, &buf);
 
 	if (err) {
 		dev_err(dev, "failed to allocate buffer\n");
@@ -1934,8 +1948,8 @@ static int fastrpc_req_mmap(struct fastrpc_user *fl, char __user *argp)
 	}
 
 	req_msg.client_id = fl->client_id;
-	req_msg.flags = req.flags;
-	req_msg.vaddr = req.vaddrin;
+	req_msg.flags = req->flags;
+	req_msg.vaddr = req->vaddrin;
 	req_msg.num = sizeof(pages);
 
 	args[0].ptr = (u64) (uintptr_t) &req_msg;
@@ -1963,26 +1977,49 @@ static int fastrpc_req_mmap(struct fastrpc_user *fl, char __user *argp)
 	buf->raddr = (uintptr_t) rsp_msg.vaddr;
 
 	/* let the client know the address to use */
-	req.vaddrout = rsp_msg.vaddr;
+	req->vaddrout = rsp_msg.vaddr;
 
-	spin_lock(&fl->lock);
-	list_add_tail(&buf->node, &fl->mmaps);
-	spin_unlock(&fl->lock);
-
-	if (copy_to_user((void __user *)argp, &req, sizeof(req))) {
-		err = -EFAULT;
-		goto err_assign;
+	if (add_to_list) {
+		spin_lock(&fl->lock);
+		list_add_tail(&buf->node, &fl->mmaps);
+		spin_unlock(&fl->lock);
 	}
 
 	dev_dbg(dev, "mmap\t\tpt 0x%09lx OK [len 0x%08llx]\n",
 		buf->raddr, buf->size);
 
 	return 0;
+}
 
-err_assign:
-	fastrpc_req_munmap_impl(fl, buf);
+static int fastrpc_req_mmap(struct fastrpc_user *fl, char __user *argp)
+{
+	struct fastrpc_req_mmap req;
+	struct fastrpc_buf *buf = NULL, *iter, *b;
+	int err;
 
-	return err;
+	if (copy_from_user(&req, argp, sizeof(req)))
+		return -EFAULT;
+
+	err = fastrpc_req_mmap_kern(fl, &req, true);
+	if (err)
+		return err;
+
+	if (copy_to_user((void __user *)argp, &req, sizeof(req))) {
+		spin_lock(&fl->lock);
+		list_for_each_entry_safe(iter, b, &fl->mmaps, node) {
+			if ((iter->raddr == req.vaddrout) && (iter->size == req.size)) {
+				list_del(&iter->node);
+				buf = iter;
+				break;
+			}
+		}
+		spin_unlock(&fl->lock);
+		if (buf)
+			fastrpc_req_munmap_impl(fl, buf);
+		return -EFAULT;
+	}
+
+	return 0;
 }
 
 static int fastrpc_req_mem_unmap_impl(struct fastrpc_user *fl, struct fastrpc_mem_unmap *req)
@@ -2039,35 +2076,31 @@ static int fastrpc_req_mem_unmap(struct fastrpc_user *fl, char __user *argp)
 	return fastrpc_req_mem_unmap_impl(fl, &req);
 }
 
-static int fastrpc_req_mem_map(struct fastrpc_user *fl, char __user *argp)
+static int fastrpc_req_mem_map_kern(struct fastrpc_user *fl,
+				    struct fastrpc_mem_map *req)
 {
 	struct fastrpc_invoke_args args[4] = { [0 ... 3] = { 0 } };
 	struct fastrpc_mem_map_req_msg req_msg = { 0 };
 	struct fastrpc_mmap_rsp_msg rsp_msg = { 0 };
-	struct fastrpc_mem_unmap req_unmap = { 0 };
 	struct fastrpc_phy_page pages = { 0 };
-	struct fastrpc_mem_map req;
 	struct device *dev = fl->sctx->dev;
 	struct fastrpc_map *map = NULL;
 	int err;
 	u32 sc;
 
-	if (copy_from_user(&req, argp, sizeof(req)))
-		return -EFAULT;
-
 	/* create SMMU mapping */
-	err = fastrpc_map_create(fl, req.fd, req.length, 0, &map);
+	err = fastrpc_map_create(fl, req->fd, req->length, 0, &map);
 	if (err) {
-		dev_err(dev, "failed to map buffer, fd = %d\n", req.fd);
+		dev_err(dev, "failed to map buffer, fd = %d\n", req->fd);
 		return err;
 	}
 
 	req_msg.client_id = fl->client_id;
-	req_msg.fd = req.fd;
-	req_msg.offset = req.offset;
-	req_msg.vaddrin = req.vaddrin;
-	map->va = (void *) (uintptr_t) req.vaddrin;
-	req_msg.flags = req.flags;
+	req_msg.fd = req->fd;
+	req_msg.offset = req->offset;
+	req_msg.vaddrin = req->vaddrin;
+	map->va = (void *) (uintptr_t) req->vaddrin;
+	req_msg.flags = req->flags;
 	req_msg.num = sizeof(pages);
 	req_msg.data_len = 0;
 
@@ -2090,7 +2123,7 @@ static int fastrpc_req_mem_map(struct fastrpc_user *fl, char __user *argp)
 	err = fastrpc_internal_invoke(fl, true, FASTRPC_INIT_HANDLE, sc, &args[0]);
 	if (err) {
 		dev_err(dev, "mem mmap error, fd %d, vaddr %llx, size %lld\n",
-			req.fd, req.vaddrin, map->len);
+			req->fd, req->vaddrin, map->len);
 		goto err_invoke;
 	}
 
@@ -2098,15 +2131,7 @@ static int fastrpc_req_mem_map(struct fastrpc_user *fl, char __user *argp)
 	map->raddr = rsp_msg.vaddr;
 
 	/* let the client know the address to use */
-	req.vaddrout = rsp_msg.vaddr;
-
-	if (copy_to_user((void __user *)argp, &req, sizeof(req))) {
-		/* unmap the memory and release the buffer */
-		req_unmap.vaddr = (uintptr_t) rsp_msg.vaddr;
-		req_unmap.length = map->len;
-		fastrpc_req_mem_unmap_impl(fl, &req_unmap);
-		return -EFAULT;
-	}
+	req->vaddrout = rsp_msg.vaddr;
 
 	return 0;
 
@@ -2115,6 +2140,253 @@ err_invoke:
 
 	return err;
 }
+
+static int fastrpc_req_mem_map(struct fastrpc_user *fl, char __user *argp)
+{
+	struct fastrpc_mem_unmap req_unmap = { 0 };
+	struct fastrpc_mem_map req;
+	int err;
+
+	if (copy_from_user(&req, argp, sizeof(req)))
+		return -EFAULT;
+
+	err = fastrpc_req_mem_map_kern(fl, &req);
+	if (err)
+		return err;
+
+	if (copy_to_user((void __user *)argp, &req, sizeof(req))) {
+		/* unmap the memory and release the buffer */
+		req_unmap.vaddr = (uintptr_t) req.vaddrout;
+		req_unmap.length = req.length;
+		fastrpc_req_mem_unmap_impl(fl, &req_unmap);
+		return -EFAULT;
+	}
+
+	return 0;
+}
+
+#ifdef CONFIG_XIAOMI_VERMEER_ADSPRPC_COMPAT
+struct fastrpc_user *fastrpc_compat_open_user(struct fastrpc_channel_ctx *cctx,
+					      bool secure)
+{
+	struct fastrpc_user *fl;
+	unsigned long flags;
+
+	fl = kzalloc(sizeof(*fl), GFP_KERNEL);
+	if (!fl)
+		return ERR_PTR(-ENOMEM);
+
+	/* Released in fastrpc_compat_release_user() via fastrpc_user_put() */
+	fastrpc_channel_ctx_get(cctx);
+
+	spin_lock_init(&fl->lock);
+	mutex_init(&fl->mutex);
+	INIT_LIST_HEAD(&fl->pending);
+	INIT_LIST_HEAD(&fl->maps);
+	INIT_LIST_HEAD(&fl->mmaps);
+	INIT_LIST_HEAD(&fl->user);
+	fl->cctx = cctx;
+	fl->is_secure_dev = secure;
+
+	fl->sctx = fastrpc_session_alloc(fl);
+	if (!fl->sctx) {
+		mutex_destroy(&fl->mutex);
+		kfree(fl);
+		fastrpc_channel_ctx_put(cctx);
+		return ERR_PTR(-EBUSY);
+	}
+
+	spin_lock_irqsave(&cctx->lock, flags);
+	list_add_tail(&fl->user, &cctx->users);
+	spin_unlock_irqrestore(&cctx->lock, flags);
+	kref_init(&fl->refcount);
+
+	return fl;
+}
+
+void fastrpc_compat_release_user(struct fastrpc_user *fl)
+{
+	struct fastrpc_channel_ctx *cctx = fl->cctx;
+	unsigned long flags;
+
+	fastrpc_release_current_dsp_process(fl);
+
+	spin_lock_irqsave(&cctx->lock, flags);
+	list_del(&fl->user);
+	spin_unlock_irqrestore(&cctx->lock, flags);
+
+	fastrpc_session_free(cctx, fl->sctx);
+	fastrpc_user_put(fl);
+}
+
+bool fastrpc_compat_channel_ready(struct fastrpc_channel_ctx *cctx)
+{
+	return cctx && cctx->rpdev != NULL;
+}
+
+int fastrpc_compat_init_attach(struct fastrpc_user *fl, int pd)
+{
+	return fastrpc_init_attach(fl, pd);
+}
+
+int fastrpc_compat_init_create(struct fastrpc_user *fl,
+			       const struct fastrpc_init_create *init)
+{
+	return fastrpc_init_create_process_kern(fl, init);
+}
+
+int fastrpc_compat_invoke(struct fastrpc_user *fl, u32 handle, u32 sc,
+			  struct fastrpc_invoke_args *args)
+{
+	return fastrpc_internal_invoke(fl, false, handle, sc, args);
+}
+
+int fastrpc_compat_mmap(struct fastrpc_user *fl,
+			struct fastrpc_req_mmap *req)
+{
+	return fastrpc_req_mmap_kern(fl, req, true);
+}
+
+int fastrpc_compat_mmap_fd(struct fastrpc_user *fl,
+			   struct fastrpc_req_mmap *req)
+{
+	struct fastrpc_invoke_args args[3] = { [0 ... 2] = { 0 } };
+	struct fastrpc_mmap_req_msg req_msg = { 0 };
+	struct fastrpc_mmap_rsp_msg rsp_msg = { 0 };
+	struct fastrpc_phy_page pages = { 0 };
+	struct device *dev = fl->sctx->dev;
+	struct fastrpc_map *map = NULL;
+	int err;
+	u32 sc;
+
+	if (req->flags != ADSP_MMAP_ADD_PAGES || req->fd <= 0 || !req->size)
+		return -EINVAL;
+
+	err = fastrpc_map_create(fl, req->fd, req->size, 0, &map);
+	if (err) {
+		dev_err(dev, "failed to map add-pages buffer, fd = %d err = %d\n",
+			req->fd, err);
+		return err;
+	}
+
+	spin_lock(&fl->lock);
+	if (map->raddr) {
+		spin_unlock(&fl->lock);
+		fastrpc_map_put(map);
+		return -EALREADY;
+	}
+	spin_unlock(&fl->lock);
+
+	req_msg.client_id = fl->client_id;
+	req_msg.flags = req->flags;
+	req_msg.vaddr = req->vaddrin;
+	req_msg.num = sizeof(pages);
+
+	args[0].ptr = (u64)(uintptr_t)&req_msg;
+	args[0].length = sizeof(req_msg);
+
+	pages.addr = map->dma_addr;
+	pages.size = map->len;
+
+	args[1].ptr = (u64)(uintptr_t)&pages;
+	args[1].length = sizeof(pages);
+
+	args[2].ptr = (u64)(uintptr_t)&rsp_msg;
+	args[2].length = sizeof(rsp_msg);
+
+	sc = FASTRPC_SCALARS(FASTRPC_RMID_INIT_MMAP, 2, 1);
+	err = fastrpc_internal_invoke(fl, true, FASTRPC_INIT_HANDLE, sc,
+				      &args[0]);
+	if (err) {
+		dev_err(dev, "add-pages mmap error fd %d len 0x%llx err %d\n",
+			req->fd, map->len, err);
+		fastrpc_map_put(map);
+		return err;
+	}
+
+	spin_lock(&fl->lock);
+	map->va = (void *)(uintptr_t)req->vaddrin;
+	map->raddr = rsp_msg.vaddr;
+	map->init_mmap = true;
+	spin_unlock(&fl->lock);
+
+	req->vaddrout = rsp_msg.vaddr;
+	return 0;
+}
+
+int fastrpc_compat_munmap(struct fastrpc_user *fl,
+			  const struct fastrpc_req_munmap *req)
+{
+	struct fastrpc_invoke_args args[1] = { [0] = { 0 } };
+	struct fastrpc_munmap_req_msg req_msg = { 0 };
+	struct fastrpc_map *map = NULL, *iter;
+	int err;
+	u32 sc;
+
+	err = fastrpc_req_munmap_kern(fl, req);
+	if (err != -EINVAL)
+		return err;
+
+	spin_lock(&fl->lock);
+	list_for_each_entry(iter, &fl->maps, node) {
+		if (iter->init_mmap && iter->raddr == req->vaddrout &&
+		    iter->len == req->size) {
+			iter->init_mmap = false;
+			map = iter;
+			break;
+		}
+	}
+	spin_unlock(&fl->lock);
+
+	if (!map)
+		return -EINVAL;
+
+	req_msg.client_id = fl->client_id;
+	req_msg.size = map->len;
+	req_msg.vaddr = map->raddr;
+
+	args[0].ptr = (u64)(uintptr_t)&req_msg;
+	args[0].length = sizeof(req_msg);
+
+	sc = FASTRPC_SCALARS(FASTRPC_RMID_INIT_MUNMAP, 1, 0);
+	err = fastrpc_internal_invoke(fl, true, FASTRPC_INIT_HANDLE, sc,
+				      &args[0]);
+	if (err) {
+		spin_lock(&fl->lock);
+		map->init_mmap = true;
+		spin_unlock(&fl->lock);
+		return err;
+	}
+
+	spin_lock(&fl->lock);
+	map->raddr = 0;
+	spin_unlock(&fl->lock);
+	fastrpc_map_put(map);
+	return 0;
+}
+
+int fastrpc_compat_mem_map(struct fastrpc_user *fl,
+			   struct fastrpc_mem_map *req)
+{
+	return fastrpc_req_mem_map_kern(fl, req);
+}
+
+int fastrpc_compat_mem_unmap(struct fastrpc_user *fl,
+			     const struct fastrpc_mem_unmap *req)
+{
+	struct fastrpc_mem_unmap copy = *req;
+
+	return fastrpc_req_mem_unmap_impl(fl, &copy);
+}
+
+int fastrpc_compat_get_dsp_info(struct fastrpc_user *fl,
+				struct fastrpc_ioctl_capability *cap)
+{
+	if (cap->attribute_id >= FASTRPC_MAX_DSP_ATTRIBUTES)
+		return -EOVERFLOW;
+	return fastrpc_get_info_from_kernel(cap, fl);
+}
+#endif /* CONFIG_XIAOMI_VERMEER_ADSPRPC_COMPAT */
 
 static long fastrpc_device_ioctl(struct file *file, unsigned int cmd,
 				 unsigned long arg)
@@ -2463,6 +2735,9 @@ static int fastrpc_rpmsg_probe(struct rpmsg_device *rpdev)
 	if (err)
 		goto err_deregister_fdev;
 
+	if (domain_id == CDSP_DOMAIN_ID)
+		vermeer_adsprpc_cdsp_probe(data);
+
 	return 0;
 
 err_deregister_fdev:
@@ -2501,6 +2776,9 @@ static void fastrpc_rpmsg_remove(struct rpmsg_device *rpdev)
 	struct fastrpc_buf *buf, *b;
 	struct fastrpc_user *user;
 	unsigned long flags;
+
+	if (cctx->domain_id == CDSP_DOMAIN_ID)
+		vermeer_adsprpc_cdsp_remove(cctx);
 
 	if (cctx->fdevice)
 		misc_deregister(&cctx->fdevice->miscdev);

@@ -58,4 +58,5 @@ check-vermeer:
 	@bash "$(board)/scripts/test_recovery_misc.sh"
 	@bash "$(board)/scripts/test_bootscreen.sh"
 	@bash "$(board)/scripts/test_speaker.sh"
+	@bash "$(board)/scripts/test_adsprpc_compat.sh"
 	@python3 "$(board)/scripts/check_tree.py" $(fragments)

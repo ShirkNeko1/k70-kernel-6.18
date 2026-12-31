@@ -137,6 +137,15 @@ config VIDEO_VERMEER_SENSORS
 	  Unified V4L2 subdev driver for Xiaomi Redmi K70 (vermeer) camera
 	  sensors (OVX8000, OV16A1Q/GC16B3, IMX355, GC02M1) and GT9764 AF.
 
+config XIAOMI_VERMEER_ADSPRPC_COMPAT
+	bool "Vermeer downstream adsprpc ABI bridge for CDSP"
+	depends on QCOM_FASTRPC=y
+	help
+	  Expose /dev/adsprpc-smd and /dev/adsprpc-smd-secure and translate the
+	  stock SM8550 libcdsprpc.so ioctl ABI onto the mainline FastRPC CDSP
+	  channel so stock cdsprpcd and camera compute clients can use CDSP.
+	  Non-CDSP domains are rejected cleanly with -ENODEV.
+
 config VERMEER_EARLY_FB
 	bool "Vermeer early splash framebuffer console (bring-up)"
 	depends on VT
