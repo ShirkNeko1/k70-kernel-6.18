@@ -17,7 +17,7 @@ Kiwi 共存与恢复测试要使用同轮内核、CNSS2 和 qcacld 模块。Wi-F
 
 ## 构建与核验
 
-打包覆盖层时，erofs-utils 1.9 的 Zstd 初始化会固定输出两条关于 fitblk 和未对齐压缩的提示。`overlay.py` 仅在 mkfs 成功时略去这两条原文，其他诊断照常输出。失败时保留完整标准错误。压缩参数、磁盘布局、fsck 与 SELinux 标签校验不变。
+打包覆盖层时，erofs-utils 1.9 的 Zstd 初始化会固定输出两条关于 fitblk 和未对齐压缩的提示。`overlay.py` 仅在 mkfs 成功时略去这两条原文，其他诊断照常输出。失败时保留完整标准错误。含可选 SurfaceFlinger 库时使用 256 KiB Zstd 压缩簇。生成后报告 ram15 剩余容量，超过 32 MiB 时终止打包。
 
 在仓库根目录执行，替换为对应的官方全量 OTA。每个版本使用独立输出目录。
 

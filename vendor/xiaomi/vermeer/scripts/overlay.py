@@ -38,6 +38,9 @@ CAMERA_EGL_SHA256 = "bf1c7dc0b54a673ad4fa15dae3c4cb244d5a3ff7c0a3ef58267de05a150
 CAMERA_EGL_FIXED_SHA256 = "4e739cedf2fd0db183e13f4b74cde9049dbf469ecb3d3edcc91f4807c312a3d9"
 
 
+# Keep in sync with storage.config and the ram15 staging limit in mount.c.
+RAM15_SIZE = 32 * 1024 * 1024
+
 SF_NAME = "libsurfaceflinger.so"
 SF_STOCK = "ffb46ce362375a795a7960373ce82ed48ef399a36b048c77cc3c3ca28abdfc29"
 SF_PQ = "446824eb238589e3575d0bc55128e89d61c546550f8aaedc7feac7f9e5204392"
@@ -1172,8 +1175,8 @@ ZSTD_NOTICES = (
 def pack_overlay(root, image):
     # A random filesystem UUID invalidates the kernel .incbin on every run.
     fsid = uuid.uuid5(uuid.NAMESPACE_URL, "android://xiaomi/vermeer/vendor-overlay")
-    # Keep the optional system_ext library inside the 32 MiB ramdisk.
-    compression = (["-zzstd,level=19", "-C32768"] if (root / SF_NAME).is_file()
+    # Give the larger image with the optional system_ext library more headroom.
+    compression = (["-zzstd,level=19", "-C262144"] if (root / SF_NAME).is_file()
                    else ["-zzstd,level=12", "-C4096"])
     result = subprocess.run(["mkfs.erofs", *compression, "-T0", f"-U{fsid}", image, root],
                             stderr=subprocess.PIPE)
@@ -1181,6 +1184,11 @@ def pack_overlay(root, image):
         if result.returncode or line.rstrip(b"\r\n") not in ZSTD_NOTICES:
             sys.stderr.buffer.write(line)
     result.check_returncode()
+    size = image.stat().st_size
+    if size > RAM15_SIZE:
+        raise ValueError(f"Vendor EROFS is {size} bytes, exceeding ram15 capacity "
+                         f"({RAM15_SIZE} bytes)")
+    print(f"Vendor EROFS: {size} bytes, {RAM15_SIZE - size} bytes free on ram15")
 
 
 def main(out, aod, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2, modules, vendor_image,
