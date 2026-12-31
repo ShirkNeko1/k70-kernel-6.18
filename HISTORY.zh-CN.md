@@ -4,6 +4,39 @@
 
 这里按 Git 历史从新到旧索引修改过根目录中文指南的提交。日期取自提交作者。排查时先搜索错误原文或组件名，再用提交号查看当时的文档和实现。旧命令、默认值和实机结果只适用于相应版本。
 
+## `0ef534ff6c68` · `guest13` 在 OS4 固定来宾启动时跳过 VM_SET_TIME_BASE
+
+- 同版 OS4 的 cpusys_vm 没有虚拟 RTC。旧版 RM 路径等待 VCPU_RUN 成功后直接复查请求与 READY 状态，再启动 VM 50。现代 RM 仍设置时间基准。未调整认证、内存保护初始化或其返回值处理。
+- 使用国行 OS4.0.2.0.XNKCNXM、`USERDATA_FSCOMPRESS=1` 和 ThinLTO 构建 `6.18.70-android17-6-4k-vermeer-guest13` 调试版及 SukiSU 单包。与 `guest12` 相比，普通版和调试版的请求及生效配置仅版本后缀变化，调试版 vmlinux 导出表一致。反汇编确认旧版路径在等待成功后越过时间基准调用，现代路径保留调用。
+- 普通版板级目录及 SCM、TZMem 对象编译通过。`check-vermeer` 410 项单测及专项检查、`check-board-off` 75 个公共对象通过。ASan、UBSan 和 QEMU ARM64 各通过 15 个模拟程序和 2 项同版 OTA 对照，覆盖两种启动路径的调用次数、取消、复位及失败回收。
+- `verify-boot` 和 `verify-modules` 通过，核对 180 个 SELinux 标签、7 个 WLAN 模块的 1103 项 CRC、22 个 EROFS 模块的 3044 项 CRC。回读 AK3 校验清单、3 份 XZ 载荷、8 份内嵌设备树和 SukiSU 文件。沿用 `--skip-ksu-symbol-check`，本版未刷机，尚未实测模块加载和来宾启动。
+
+## `975b4ee72278` · `guest12` 恢复 QTEE 共享内存桥及 SCM 内存保护初始化
+
+- 对照国行 OS4.0.2.0.XNKCNXM 的 5.15.197 `qcom-scm.ko`。8 份原厂设备树都提供 `/firmware/qtee_shmbridge`，均未配置禁用属性。原厂探测路径启用共享内存桥，以 HLOS 单一所有者、两侧读写权限注册默认 4 MiB 池，再向 SIP 服务 0x19 的命令 7 传递两个零值。传输成功后仍检查服务返回值，非零时保留默认桥。未取得原厂运行时的 SCM 返回值。
+- `guest11` 使用通用 TZMem，SMCInvoke 的注册函数直接返回成功，未执行上述初始化。现由板级存储片段启用 ACK SHM Bridge，区分固件不支持与注册成功。缓存池在注册后才交给 SMCInvoke，容量不足时不再将未注册的页传给固件。保留 4、2、1 MiB 的分配顺序。相同 DMA-BUF 区间共享引用，只接受物理连续且 DMA 地址与物理地址相同的 HLOS 读写映射，删除繁忙时限次重试，删除未获确认时保留映射和缓冲区。
+- ICE v2 和派生软件密钥所用的临时缓冲改由 TZMem 管理，调用后显式清零。来宾镜像仍由 hypervisor 处理 PIL 共享内存，未改 VMID、权限、认证参数或失败回收条件。调试版在 VM_AUTH_IMAGE 前记录 `shm_bridge_rc`、`mem_prot_rc`，与 RM 和清理回复分开。
+- 以同版 ROM、`USERDATA_FSCOMPRESS=1` 构建 `6.18.70-android17-6-4k-vermeer-guest12` 调试版及 SukiSU 单包。相比 `guest11`，生效配置仅变更本地版本与 TZMem 模式。反汇编确认默认池注册后调用 SCM 内存保护初始化。普通版相关对象编译、`check-board-off` 75 个公共对象、`check-vermeer` 410 项测试及专项检查通过。ASan、UBSan 及 QEMU ARM64 各通过 15 个模拟程序和 2 项同版 OTA 对照。
+- `verify-boot`、`verify-modules` 通过，核对 180 个 SELinux 标签、7 个 WLAN 模块的 1103 项 CRC、22 个 EROFS 模块的 3044 项 CRC，以及 AK3 清单、3 份 XZ 载荷、8 份内嵌板级设备树及 SukiSU 文件。与 `guest11` 相比有 3 项既有导出 CRC 变化，本轮模块未引用这三项。SukiSU 沿用 `--skip-ksu-symbol-check`，其 66 个未在导出表中匹配的导入与上版一致。
+- 同版 ROM、B 槽实测。启动计数 89 时备份并校验 `guest11` 的三个启动分区，安装后和重启后回读均与 AnyKernel3 演练一致。启动计数 90，仍在 B 槽，Build ID 与 `guest12` 一致。Android 完成启动，槽位标记成功，SELinux 为 Enforcing，KernelSU 模块已加载。
+- 认证前默认池已注册，认证窗口内 hypervisor 日志无新增内容。约 5.505 秒时 RM 接受启动，VM 50 通知运行态。开机超过 14 分钟、主用户解锁并完成指纹认证后，qcrosvm 的 PID 和进程启动时间均未改变，仍持有 VM 和 vCPU 0，未见相关 SIGABRT。恢复共享内存桥及配套初始化后本次未复现校验错误 8，尚未单独隔离各项改动的作用。
+- 实机 `hyp_b` 与同版 OTA 的 hyp 镜像等长部分逐字节一致，来宾 MDT、b02 哈希也匹配。约 0.604 秒时 SCM 内存保护服务返回 7。原厂 `qcom-scm.ko` 将非零结果归为未启用并保留默认桥。同版 hypervisor 的服务 0x19、命令 7 在内存分配、客户端环境、QRKS 服务以及 RTIC 保护元数据获取或校验失败时都可能返回 7。现有 `hyp_log` 仅覆盖数秒后的 VM_AUTH_IMAGE，无法确定本次失败分支。
+- 认证后、启动前的 VM_SET_TIME_BASE 收到错误 6。`0b7a49415f53` 引入的时间基准调用来自通用 guestvm_loader，`db0abba10260` 接入旧版 vCPU 启动路径时保留了它。原厂 5.15.197 的 `gh_vcpu_ioctl` 在通知后直接启动 VM，在同版 vendor_boot 的 333 个模块和实机 vendor_dlkm 的 292 个模块中均未发现对 `gh_rm_vm_set_time_base` 的外部引用。
+- 本版来宾的 `qcom,vm-config/vdevices` 仅含 rm-rpc，未声明虚拟 RTC。同版 RM 在请求长度不符时返回 4，状态不符时返回 3，缺少虚拟 RTC 或设置时间失败时均可返回 6。后两种情况的附加回复未保留。未改动 `guest12` 的调用路径。
+- `/data` 在 127 毫秒内以 F2FS 读写挂载，启用 inlinecrypt 和元数据加密。ICE 密钥派生与编程返回成功，KeyMint、vold 和 QSEECom 服务运行。首次解锁后主用户从 RUNNING_LOCKED 转为 RUNNING_UNLOCKED，CE 可用属性为 true，应用与媒体目录恢复访问。mfp-daemon 注册指纹 HAL 并持有 Goodix 和 SMCInvoke 描述符，指纹成功计数从 0 增至 2，拒绝、锁定和 HAL 死亡计数均为 0。
+
+## `975b4ee72278` · `guest11` 对齐 cpusys_vm 认证期间的映射时序并区分 hypervisor 日志
+
+- 用户提供的 `nodesfix1` 状态显示认证返回校验错误 8，内核记录 `rc=-22`，来宾通知和查询均为初始化失败。复位未实现，未执行 VMID 释放。对照 OS4.0.2.0.XNKCNXM 的 qcrosvm，设置固件名失败后，启用日志时程序先读取 errno 构造日志，随后再次读取 errno 构造终止消息。崩溃消息中的 19 不能单独用来判断 ioctl 原始返回值。
+- 原厂 `gunyah.ko` 在探测时建立 WC 映射，认证期间仍保留。旧版 RM 路径此前在 SCM 交接前解除映射。现完成读写屏障后交接，保留映射至认证请求返回或准备出错，交接后不访问来宾内存。VMID、PAS ID、固件字节、内存权限、签名认证和复位确认条件不变。
+- 原厂 `tz_log_dlkm.ko` 通过 IMEM 描述符读取独立的 hypervisor 日志。调试版按原厂设备树与两份预留区声明校验范围，单独报告认证期间的 `hyp_log` 分类。未改变 RM 日志查询条件。
+- 主机 ASan、UBSan 及 QEMU ARM64 各通过 11 个模拟程序和 2 项同版 OTA 对照。8 份原厂设备树均匹配 hypervisor 日志描述，4 MiB 写入结果与 OTA 分段、元数据及零填充逐字节一致。模拟覆盖认证返回 -22、复位未实现及保留内存。
+- 使用同版输入、`USERDATA_FSCOMPRESS=1` 和与 `nodesfix1` 仅版本后缀不同的调试配置，构建 `6.18.70-android17-6-4k-vermeer-guest11` 及 SukiSU 单包。普通版单独完成配置和来宾、启动相关对象编译。`check-vermeer` 406 项测试及专项检查、`check-board-off` 74 个公共对象、`verify-boot` 和 `verify-modules` 均通过。校验 180 个 SELinux 标签、7 个 WLAN 模块的 1103 项 CRC、22 个 EROFS 模块的 3044 项 CRC。AK3 清单、三份 XZ 载荷、8 份内嵌板级设备树及两份 SukiSU 文件均已回读核对。构建沿用 `--skip-ksu-symbol-check`。
+- 国行 OS4.0.2.0.XNKCNXM、B 槽实测。启动计数 88 时重新备份 `nodesfix1` 的三个完整启动分区，设备两次读取与主机备份的 SHA-256 一致。两次 AnyKernel3 演练结果相同，实际写入后逐分区回读匹配。重启后计数 89，仍在 B 槽，Build ID 与 `guest11` 一致，Android 完成启动，槽位已标记成功，SELinux 为 Enforcing，KernelSU 模块已加载。
+- 实机 qcrosvm、来宾 MDT、b00 至 b03 及 `hyp_b` 中与同版 OTA 的 hyp 镜像等长的前缀均与对照文件匹配。ueventd 回退加载成功，交接前回读匹配。开机约 5.373 秒时 RM 拒绝 VM_AUTH_IMAGE，返回校验错误 8，工作线程返回 -22，未超时。通知及查询均确认 VM 50 初始化失败。复位未实现，保留 VMID。延长 WC 映射存续时间未消除故障。
+- 认证窗口内 `hyp_log=quiet`，环形区通过范围及头部检查，写入位置和回绕计数均无变化。启动树未提供 RM 日志描述，GET_LOG 未实现，无法区分 PIL、共享内存桥或其他内部失败。qcrosvm 在设置固件名时收到 SIGABRT，QVirt-Mgr 记录子进程因信号 6 退出后仍报告启动流程完成。约 120 秒后管理服务和来宾属性仍显示 running，qcrosvm 已退出，实机调试报告判定为 `auth_validation_failed`。
+- 对照同版原厂 `qcom-scm.ko`，共享内存桥探测路径在默认桥注册成功后调用 `scm_mem_protection_init_do`。本次内核使用 `CONFIG_QCOM_TZMEM_MODE_GENERIC`，板级 smcinvoke 兼容层未启用共享内存桥。尚未确认原厂运行时的注册结果或该差异与错误 8 的因果关系，未改动全局 SCM 配置。
+
 ## `5e8dfc1e8dca` · 为 vendor-overlay.erofs 腾出 ram15 余量
 
 - `nodesfix1` 的 32 MiB RAM 盘仅剩 768 KiB。含可选 SurfaceFlinger 库的覆盖层继续使用 Zstd 19 级，将物理压缩簇从 32 KiB 增至 256 KiB。生成阶段报告剩余字节数，超限时在替换产物前失败。
