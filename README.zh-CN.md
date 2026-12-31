@@ -165,6 +165,8 @@ make -f build.mk debug-report ADB=adb.exe
 
 排查 qcrosvm 时，分别核对管理服务 `qvirtmgr`、当前权限下的进程可见性 `qcrosvm` 和本次启动的 `guest_boot`。调试版在权限允许时读取一次 `/sys/kernel/load_guestvm_cpusys_vm/boot_status`。没有节点或无权读取时显示 `unavailable`，不会主动提权。管理服务运行不代表来宾已启动，`start_accepted` 仅表示启动请求已获接受。若显示 `auth_validation_failed`，说明 RM 在镜像认证时返回校验错误 8。用 `rpc`、`rm_error` 核对启动失败，用 `cleanup_rpc`、`cleanup_error` 单独核对清理结果。交接前的 `readback=match` 不能证明认证通过。
 
+若 `qcrosvm` 在 `set fw name ioctl` 后出现 `SIGABRT`，优先核对同一次开机的 `done=1`、`writer_timeout=0`、`stage` 和 `rc`。OS4 在记录错误后可能重新读取 errno，崩溃消息中的 `No such device` 不能单独证明设备节点缺失。旧版 RM 在 `stage=auth` 失败时，先看 `shm_bridge_rc` 和 `mem_prot_rc` 两项认证前快照，再结合 `auth_log`、`hyp_log` 和 `rm_log` 排查，详见[板级说明](vendor/xiaomi/vermeer/README.zh-CN.md#os4020xnkcnxm-小米服务)。
+
 ### 原生 su 与 adb root
 
 [调试脚本](vendor/xiaomi/vermeer/scripts/android_debug.py) 检查 Vermeer 设备、序列号、`userdebug` 或 `eng` 系统及 `ro.debuggable=1`，不依赖 KernelSU。`su` 需要系统自带 `/system/xbin/su` 或 `/system/bin/su`。`adb-root` 和 `adb-unroot` 请求 Android 重启 adbd，重连同一序列号并核对 UID。连接会短暂中断。
@@ -222,7 +224,7 @@ git diff --stat "$ACK" -- arch/arm64/configs drivers/platform/xiaomi vendor/xiao
 | `board.config` | 平台总开关、LTO、命令行、GENI 串口、故障处理和版本基础值 |
 | `soc.config` | SM8550 时钟、SMMU、互连、远端处理器和 GLINK |
 | `power.config` | PMIC、电池、充电、热控、Mi Thermal、RPMh、WALT |
-| `storage.config` | UFS、Boot Control 所需的 SCSI 通用字符设备、HWKM、SMCInvoke、MiMD 所用的内存 cgroup v1、zram 和承载 EROFS 的 32 MiB RAM 盘 |
+| `storage.config` | UFS、Boot Control 所需的 SCSI 通用字符设备、HWKM、TZMem 共享内存桥、SMCInvoke、MiMD 所用的内存 cgroup v1、zram 和承载 EROFS 的 32 MiB RAM 盘 |
 | `connectivity.config` | PCIe、WCN7850、MHI、QRTR、蓝牙和 NFC |
 | `usb.config` | USB PHY、UCSI、RNDIS 和 USB 网卡 |
 | `input.config` | Goodix 触控和指纹、按键、红外发射和触觉反馈 |

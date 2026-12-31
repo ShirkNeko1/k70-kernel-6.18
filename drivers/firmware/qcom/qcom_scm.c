@@ -1429,27 +1429,16 @@ int qcom_scm_config_set_ice_key_v2(u32 index, const u8 *key, u32 key_size)
 		.args[5] = 0,
 		.owner = ARM_SMCCC_OWNER_SIP,
 	};
-	void *keybuf;
-	dma_addr_t key_dma;
+	void *keybuf __free(qcom_tzmem) = qcom_tzmem_alloc(__scm->mempool, key_size,
+							   GFP_KERNEL);
 	int ret;
 
-	keybuf = kmalloc(key_size, GFP_KERNEL | GFP_DMA32);
 	if (!keybuf)
 		return -ENOMEM;
 	memcpy(keybuf, key, key_size);
-	key_dma = dma_map_single(__scm->dev, keybuf, key_size, DMA_TO_DEVICE);
-	if (dma_mapping_error(__scm->dev, key_dma)) {
-		memzero_explicit(keybuf, key_size);
-		kfree(keybuf);
-		return -ENOMEM;
-	}
-	desc.args[1] = key_dma;
-
+	desc.args[1] = qcom_tzmem_to_phys(keybuf);
 	ret = qcom_scm_call(__scm->dev, &desc, NULL);
-
-	dma_unmap_single(__scm->dev, key_dma, key_size, DMA_TO_DEVICE);
 	memzero_explicit(keybuf, key_size);
-	kfree(keybuf);
 	return ret;
 }
 EXPORT_SYMBOL_GPL(qcom_scm_config_set_ice_key_v2);
@@ -1511,53 +1500,33 @@ int qcom_scm_derive_sw_secret(const u8 *eph_key, size_t eph_key_size,
 					 QCOM_SCM_RW, QCOM_SCM_VAL),
 		.owner = ARM_SMCCC_OWNER_SIP,
 	};
-	void *eph_key_buf, *sw_secret_buf;
-	dma_addr_t eph_dma, sw_dma;
 	int ret;
 
-	eph_key_buf = kmalloc(eph_key_size, GFP_KERNEL | GFP_DMA32);
+	void *eph_key_buf __free(qcom_tzmem) = qcom_tzmem_alloc(__scm->mempool,
+								eph_key_size,
+								GFP_KERNEL);
 	if (!eph_key_buf)
 		return -ENOMEM;
 
-	sw_secret_buf = kzalloc(sw_secret_size, GFP_KERNEL | GFP_DMA32);
-	if (!sw_secret_buf) {
-		kfree(eph_key_buf);
+	void *sw_secret_buf __free(qcom_tzmem) = qcom_tzmem_alloc(__scm->mempool,
+								  sw_secret_size,
+								  GFP_KERNEL);
+	if (!sw_secret_buf)
 		return -ENOMEM;
-	}
 
 	memcpy(eph_key_buf, eph_key, eph_key_size);
-	eph_dma = dma_map_single(__scm->dev, eph_key_buf, eph_key_size,
-				 DMA_TO_DEVICE);
-	if (dma_mapping_error(__scm->dev, eph_dma)) {
-		ret = -ENOMEM;
-		goto out_free;
-	}
-	sw_dma = dma_map_single(__scm->dev, sw_secret_buf, sw_secret_size,
-				DMA_BIDIRECTIONAL);
-	if (dma_mapping_error(__scm->dev, sw_dma)) {
-		dma_unmap_single(__scm->dev, eph_dma, eph_key_size,
-				 DMA_TO_DEVICE);
-		ret = -ENOMEM;
-		goto out_free;
-	}
-
-	desc.args[0] = eph_dma;
+	memset(sw_secret_buf, 0, sw_secret_size);
+	desc.args[0] = qcom_tzmem_to_phys(eph_key_buf);
 	desc.args[1] = eph_key_size;
-	desc.args[2] = sw_dma;
+	desc.args[2] = qcom_tzmem_to_phys(sw_secret_buf);
 	desc.args[3] = sw_secret_size;
 
 	ret = qcom_scm_call(__scm->dev, &desc, NULL);
-
-	dma_unmap_single(__scm->dev, sw_dma, sw_secret_size, DMA_BIDIRECTIONAL);
-	dma_unmap_single(__scm->dev, eph_dma, eph_key_size, DMA_TO_DEVICE);
 	if (!ret)
 		memcpy(sw_secret, sw_secret_buf, sw_secret_size);
 
-out_free:
 	memzero_explicit(eph_key_buf, eph_key_size);
 	memzero_explicit(sw_secret_buf, sw_secret_size);
-	kfree(eph_key_buf);
-	kfree(sw_secret_buf);
 	return ret;
 }
 EXPORT_SYMBOL_GPL(qcom_scm_derive_sw_secret);
@@ -1925,6 +1894,33 @@ int qcom_scm_shm_bridge_delete(u64 handle)
 	return qcom_scm_call(__scm->dev, &desc, NULL);
 }
 EXPORT_SYMBOL_GPL(qcom_scm_shm_bridge_delete);
+
+#ifdef CONFIG_XIAOMI_VERMEER
+/* OS4 qcom-scm.ko scm_mem_protection_init_do: two zero value arguments.
+ * The default QTEE pool must already be registered. Firmware can return a
+ * nonzero service status even when the SCM transport succeeds.
+ */
+int qcom_scm_mem_protection_init(void)
+{
+	struct qcom_scm_desc desc = {
+		.svc = 0x19,
+		.cmd = 0x07,
+		.owner = ARM_SMCCC_OWNER_SIP,
+		.arginfo = QCOM_SCM_ARGS(2),
+	};
+	struct qcom_scm_res res;
+	int ret;
+
+	if (!qcom_scm_is_available() || !of_machine_is_compatible("xiaomi,vermeer"))
+		return -ENODEV;
+	if (!qcom_tzmem_shm_bridge_enabled())
+		return -EOPNOTSUPP;
+
+	ret = qcom_scm_call(__scm->dev, &desc, &res);
+	return ret ?: (int)res.result[0];
+}
+EXPORT_SYMBOL_GPL(qcom_scm_mem_protection_init);
+#endif
 
 int qcom_scm_lmh_profile_change(u32 profile_id)
 {

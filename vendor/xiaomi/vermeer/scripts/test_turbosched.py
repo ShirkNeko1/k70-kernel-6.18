@@ -192,7 +192,7 @@ struct guest_image { bool assigned; };
 static int legacy;
 #define vermeer_legacy_rm() legacy
 #define load_rm_guest(d,i) (assert((d) == &mock_device), (i)->assigned = scenario != PAS_INIT, \
-                            scenario == AUTH || scenario == PAS_INIT ? -EACCES : 0)
+                            scenario == AUTH ? -EINVAL : scenario == PAS_INIT ? -EACCES : 0)
 #define release_rm_guest(i) (assert(legacy && (i)->assigned), ++stops, scenario == SHUTDOWN)
 enum { PREPARING = 1, STARTING, ABANDONED };
 enum { OK, ALLOC, PAS_INIT, AUTH, TIMEOUT, FAILED, RESOURCES, CANCEL, RESET, START, SHUTDOWN };
@@ -256,7 +256,7 @@ static void *guest_worker;
 static struct { unsigned id, error; } boot_reply, cleanup_reply;
 #define query_guest_status() do { \
     assert(finished && signaled && !registered && !guest_worker && !frees); \
-    assert(result == -EACCES && query_rc == -EINPROGRESS); \
+    assert(result == -EINVAL && query_rc == -EINPROGRESS); \
     queries++; \
 } while (0)
 ''' + code.replace('++finished', '++signaled').replace('++stops, scenario == SHUTDOWN',
@@ -271,10 +271,13 @@ int main(void)
         boot_reply.id = i == 2 ? 0x56000009 : 0x5600000a;
         boot_reply.error = i == 3 ? 6 : 8;
         cleanup_reply.id = i == 4 ? 0 : 0x56000006;
-        query_rc = shutdown_rc = -ENODATA;
+        dealloc_rc = query_rc = shutdown_rc = -ENODATA;
         queries = finished = signaled = frees = 0;
         start_guest(NULL);
-        assert(signaled == 1 && finished && result == -EACCES && !starts);
+        assert(signaled == 1 && finished && !starts);
+        assert(result == (legacy ? -EINVAL : -EACCES));
+        assert(shutdown_rc == reset_rc && dealloc_rc == (reset_rc ? -ENODATA : 0));
+        assert(frees == !reset_rc);
         assert(queries == (i == 5));
     }
 }
@@ -764,7 +767,7 @@ static void free_name(char **ptr) { free(*ptr); }
 #define ALIGN(x,a) (((x)+(a)-1)&~((a)-1))
 #define memremap(a,s,t) (assert((a)==0x80a00000 && (s)==SZ_4M), region)
 #define memunmap(b) ((void)0)
-#define wmb() ((void)0)
+#define mb() ((void)0)
 typedef uint64_t phys_addr_t;
 struct device;
 struct resource { phys_addr_t start; };
@@ -798,6 +801,7 @@ int main(void)
 {
     struct resource res = {0x80a00000};
     size_t off, len;
+    void *mapping = NULL;
     memcpy(image.eh.e_ident, ELFMAG, SELFMAG);
     image.eh.e_phoff = sizeof(Elf32_Ehdr);
     image.eh.e_phentsize = sizeof(Elf32_Phdr);
@@ -813,18 +817,19 @@ int main(void)
     memset(expected, 1, 0x7e000);
     memset(expected + 0x200000, 2, 0x120d);
     memcpy(expected + 0x3fb000, &image, sizeof(image));
-    assert(!stage_image(NULL, &res, &off, &len));
+    assert(!stage_image(NULL, &res, &off, &len, &mapping));
+    assert(mapping == region);
     assert(segments == 2 && off == 0x3fb000 && len == 16500);
     assert(!memcmp(region, expected, sizeof(region)));
 
     segments = 0;
     truncated = true;
-    assert(stage_image(NULL, &res, &off, &len) == -EINVAL && segments == 2);
+    assert(stage_image(NULL, &res, &off, &len, &mapping) == -EINVAL && segments == 2);
     segments = 0;
     truncated = false;
     /* The second segment's zero-fill would overwrite one byte of metadata. */
     image.ph[2].p_memsz = 0x1fb001;
-    assert(stage_image(NULL, &res, &off, &len) == -EINVAL && segments == 1);
+    assert(stage_image(NULL, &res, &off, &len, &mapping) == -EINVAL && segments == 1);
     return 0;
 }
 ''')
@@ -1063,7 +1068,7 @@ struct gunyah_rm_vm_authenticate_param_entry { int param_type, param; };
 #define GUNYAH_VM_AUTH_PARAM_PAS_ID 0
 enum { PREPARING, WAIT_AUTH, WAIT_READY, WAIT_RESET, RESET_OK, GUEST_FAILED };
 #define atomic_cmpxchg(p,a,b) __sync_val_compare_and_swap(p,a,b)
-enum { OK, METADATA, ZERO, HUGE, OVERLAP, ASSIGN, LEND, BAD_LEND, LATE_LEND, CONFIGURE, BAD_CONFIG, LATE_CONFIG, CONFIG_FAIL_EVENT, AUTH, AUTH_FAIL_EVENT, INIT,
+enum { OK, METADATA, ZERO, HUGE, OVERLAP, ASSIGN, LEND, BAD_LEND, LATE_LEND, CONFIGURE, BAD_CONFIG, LATE_CONFIG, CONFIG_FAIL_EVENT, AUTH, AUTH_REJECT, AUTH_FAIL_EVENT, INIT,
        RESET, TIMEOUT, FAILED, RECLAIM, RESTORE };
 static int step, requested, guest_state, assigned, lent, configured, authenticated, mapped;
 static unsigned char region[SZ_4M];
@@ -1080,8 +1085,8 @@ static unsigned char region[SZ_4M];
 #define IS_ERR(p) (!(p))
 #define PTR_ERR(p) (-EINVAL)
 #define memremap(a,s,t) (mapped = 1, region)
-#define memunmap(b) (mapped = 0)
-#define wmb() assert(mapped)
+#define memunmap(b) (assert(mapped && (b) == region), mapped = 0)
+#define mb() assert(mapped)
 #define kfree free
 #define qcom_mdt_load_no_init(d,f,n,b,a,s,c) \
     (assert((s) == 0x3fb000 && region[0x3fb000] == 0x5a && !region[0]), \
@@ -1093,7 +1098,7 @@ static void *metadata_blob(size_t *len)
 }
 static int qcom_scm_assign_mem(u64 addr, size_t size, u64 *src, struct qcom_scm_vmperm *dst, int n)
 {
-    assert(!mapped && !lent && addr == CPUSYS_BASE && size == SZ_4M && n == 1);
+    assert(mapped == !assigned && !lent && addr == CPUSYS_BASE && size == SZ_4M && n == 1);
     assert(dst->perm == 7 && dst->vmid == (assigned ? 3 : 50));
     assert(*src == BIT_ULL(assigned ? 50 : 3));
     if (step == (assigned ? RESTORE : ASSIGN)) return -EIO;
@@ -1103,7 +1108,7 @@ static int qcom_scm_assign_mem(u64 addr, size_t size, u64 *src, struct qcom_scm_
 }
 static int lend(struct gunyah_rm_mem_parcel *p)
 {
-    assert(assigned && !lent && p->n_acl_entries == 1 && p->n_mem_entries == 1);
+    assert(mapped && assigned && !lent && p->n_acl_entries == 1 && p->n_mem_entries == 1);
     assert(p->acl_entries->vmid == 50 && p->acl_entries->perms == 7);
     assert(p->mem_entries->phys_addr == CPUSYS_BASE && p->mem_entries->size == SZ_4M);
     assert(region[0x3fb000] == 0x5a && !region[SZ_4M-1] && !region[0x300000]);
@@ -1118,11 +1123,11 @@ static int lend(struct gunyah_rm_mem_parcel *p)
 #define gunyah_rm_vm_configure(r,v,a,h,o,l,x,y) (assert(lent && (h)==123 && (v)==50 && (a)==1 && \
     (o)==0x3fb000 && (l)==16500 && !(x) && !(y)), step==CONFIGURE ? -EIO : (configured=1,requested=step==LATE_CONFIG, \
     guest_state=step==CONFIG_FAIL_EVENT ? GUEST_FAILED : guest_state,step==BAD_CONFIG ? -EPROTO : 0))
-#define gunyah_rm_vm_authenticate(r,v,n,a) (assert(configured && (n)==1 && (a)->param==35 && \
-    !(a)->param_type), step==AUTH ? -EACCES : (authenticated=1, \
+#define gunyah_rm_vm_authenticate(r,v,n,a) (assert(mapped && configured && (n)==1 && (a)->param==35 && \
+    !(a)->param_type), step==AUTH ? -EACCES : step==AUTH_REJECT ? -EINVAL : (authenticated=1, \
     guest_state=step==AUTH_FAIL_EVENT ? GUEST_FAILED : guest_state,0))
-#define gunyah_rm_vm_init(r,v) (assert(authenticated && guest_state == WAIT_READY), step==INIT ? -EIO : 0)
-#define gunyah_rm_vm_reset(r,v) (assert(configured && guest_state == WAIT_RESET), step==RESET ? -EIO : 0)
+#define gunyah_rm_vm_init(r,v) (assert(!mapped && authenticated && guest_state == WAIT_READY), step==INIT ? -EIO : 0)
+#define gunyah_rm_vm_reset(r,v) (assert(configured && guest_state == WAIT_RESET), step==AUTH_REJECT ? -EOPNOTSUPP : step==RESET ? -EIO : 0)
 #define wait_for_completion_timeout(c,t) (guest_state=step==FAILED ? WAIT_RESET : RESET_OK, step!=TIMEOUT)
 #define gunyah_rm_mem_reclaim(r,p) (assert(lent && (!configured || guest_state == RESET_OK)), \
     step==RECLAIM ? -EIO : (lent=0,0))
@@ -1142,8 +1147,13 @@ int main(void)
         assert(authenticated == (step == OK || step >= AUTH_FAIL_EVENT));
         if (step == CONFIG_FAIL_EVENT || step == AUTH_FAIL_EVENT)
             assert(rc == -EIO && guest_state == GUEST_FAILED);
+        if (step == AUTH_REJECT) assert(rc == -EINVAL);
         if (step == BAD_LEND || step == BAD_CONFIG) assert(rc == -EPROTO);
         rc = release_rm_guest(&image);
+        if (step == AUTH_REJECT) {
+            assert(rc == -EOPNOTSUPP && assigned && lent && configured && !authenticated);
+            continue;
+        }
         if (step == BAD_LEND) {
             assert(rc == -EPROTO && assigned && lent && !configured && !authenticated);
             continue;
@@ -1374,8 +1384,16 @@ static int gunyah_rm_get_log(struct gunyah_rm *rm, int id, u64 *addr, u64 *size)
 }
 static u32 data[1024];
 static int mapped;
-#define ioremap(a,n) (assert((a) == 0x809ff000 && (n) == sizeof(data)), mapped++, data)
-#define iounmap(p) (assert((p) == data && mapped == 1), mapped--)
+static u32 desc[2];
+static void *ioremap(u64 addr, u32 size)
+{
+    assert(!mapped);
+    mapped++;
+    if (addr == 0x146aab30 && size == 8) return desc;
+    assert((addr == 0x809ff000 || addr == 0x827ff000) && size == sizeof(data));
+    return data;
+}
+#define iounmap(p) (assert(((p) == data || (p) == desc) && mapped == 1), mapped--)
 #define readl(p) (*(u32 *)(p))
 static void memcpy_fromio(void *dst, const void *p, size_t n)
 {
@@ -1474,6 +1492,78 @@ int main(void)
     assert(!strcmp(classify_ring(other, sizeof(other)-1), "unrelated"));
     char stale[] = "VM_AUTH_IMAGE: from:3 vmid:50 pil_auth failed VM_AUTH_IMAGE: from:3 vmid:49";
     assert(!strcmp(classify_ring(stale, sizeof(stale)-1), "unrelated"));
+
+    /* A separate OS4 IMEM descriptor points at a wrap-counted hyp log. */
+    assert(!fdt_del_node(outer, n));
+    int soc = fdt_add_subnode(outer, 0, "soc");
+    n = fdt_add_subnode(outer, soc, "tz-log@146AA720");
+    fdt32_t reg[] = {cpu_to_fdt32(0x146aa720), cpu_to_fdt32(0x3000)};
+    assert(!fdt_setprop_string(outer, n, "compatible", "qcom,tz-log"));
+    assert(!fdt_setprop(outer, n, "reg", reg, sizeof(reg)));
+    assert(!fdt_setprop_empty(outer, n, "qcom,hyplog-enabled"));
+    assert(!fdt_setprop_u32(outer, n, "hyplog-address-offset", 0x410));
+    assert(!fdt_setprop_u32(outer, n, "hyplog-size-offset", 0x418));
+    vermeer_guest_log_init(outer, inner);
+    assert(!hyp_log_enabled);
+    assert(!fdt_setprop_u32(outer, n, "hyplog-size-offset", 0x414));
+    vermeer_guest_log_init(outer, inner);
+    assert(hyp_log_enabled && hyp_reserved && !tz_reserved);
+#define HYP_END(s) assert(!strcmp(vermeer_hyp_log_end(), s) && !mapped)
+    desc[0] = 0x827ff000;
+    desc[1] = sizeof(data);
+    vermeer_hyp_log_begin();
+    HYP_END("outside");
+    int tz = fdt_add_subnode(outer, fdt_path_offset(outer, "/reserved-memory"), "tz_stat_region@82700000");
+    int ti = fdt_add_subnode(inner, fdt_path_offset(inner, "/reserved-memory"), "tz-stat-region@82700000");
+    fdt32_t tr[] = {0, cpu_to_fdt32(0x82700000), 0, cpu_to_fdt32(0x100000)};
+    assert(!fdt_setprop(outer, tz, "reg", tr, sizeof(tr)));
+    assert(!fdt_setprop(inner, ti, "reg", tr, sizeof(tr)));
+    assert(!fdt_setprop_empty(inner, ti, "no-map"));
+    vermeer_guest_log_init(outer, inner);
+    assert(!tz_reserved);
+    assert(!fdt_setprop_empty(outer, tz, "no-map"));
+    vermeer_guest_log_init(outer, inner);
+    assert(tz_reserved);
+    desc[1]++;
+    vermeer_hyp_log_begin();
+    HYP_END("outside");
+    desc[1]--;
+    data[2] = 12;
+    vermeer_hyp_log_begin();
+    HYP_END("header");
+    data[2] = sizeof(data) - 128;
+    data[3] = 128 << 16;
+    vermeer_hyp_log_begin();
+    HYP_END("header");
+    char *ring = (char *)data + data[2];
+    const char fail[] = "bridge create metadata_phys failed";
+    for (u32 pos = 0; pos < 128; pos++) {
+        memset(ring, 0, 128);
+        data[3] = (pos << 16) | 65535;
+        vermeer_hyp_log_begin();
+        for (u32 j = 0; j < sizeof(fail); j++) ring[(pos+j)%128] = fail[j];
+        u32 end = pos + sizeof(fail);
+        data[3] = ((end % 128) << 16) | (end < 128 ? 65535 : 0);
+        HYP_END("metadata_bridge");
+        vermeer_hyp_log_begin();
+        HYP_END("quiet");
+    }
+    data[3] = 0;
+    vermeer_hyp_log_begin();
+    data[3] = 2;
+    HYP_END("busy");
+    vermeer_hyp_log_begin();
+    data[3] = 128 << 16;
+    HYP_END("busy");
+    data[3] = 10 << 16;
+    vermeer_hyp_log_begin();
+    data[3] = 9 << 16;
+    HYP_END("busy");
+    data[3] = 0;
+    vermeer_hyp_log_begin();
+    strcpy(ring, "TZ_PIL_AUTH_RESET_ID: smc-ret");
+    data[3] = strlen(ring) << 16;
+    HYP_END("pil_auth");
 }
 ''', fdt=True)
 
@@ -1559,10 +1649,15 @@ int main(void)
     current = &other;
     vermeer_guest_reply(0x5600000b, 0, 0);
     current = &worker;
+    shm_bridge_rc = 0;
+    mem_prot_rc = 7;
+    hyp_log = "image_bridge";
     guest_cleanup("reset");
     vermeer_guest_reply(0x56000006, 0xffffffff, 0);
     boot_status_show(NULL, NULL, buf);
     assert(strstr(buf, "mdt_offset=3fb000 mdt_size=16500 rpc=5600000a rm_error=00000008 reply_size=0"));
+    assert(strstr(buf, "hyp_log=image_bridge"));
+    assert(strstr(buf, "shm_bridge_rc=0 mem_prot_rc=7"));
     assert(strstr(buf, "cleanup=reset cleanup_rpc=56000006 cleanup_error=ffffffff cleanup_size=0 readback=match"));
     vm_event(NULL, 1, &msg);
     assert(!completions && vm_status == -1);

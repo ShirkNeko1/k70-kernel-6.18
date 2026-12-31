@@ -29,8 +29,8 @@ if snapshot=$(cat "$guest" 2>/dev/null) && [ -n "$snapshot" ]; then
     printf '%s\n' "$snapshot" | awk '
         NR == 1 {
             for (i = 1; i <= NF; i++) {
-                if ($i ~ /^(stage|cleanup|event_stage|readback|auth_log|rm_log)=[a-z0-9_]+$/ ||
-                    $i ~ /^(done|rc|vm_status|os_status|app_status|writer_timeout|shutdown_rc|dealloc_rc|query_rc|query_vm|query_os|query_app)=-?[0-9]+$/ ||
+                if ($i ~ /^(stage|cleanup|event_stage|readback|auth_log|rm_log|hyp_log)=[a-z0-9_]+$/ ||
+                    $i ~ /^(done|rc|vm_status|os_status|app_status|writer_timeout|shutdown_rc|dealloc_rc|query_rc|query_vm|query_os|query_app|shm_bridge_rc|mem_prot_rc)=-?[0-9]+$/ ||
                     $i ~ /^(rpc|rm_error|cleanup_rpc|cleanup_error)=[0-9a-f]+$/) {
                     split($i, pair, "=")
                     field[pair[1]] = pair[2]

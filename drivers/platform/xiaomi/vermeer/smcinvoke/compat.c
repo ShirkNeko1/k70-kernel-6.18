@@ -14,7 +14,11 @@
 #include <linux/dma-mapping.h>
 #include <linux/errno.h>
 #include <linux/firmware/qcom/qcom_scm.h>
+#include <linux/firmware/qcom/qcom_tzmem.h>
 #include <linux/genalloc.h>
+#include <linux/mutex.h>
+#include <linux/of.h>
+#include <linux/refcount.h>
 #include <linux/gfp.h>
 #include <linux/kernel.h>
 #include <linux/mm.h>
@@ -30,68 +34,96 @@
 #include "compat/linux/mem-buf.h"
 #include "smcinvoke_object.h"
 
-static struct device *smcinvoke_dma_dev;
+/* The default cached pool stays registered for the life of the system.
+ * Never put the fixed guest image or its PIL metadata into this pool.
+ */
 static struct gen_pool *smcinvoke_shm_pool;
-static void *smcinvoke_pool_vaddr;
-static phys_addr_t smcinvoke_pool_paddr;
-static size_t smcinvoke_pool_size;
+static u64 pool_handle;
+static int bridge_rc = -ENODATA;
+static int protection_rc = -ENODATA;
 
-void smcinvoke_compat_set_device(struct device *dev)
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+void smcinvoke_bridge_status(int *bridge, int *protection)
 {
-	size_t sizes[] = { SZ_4M, SZ_2M, SZ_1M };
-	unsigned long va = 0;
-	size_t sz = 0;
+	int rc = smp_load_acquire(&bridge_rc);
+
+	WRITE_ONCE(*bridge, rc);
+	WRITE_ONCE(*protection, rc ? -ENODATA : READ_ONCE(protection_rc));
+}
+#endif
+
+static int register_default_pool(phys_addr_t addr, size_t size)
+{
+	int ret;
+
+	if (!qcom_tzmem_shm_bridge_enabled()) {
+		smp_store_release(&bridge_rc, -EOPNOTSUPP);
+		return 0;
+	}
+
+	ret = qcom_tzmem_shm_bridge_create(addr, size, &pool_handle);
+	if (!ret) {
+		/* OS4 treats the service result as diagnostic, even on failure. */
+		WRITE_ONCE(protection_rc, qcom_scm_mem_protection_init());
+		pr_info("K70SHM: registered pool, memory protection rc=%d\n",
+			protection_rc);
+	}
+	smp_store_release(&bridge_rc, ret);
+	return ret > 0 ? -EIO : ret;
+}
+
+int smcinvoke_compat_init(struct device *dev)
+{
+	static DEFINE_MUTEX(pool_lock);
+	static const size_t sizes[] = { SZ_4M, SZ_2M, SZ_1M };
+	struct gen_pool *pool;
+	unsigned long va;
+	phys_addr_t pa;
+	size_t sz;
 	int i, ret;
 
-	smcinvoke_dma_dev = dev;
+	if (!of_machine_is_compatible("xiaomi,vermeer"))
+		return -ENODEV;
+	guard(mutex)(&pool_lock);
 	if (smcinvoke_shm_pool)
-		return;
+		return 0;
 
 	for (i = 0; i < ARRAY_SIZE(sizes); i++) {
-		unsigned int order = get_order(sizes[i]);
-
+		sz = sizes[i];
 		va = __get_free_pages(GFP_KERNEL | __GFP_COMP | __GFP_ZERO |
-				      GFP_DMA32, order);
+				      GFP_DMA32, get_order(sz));
 		if (!va)
 			va = __get_free_pages(GFP_KERNEL | __GFP_COMP |
-					      __GFP_ZERO, order);
-		if (va) {
-			sz = sizes[i];
+					      __GFP_ZERO, get_order(sz));
+		if (va)
 			break;
-		}
 	}
-	if (!va) {
-		pr_err("K70SHM: failed to alloc cached pool\n");
-		return;
-	}
+	if (!va)
+		return -ENOMEM;
 
-	smcinvoke_shm_pool = gen_pool_create(PAGE_SHIFT, -1);
-	if (!smcinvoke_shm_pool) {
+	pool = gen_pool_create(PAGE_SHIFT, -1);
+	if (!pool) {
 		free_pages(va, get_order(sz));
-		pr_err("K70SHM: gen_pool_create failed\n");
-		return;
+		return -ENOMEM;
 	}
-	gen_pool_set_algo(smcinvoke_shm_pool, gen_pool_best_fit, NULL);
-
-	smcinvoke_pool_vaddr = (void *)va;
-	smcinvoke_pool_paddr = virt_to_phys(smcinvoke_pool_vaddr);
-	smcinvoke_pool_size = sz;
-
-	ret = gen_pool_add_virt(smcinvoke_shm_pool, va, smcinvoke_pool_paddr,
-				sz, -1);
+	gen_pool_set_algo(pool, gen_pool_best_fit, NULL);
+	pa = virt_to_phys((void *)va);
+	ret = gen_pool_add_virt(pool, va, pa, sz, -1);
+	if (!ret)
+		ret = register_default_pool(pa, sz);
 	if (ret) {
-		gen_pool_destroy(smcinvoke_shm_pool);
-		smcinvoke_shm_pool = NULL;
+		gen_pool_destroy(pool);
 		free_pages(va, get_order(sz));
-		smcinvoke_pool_vaddr = NULL;
-		smcinvoke_pool_paddr = 0;
-		smcinvoke_pool_size = 0;
-		pr_err("K70SHM: gen_pool_add_virt failed %d\n", ret);
-		return;
+		return dev_err_probe(dev, ret, "QTEE pool registration failed\n");
 	}
+	smcinvoke_shm_pool = pool;
+	return 0;
+}
 
-	pr_info("K70SHM: cached pool ready pa=%pa size=%zu\n",
-		&smcinvoke_pool_paddr, smcinvoke_pool_size);
+/* Keep the original exported ABI. The built-in probe checks the result. */
+void smcinvoke_compat_set_device(struct device *dev)
+{
+	smcinvoke_compat_init(dev);
 }
 EXPORT_SYMBOL_GPL(smcinvoke_compat_set_device);
 
@@ -144,14 +176,34 @@ int qcom_scm_invoke_callback_response(phys_addr_t out_buf,
 }
 EXPORT_SYMBOL_GPL(qcom_scm_invoke_callback_response);
 
+/* The same contiguous DMA-BUF may be imported by multiple objects. Share
+ * only identical HLOS/RW ranges and keep the last reference on delete failure.
+ */
+struct smcinvoke_bridge {
+	struct list_head node;
+	phys_addr_t addr;
+	size_t size;
+	u64 handle;
+	refcount_t refs;
+};
+
+static LIST_HEAD(bridges);
+static DEFINE_MUTEX(bridges_lock);
+
 bool qtee_shmbridge_is_enabled(void)
 {
-	return false;
+	return qcom_tzmem_shm_bridge_enabled();
 }
 EXPORT_SYMBOL_GPL(qtee_shmbridge_is_enabled);
 
 int32_t qtee_shmbridge_query(phys_addr_t paddr)
 {
+	struct smcinvoke_bridge *bridge;
+
+	guard(mutex)(&bridges_lock);
+	list_for_each_entry(bridge, &bridges, node)
+		if (bridge->addr == paddr)
+			return -EEXIST;
 	return 0;
 }
 EXPORT_SYMBOL_GPL(qtee_shmbridge_query);
@@ -160,71 +212,96 @@ int32_t qtee_shmbridge_register(phys_addr_t paddr, size_t size,
 		uint32_t *ns_vmid_list, uint32_t *ns_vm_perm_list,
 		uint32_t ns_vmid_num, uint32_t tz_perm, uint64_t *handle)
 {
+	struct smcinvoke_bridge *bridge;
+	int ret;
+
+	if (!qtee_shmbridge_is_enabled())
+		return -EOPNOTSUPP;
+	if (!paddr || !size || !IS_ALIGNED(paddr | size, PAGE_SIZE) ||
+	    paddr + size < paddr || !handle || !ns_vmid_list || !ns_vm_perm_list ||
+	    ns_vmid_num != 1 || ns_vmid_list[0] != QCOM_SCM_VMID_HLOS ||
+	    ns_vm_perm_list[0] != QCOM_SCM_PERM_RW || tz_perm != QCOM_SCM_PERM_RW)
+		return -EINVAL;
+
+	guard(mutex)(&bridges_lock);
+	list_for_each_entry(bridge, &bridges, node) {
+		if (bridge->addr >= paddr + size || paddr >= bridge->addr + bridge->size)
+			continue;
+		if (bridge->addr != paddr || bridge->size != size)
+			return -EINVAL;
+		refcount_inc(&bridge->refs);
+		*handle = bridge->handle;
+		return 0;
+	}
+
+	bridge = kzalloc(sizeof(*bridge), GFP_KERNEL);
+	if (!bridge)
+		return -ENOMEM;
+	ret = qcom_tzmem_shm_bridge_create(paddr, size, &bridge->handle);
+	if (ret) {
+		kfree(bridge);
+		return ret > 0 ? -EIO : ret;
+	}
+	bridge->addr = paddr;
+	bridge->size = size;
+	refcount_set(&bridge->refs, 1);
+	list_add(&bridge->node, &bridges);
+	*handle = bridge->handle;
 	return 0;
 }
 EXPORT_SYMBOL_GPL(qtee_shmbridge_register);
 
 int32_t qtee_shmbridge_deregister(uint64_t handle)
 {
-	return 0;
+	struct smcinvoke_bridge *bridge;
+	int ret;
+
+	guard(mutex)(&bridges_lock);
+	list_for_each_entry(bridge, &bridges, node) {
+		if (bridge->handle != handle)
+			continue;
+		if (refcount_dec_not_one(&bridge->refs))
+			return 0;
+		ret = qcom_scm_shm_bridge_delete(handle);
+		if (ret)
+			return ret;
+		list_del(&bridge->node);
+		kfree(bridge);
+		return 0;
+	}
+	return -ENOENT;
 }
 EXPORT_SYMBOL_GPL(qtee_shmbridge_deregister);
 
 int32_t qtee_shmbridge_allocate_shm(size_t size, struct qtee_shm *shm)
 {
 	size_t aligned;
-	unsigned long va = 0;
-	phys_addr_t pa = 0;
+	unsigned long va;
 
-	if (!smcinvoke_dma_dev || !shm || !size)
+	if (!smcinvoke_shm_pool || !shm || !size || size > SIZE_MAX - (PAGE_SIZE - 1))
 		return -EINVAL;
 
 	aligned = PAGE_ALIGN(size);
-	if (smcinvoke_shm_pool) {
-		va = gen_pool_alloc(smcinvoke_shm_pool, aligned);
-		if (va) {
-			pa = gen_pool_virt_to_phys(smcinvoke_shm_pool, va);
-			memset((void *)va, 0, aligned);
-			shm->vaddr = (void *)va;
-			shm->paddr = pa;
-			shm->size = aligned;
-			shm->from_pool = true;
-			return 0;
-		}
-	}
-
-	va = __get_free_pages(GFP_KERNEL | __GFP_COMP | __GFP_ZERO | GFP_DMA32,
-			      get_order(aligned));
-	if (!va)
-		va = __get_free_pages(GFP_KERNEL | __GFP_COMP | __GFP_ZERO,
-				      get_order(aligned));
+	va = gen_pool_alloc(smcinvoke_shm_pool, aligned);
 	if (!va)
 		return -ENOMEM;
 
+	memset((void *)va, 0, aligned);
 	shm->vaddr = (void *)va;
-	shm->paddr = virt_to_phys(shm->vaddr);
+	shm->paddr = gen_pool_virt_to_phys(smcinvoke_shm_pool, va);
 	shm->size = aligned;
-	shm->from_pool = false;
+	shm->from_pool = true;
 	return 0;
 }
 EXPORT_SYMBOL_GPL(qtee_shmbridge_allocate_shm);
 
 void qtee_shmbridge_free_shm(struct qtee_shm *shm)
 {
-	if (shm && shm->vaddr) {
-		if (shm->from_pool && smcinvoke_shm_pool)
-			gen_pool_free(smcinvoke_shm_pool,
-				      (unsigned long)shm->vaddr, shm->size);
-		else
-			free_pages((unsigned long)shm->vaddr,
-				   get_order(shm->size));
-	}
-	if (shm) {
-		shm->vaddr = NULL;
-		shm->paddr = 0;
-		shm->size = 0;
-		shm->from_pool = false;
-	}
+	if (!shm || !shm->vaddr)
+		return;
+
+	gen_pool_free(smcinvoke_shm_pool, (unsigned long)shm->vaddr, shm->size);
+	*shm = (struct qtee_shm){};
 }
 EXPORT_SYMBOL_GPL(qtee_shmbridge_free_shm);
 

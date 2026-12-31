@@ -311,6 +311,7 @@ struct smcinvoke_mem_obj {
 	size_t p_addr_len;
 	struct list_head list;
 	uint64_t shmbridge_handle;
+	bool bridged;
 };
 
 static LIST_HEAD(g_bridge_postprocess);
@@ -319,20 +320,9 @@ DEFINE_MUTEX(bridge_postprocess_lock);
 static LIST_HEAD(g_object_postprocess);
 DEFINE_MUTEX(object_postprocess_lock);
 
-struct bridge_deregister {
-	uint64_t shmbridge_handle;
-	struct dma_buf *dmabuf_to_free;
-};
-
 struct object_release {
 	uint32_t tzhandle;
 	uint32_t context_type;
-};
-
-
-struct smcinvoke_shmbridge_deregister_pending_list {
-	struct list_head list;
-	struct bridge_deregister data;
 };
 
 struct smcinvoke_object_release_pending_list {
@@ -465,50 +455,58 @@ static uint32_t next_mem_map_obj_id_locked(void)
 	return g_last_mem_map_obj_id;
 }
 
+static void smcinvoke_unmap(struct smcinvoke_mem_obj *obj)
+{
+	if (obj->sgt)
+		dma_buf_unmap_attachment(obj->buf_attach, obj->sgt, DMA_BIDIRECTIONAL);
+	if (obj->buf_attach)
+		dma_buf_detach(obj->dma_buf, obj->buf_attach);
+	obj->sgt = NULL;
+	obj->buf_attach = NULL;
+	obj->p_addr = 0;
+	obj->p_addr_len = 0;
+}
+
+/* Keep the attachment pinned until SCM acknowledges the final deletion. */
+static int smcinvoke_drop_buffer(struct smcinvoke_mem_obj *obj)
+{
+	int ret;
+
+	if (obj->bridged) {
+		ret = qtee_shmbridge_deregister(obj->shmbridge_handle);
+		if (ret)
+			return ret;
+	}
+	smcinvoke_unmap(obj);
+	dma_buf_put(obj->dma_buf);
+	kfree(obj);
+	return 0;
+}
+
 static void smcinvoke_shmbridge_post_process(void)
 {
-	struct smcinvoke_shmbridge_deregister_pending_list *entry = NULL;
-	struct list_head *pos;
-	int ret = 0;
-	uint64_t handle = 0;
-	struct dma_buf *dmabuf_to_free = NULL;
+	struct smcinvoke_mem_obj *obj;
+	int ret, retry;
 
-	do {
+	while (!kthread_should_stop()) {
 		mutex_lock(&bridge_postprocess_lock);
-		if (list_empty(&g_bridge_postprocess)) {
-			mutex_unlock(&bridge_postprocess_lock);
-			break;
-		}
-		pos = g_bridge_postprocess.next;
-		entry = list_entry(pos,
-				struct smcinvoke_shmbridge_deregister_pending_list,
-				list);
-		if (entry) {
-			handle = entry->data.shmbridge_handle;
-			dmabuf_to_free = entry->data.dmabuf_to_free;
-		} else {
-			pr_err("entry is NULL, pos:%#llx\n", (uint64_t)pos);
-		}
-		list_del(pos);
-		kfree_sensitive(entry);
+		obj = list_first_entry_or_null(&g_bridge_postprocess,
+					       struct smcinvoke_mem_obj, list);
+		if (obj)
+			list_del(&obj->list);
 		mutex_unlock(&bridge_postprocess_lock);
+		if (!obj)
+			break;
 
-		if (entry) {
-			do {
-				ret = qtee_shmbridge_deregister(handle);
-				if (unlikely(ret)) {
-					smci_err_ratelimited("SHM failed: ret:%d ptr:%p h:%#llx\n",
-							ret,
-							dmabuf_to_free,
-							handle);
-				} else {
-					pr_debug("SHM deletion: Handle:%#llx\n",
-							handle);
-					dma_buf_put(dmabuf_to_free);
-				}
-			} while (-EBUSY == ret);
+		for (retry = 0; retry < SMCINVOKE_INTERFACE_MAX_RETRY; retry++) {
+			msleep(SMCINVOKE_INTERFACE_BUSY_WAIT_MS);
+			ret = smcinvoke_drop_buffer(obj);
+			if (ret != -EBUSY || kthread_should_stop())
+				break;
 		}
-	} while (1);
+		if (ret)
+			pr_err_ratelimited("SHM deletion failed (%d), retaining DMA-BUF\n", ret);
+	}
 }
 
 static int smcinvoke_release_tz_object(struct qtee_shm *in_shm, struct qtee_shm *out_shm,
@@ -658,6 +656,8 @@ static int smcinvoke_postprocess_kthread_func(void *data)
 			kthread_should_stop() ||
 			(atomic_read(&smcinvoke_wrk_trd->postprocess_kthread_state)
 			== POST_KT_WAKEUP));
+		/* Consume the wakeup before draining so concurrent additions persist. */
+		atomic_set(&smcinvoke_wrk_trd->postprocess_kthread_state, POST_KT_SLEEP);
 		switch (smcinvoke_wrk_trd->type) {
 		case SHMB_WORKER_THREAD:
 			pr_debug("kthread to %s postprocess is called %d\n",
@@ -685,11 +685,8 @@ static int smcinvoke_postprocess_kthread_func(void *data)
 		 * there is no point of putting the thread into sleep state again. All the
 		 * required post-processing will be taken care by object and shmbridge threads.
 		 */
-		if(smcinvoke_wrk_trd->type == ADCI_WORKER_THREAD) {
+		if (smcinvoke_wrk_trd->type == ADCI_WORKER_THREAD)
 			break;
-		  }
-		atomic_set(&smcinvoke_wrk_trd->postprocess_kthread_state,
-			POST_KT_SLEEP);
 	}
 	pr_warn("kthread(worker_thread) processed, worker_thread type is %d \n", smcinvoke_wrk_trd->type);
 
@@ -748,43 +745,21 @@ static void smcinvoke_destroy_kthreads(void)
 	}
 }
 
-static inline void free_mem_obj_locked(struct smcinvoke_mem_obj *mem_obj)
+static void free_mem_obj_locked(struct smcinvoke_mem_obj *mem_obj)
 {
-	int ret = 0;
-	struct dma_buf *dmabuf_to_free = mem_obj->dma_buf;
-	uint64_t shmbridge_handle = mem_obj->shmbridge_handle;
-	struct smcinvoke_shmbridge_deregister_pending_list *entry = NULL;
+	int ret;
 
 	list_del(&mem_obj->list);
-	kfree(mem_obj);
-	mem_obj = NULL;
 	mutex_unlock(&g_smcinvoke_lock);
-
-	if (shmbridge_handle)
-		ret = qtee_shmbridge_deregister(shmbridge_handle);
-	if (ret) {
-		pr_err("Error:%d delete bridge failed leaking memory %p\n",
-				ret, dmabuf_to_free);
-		if (ret == -EBUSY) {
-			pr_err("EBUSY: we postpone it %p\n",
-					dmabuf_to_free);
-			entry = kzalloc(sizeof(*entry), GFP_KERNEL);
-			if (entry) {
-				entry->data.shmbridge_handle = shmbridge_handle;
-				entry->data.dmabuf_to_free = dmabuf_to_free;
-				mutex_lock(&bridge_postprocess_lock);
-				list_add_tail(&entry->list, &g_bridge_postprocess);
-				mutex_unlock(&bridge_postprocess_lock);
-				pr_debug("SHMBridge list: added a Handle:%#llx\n",
-						shmbridge_handle);
-				__wakeup_postprocess_kthread(
-						&smcinvoke[SHMB_WORKER_THREAD]);
-			}
-		}
-	} else {
-		dma_buf_put(dmabuf_to_free);
+	ret = smcinvoke_drop_buffer(mem_obj);
+	if (ret == -EBUSY) {
+		mutex_lock(&bridge_postprocess_lock);
+		list_add_tail(&mem_obj->list, &g_bridge_postprocess);
+		mutex_unlock(&bridge_postprocess_lock);
+		__wakeup_postprocess_kthread(&smcinvoke[SHMB_WORKER_THREAD]);
+	} else if (ret) {
+		pr_err_ratelimited("SHM deletion failed (%d), retaining DMA-BUF\n", ret);
 	}
-
 	mutex_lock(&g_smcinvoke_lock);
 }
 
@@ -807,13 +782,9 @@ static void del_mem_map_obj_locked(struct kref *kref)
 	struct smcinvoke_mem_obj *mem_obj = container_of(kref,
 			struct smcinvoke_mem_obj, mem_map_obj_ref_cnt);
 
-	mem_obj->p_addr_len = 0;
-	mem_obj->p_addr = 0;
-	if (mem_obj->sgt)
-		dma_buf_unmap_attachment(mem_obj->buf_attach,
-				mem_obj->sgt, DMA_BIDIRECTIONAL);
-	if (mem_obj->buf_attach)
-		dma_buf_detach(mem_obj->dma_buf, mem_obj->buf_attach);
+	mem_obj->mem_map_obj_id = 0;
+	if (!mem_obj->bridged)
+		smcinvoke_unmap(mem_obj);
 
 	/*
 	 * mem_regn obj and mem_map obj are held into mem_obj structure which
@@ -1196,10 +1167,13 @@ static int get_uhandle_from_tzhandle(int32_t tzhandle, int32_t srvr_id,
 		if (mem_obj != NULL) {
 			int fd;
 
+			/* The new fd takes its own reference, independent of the bridge. */
+			get_dma_buf(mem_obj->dma_buf);
 			fd = dma_buf_fd(mem_obj->dma_buf, O_CLOEXEC);
-
-			if (fd < 0)
+			if (fd < 0) {
+				dma_buf_put(mem_obj->dma_buf);
 				goto exit_lock;
+			}
 			*uhandle = fd;
 			ret = 0;
 		}
@@ -1303,7 +1277,11 @@ static int32_t smcinvoke_map_mem_region(void *buf, size_t buf_len)
 		return OBJECT_ERROR_BADOBJ;
 	}
 
-	if (!mem_obj->p_addr) {
+	if (mem_obj->bridged && !kref_read(&mem_obj->mem_map_obj_ref_cnt)) {
+		/* Reuse the pinned mapping until the region is also released. */
+		kref_init(&mem_obj->mem_map_obj_ref_cnt);
+		mem_obj->mem_map_obj_id = next_mem_map_obj_id_locked();
+	} else if (!mem_obj->p_addr) {
 		kref_init(&mem_obj->mem_map_obj_ref_cnt);
 		buf_attach = dma_buf_attach(mem_obj->dma_buf,
 				&smcinvoke_pdev->dev);
@@ -1324,7 +1302,9 @@ static int32_t smcinvoke_map_mem_region(void *buf, size_t buf_len)
 		mem_obj->sgt = sgt;
 
 		/* contiguous only => nents=1 */
-		if (sgt->nents != 1) {
+		if (sgt->nents != 1 || (qtee_shmbridge_is_enabled() &&
+		    (sgt->orig_nents != 1 || sg_dma_address(sgt->sgl) != sg_phys(sgt->sgl) ||
+		     sg_dma_len(sgt->sgl) != sgt->sgl->length))) {
 			ret = OBJECT_ERROR_INVALID;
 			pr_err("sg enries are not contigous, ret: %d\n", ret);
 			goto out;
@@ -1352,6 +1332,8 @@ static int32_t smcinvoke_map_mem_region(void *buf, size_t buf_len)
 		 * after decreasing the reference.
 		 */
 		mutex_lock(&g_smcinvoke_lock);
+		if (!ret)
+			mem_obj->bridged = qtee_shmbridge_is_enabled();
 		kref_put(&mem_obj->mem_map_obj_ref_cnt, del_mem_map_obj_locked);
 
 		if (ret) {
@@ -1367,6 +1349,10 @@ static int32_t smcinvoke_map_mem_region(void *buf, size_t buf_len)
 		}
 
 		mem_obj->mem_map_obj_id = next_mem_map_obj_id_locked();
+	} else if (!mem_obj->mem_map_obj_id) {
+		/* The first mapper dropped g_smcinvoke_lock to talk to SCM. */
+		mutex_unlock(&g_smcinvoke_lock);
+		return OBJECT_ERROR_BUSY;
 	} else {
 		kref_get(&mem_obj->mem_map_obj_ref_cnt);
 	}
@@ -2981,7 +2967,9 @@ static int smcinvoke_probe(struct platform_device *pdev)
 	if (!qcom_scm_is_available())
 		return -EPROBE_DEFER;
 
-	smcinvoke_compat_set_device(&pdev->dev);
+	rc = smcinvoke_compat_init(&pdev->dev);
+	if (rc)
+		return rc;
 	rc = dma_set_mask_and_coherent(&pdev->dev, DMA_BIT_MASK(64));
 	if (rc) {
 		pr_err("dma_set_mask_and_coherent failed %d\n", rc);

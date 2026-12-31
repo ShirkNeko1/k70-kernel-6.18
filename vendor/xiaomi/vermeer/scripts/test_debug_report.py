@@ -32,10 +32,12 @@ logcat() { :; }
     def test_auth_error_survives_cleanup(self):
         out = self.report('stage=auth done=1 rc=-22 vm_status=8 rpc=5600000a '
                           'rm_error=00000008 cleanup=reset cleanup_error=ffffffff '
-                          'readback=match query_vm=8 extra=private')
+                          'readback=match hyp_log=metadata_bridge query_vm=8 shm_bridge_rc=0 mem_prot_rc=7 extra=private')
         self.assertIn('qvirtmgr=running qcrosvm=not_visible', out)
         self.assertIn('guest_boot=auth_validation_failed', out)
         self.assertIn('cleanup_error=ffffffff', out)
+        self.assertIn('hyp_log=metadata_bridge', out)
+        self.assertIn('shm_bridge_rc=0 mem_prot_rc=7', out)
         self.assertNotIn('private', out)
 
     def test_no_status(self):

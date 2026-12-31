@@ -26,7 +26,7 @@ objects=(
     drivers/pmdomain/core.o drivers/clk/clk.o drivers/clk/qcom/gdsc.o
     drivers/pmdomain/qcom/rpmhpd.o drivers/soc/qcom/rpmh.o drivers/soc/qcom/rpmh-rsc.o drivers/soc/qcom/qcom_stats.o
     drivers/soc/qcom/smp2p.o
-    drivers/thermal/thermal_core.o drivers/firmware/qcom/qcom_scm.o
+    drivers/thermal/thermal_core.o drivers/firmware/qcom/{qcom_scm,qcom_tzmem}.o
     drivers/interconnect/debugfs-client.o drivers/interconnect/core.o
     drivers/clk/qcom/{gcc,dispcc,gpucc}-sm8550.o
     drivers/cpufreq/freq_table.o

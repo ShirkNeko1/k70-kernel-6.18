@@ -20,6 +20,7 @@
 #include "../../../virt/gunyah/rsc_mgr.h"
 #include "guest_log.h"
 #include "cpusys_device.h"
+#include "smcinvoke/smcinvoke_compat.h"
 
 #define CPUSYS_BASE	0x80a00000
 #define CPUSYS_VMID	0x32
@@ -46,6 +47,7 @@ static atomic_t guest_state = ATOMIC_INIT(DISARMED);
 static const char *phase = "idle";
 static int vm_status = -1, os_status = -1, app_status = -1;
 static const char *event_phase = "none";
+static int shm_bridge_rc = -ENODATA, mem_prot_rc = -ENODATA;
 static int shutdown_rc = -ENODATA, dealloc_rc = -ENODATA;
 static bool finished, writer_timeout;
 static struct task_struct *guest_worker;
@@ -53,6 +55,7 @@ static const char *cleanup_phase;
 static size_t metadata_offset, metadata_size;
 static const char *readback = "none";
 static const char *auth_log = "none";
+static const char *hyp_log = "none";
 static const char *rm_log = "none";
 static int query_rc = -ENODATA, query_vm = -1, query_os = -1, query_app = -1;
 
@@ -129,8 +132,8 @@ static ssize_t boot_status_show(struct kobject *kobj, struct kobj_attribute *att
 	return sysfs_emit(buf, "stage=%s done=%d rc=%d vm_status=%d writer_timeout=%d rm_log=%s "
 			  "event_stage=%s os_status=%d app_status=%d shutdown_rc=%d dealloc_rc=%d "
 			  "mdt_offset=%zx mdt_size=%zu rpc=%08x rm_error=%08x reply_size=%zu "
-			  "cleanup=%s cleanup_rpc=%08x cleanup_error=%08x cleanup_size=%zu readback=%s auth_log=%s "
-			  "query_rc=%d query_vm=%d query_os=%d query_app=%d\n",
+			  "cleanup=%s cleanup_rpc=%08x cleanup_error=%08x cleanup_size=%zu readback=%s auth_log=%s hyp_log=%s "
+			  "query_rc=%d query_vm=%d query_os=%d query_app=%d shm_bridge_rc=%d mem_prot_rc=%d\n",
 			  READ_ONCE(phase), ended, ended ? result : -EINPROGRESS,
 			  READ_ONCE(vm_status), READ_ONCE(writer_timeout), READ_ONCE(rm_log),
 			  READ_ONCE(event_phase), READ_ONCE(os_status), READ_ONCE(app_status),
@@ -140,8 +143,9 @@ static ssize_t boot_status_show(struct kobject *kobj, struct kobj_attribute *att
 			  READ_ONCE(boot_reply.size), cleanup ?: "none",
 			  READ_ONCE(cleanup_reply.id), READ_ONCE(cleanup_reply.error),
 			  READ_ONCE(cleanup_reply.size), READ_ONCE(readback),
-			  READ_ONCE(auth_log), status, READ_ONCE(query_vm),
-			  READ_ONCE(query_os), READ_ONCE(query_app));
+			  READ_ONCE(auth_log), READ_ONCE(hyp_log), status, READ_ONCE(query_vm),
+			  READ_ONCE(query_os), READ_ONCE(query_app),
+			  READ_ONCE(shm_bridge_rc), READ_ONCE(mem_prot_rc));
 }
 static struct kobj_attribute boot_status = __ATTR(boot_status, 0400, boot_status_show, NULL);
 #else
@@ -350,7 +354,7 @@ static const char *check_staged_image(const u8 *base, const u8 *metadata, size_t
 #endif
 
 static int stage_image(struct device *dev, const struct resource *res,
-		       size_t *offset, size_t *length)
+		       size_t *offset, size_t *length, void **mapping)
 {
 	const struct firmware *fw;
 	void *metadata, *base;
@@ -391,10 +395,12 @@ static int stage_image(struct device *dev, const struct resource *res,
 		mb();
 		WRITE_ONCE(readback, check_staged_image(base, metadata, *length));
 #endif
-		/* Publish WC writes before transferring ownership to the guest. */
-		wmb();
+		/* Complete WC accesses before the ownership transfer. */
+		mb();
+		*mapping = base;
+	} else {
+		memunmap(base);
 	}
-	memunmap(base);
 free_metadata:
 	kfree(metadata);
 release:
@@ -414,32 +420,21 @@ static int assign_image(struct guest_image *image, bool to_guest)
 	return qcom_scm_assign_mem(CPUSYS_BASE, SZ_4M, &image->owners, &dst, 1);
 }
 
-static int load_rm_guest(struct device *dev, struct guest_image *image)
+static int provide_image(struct guest_image *image, size_t offset, size_t length)
 {
 	struct gunyah_rm_vm_authenticate_param_entry auth = {
 		.param_type = GUNYAH_VM_AUTH_PARAM_PAS_ID,
 		.param = CPUSYS_PAS,
 	};
 	struct gunyah_rm_mem_parcel *parcel = &image->parcel;
-	struct resource res;
-	size_t offset, length;
 	int ret;
 
-	guest_phase("region");
-	if (!guest_region(&res))
-		return -ENODEV;
-	/* This legacy transport has no SCM platform hooks. Never assign twice. */
-	if (IS_ENABLED(CONFIG_GUNYAH_QCOM_PLATFORM))
-		return -EOPNOTSUPP;
-	ret = stage_image(dev, &res, &offset, &length);
-	if (ret)
-		return ret;
 	if (atomic_read(&requested) != PREPARING)
 		return -ECANCELED;
 
 	image->acl.vmid = cpu_to_le16(CPUSYS_VMID);
 	image->acl.perms = GUNYAH_RM_ACL_R | GUNYAH_RM_ACL_W | GUNYAH_RM_ACL_X;
-	image->mem.phys_addr = cpu_to_le64(res.start);
+	image->mem.phys_addr = cpu_to_le64(CPUSYS_BASE);
 	image->mem.size = cpu_to_le64(SZ_4M);
 	parcel->mem_type = GUNYAH_RM_MEM_TYPE_NORMAL;
 	parcel->mem_handle = GUNYAH_MEM_HANDLE_INVAL;
@@ -477,12 +472,43 @@ static int load_rm_guest(struct device *dev, struct guest_image *image)
 		return -EIO;
 	guest_phase("auth");
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	/* Snapshot the default QTEE bridge before RM attempts guest PIL. */
+	smcinvoke_bridge_status(&shm_bridge_rc, &mem_prot_rc);
 	vermeer_guest_log_begin();
+	vermeer_hyp_log_begin();
 #endif
 	ret = gunyah_rm_vm_authenticate(rm, CPUSYS_VMID, 1, &auth);
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	WRITE_ONCE(hyp_log, vermeer_hyp_log_end());
 	WRITE_ONCE(auth_log, vermeer_guest_log_end());
 #endif
+	return ret;
+}
+
+static int load_rm_guest(struct device *dev, struct guest_image *image)
+{
+	struct resource res;
+	size_t offset, length;
+	void *mapping;
+	int ret;
+
+	guest_phase("region");
+	if (!guest_region(&res))
+		return -ENODEV;
+	/* This legacy transport has no SCM platform hooks. Never assign twice. */
+	if (IS_ENABLED(CONFIG_GUNYAH_QCOM_PLATFORM))
+		return -EOPNOTSUPP;
+	ret = stage_image(dev, &res, &offset, &length, &mapping);
+	if (ret)
+		return ret;
+
+	/*
+	 * Match the OS4 secure loader's WC mapping lifetime through VM_AUTH_IMAGE.
+	 * Only this worker holds the mapping. Never dereference it after assign,
+	 * even on error. Unmapping does not reclaim the parcel or change owners.
+	 */
+	ret = provide_image(image, offset, length);
+	memunmap(mapping);
 	if (ret)
 		return ret;
 	if (atomic_read(&requested) != PREPARING)

@@ -76,6 +76,15 @@ static void qcom_tzmem_cleanup_area(struct qcom_tzmem_area *area)
 
 static bool qcom_tzmem_using_shm_bridge;
 
+/* A successful create can also mean that firmware lacks bridge support.
+ * External pools must distinguish that fallback before publishing buffers.
+ */
+bool qcom_tzmem_shm_bridge_enabled(void)
+{
+	return qcom_tzmem_using_shm_bridge;
+}
+EXPORT_SYMBOL_GPL(qcom_tzmem_shm_bridge_enabled);
+
 /* List of machines that are known to not support SHM bridge correctly. */
 static const char *const qcom_tzmem_blacklist[] = {
 	"qcom,sc7180", /* hang in rmtfs memory assignment */
@@ -186,7 +195,15 @@ static void qcom_tzmem_cleanup_area(struct qcom_tzmem_area *area)
 {
 	u64 *handle = area->priv;
 
-	qcom_tzmem_shm_bridge_delete(*handle);
+	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) && qcom_tzmem_using_shm_bridge) {
+		/* A failed delete leaves firmware access live. Pin those pages. */
+		if (qcom_scm_shm_bridge_delete(*handle)) {
+			dev_err_ratelimited(qcom_tzmem_dev, "SHM deletion failed, retaining area\n");
+			area->vaddr = NULL;
+		}
+	} else {
+		qcom_tzmem_shm_bridge_delete(*handle);
+	}
 	kfree(handle);
 }
 
@@ -219,8 +236,11 @@ static int qcom_tzmem_pool_add_memory(struct qcom_tzmem_pool *pool,
 	ret = gen_pool_add_virt(pool->genpool, (unsigned long)area->vaddr,
 				(phys_addr_t)area->paddr, size, -1);
 	if (ret) {
-		dma_free_coherent(qcom_tzmem_dev, area->size,
-				  area->vaddr, area->paddr);
+		if (IS_ENABLED(CONFIG_XIAOMI_VERMEER))
+			qcom_tzmem_cleanup_area(area);
+		if (area->vaddr)
+			dma_free_coherent(qcom_tzmem_dev, area->size,
+					  area->vaddr, area->paddr);
 		return ret;
 	}
 
@@ -328,8 +348,9 @@ void qcom_tzmem_pool_free(struct qcom_tzmem_pool *pool)
 	list_for_each_entry_safe(area, next, &pool->areas, list) {
 		list_del(&area->list);
 		qcom_tzmem_cleanup_area(area);
-		dma_free_coherent(qcom_tzmem_dev, area->size,
-				  area->vaddr, area->paddr);
+		if (area->vaddr)
+			dma_free_coherent(qcom_tzmem_dev, area->size,
+					  area->vaddr, area->paddr);
 		kfree(area);
 	}
 
@@ -377,6 +398,11 @@ static bool qcom_tzmem_try_grow_pool(struct qcom_tzmem_pool *pool,
 				     size_t requested, gfp_t gfp)
 {
 	size_t current_size = gen_pool_size(pool->genpool);
+
+	/* Registering a fresh area requires a sleeping SCM call. */
+	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) && qcom_tzmem_shm_bridge_enabled() &&
+	    !gfpflags_allow_blocking(gfp))
+		return false;
 
 	if (pool->max_size && (current_size + requested) > pool->max_size)
 		return false;

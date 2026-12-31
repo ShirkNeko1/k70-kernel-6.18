@@ -5,4 +5,5 @@ config QCOM_SMCINVOKE
 	help
 	  Qualcomm SMC Invoke driver, providing /dev/smcinvoke for the
 	  vendor qseecom service.  This port uses the mainline QTEE SCM
-	  entry points and coherent DMA instead of qtee_shmbridge.
+	  entry points and a cached QTEE pool registered with
+	  firmware when the SHM bridge is enabled.
