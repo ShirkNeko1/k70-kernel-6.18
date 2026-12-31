@@ -4,6 +4,14 @@
 
 这里按 Git 历史从新到旧索引修改过根目录中文指南的提交。日期取自提交作者。排查时先搜索错误原文或组件名，再用提交号查看当时的文档和实现。旧命令、默认值和实机结果只适用于相应版本。
 
+## `25437d52b86b` · 恢复后置 4K/30 HDR10+ 录像的 P010 管线
+
+`f17d64fe6061` 将 OS4.0.2.0.XNKCNXM 选择器中 4K HDR10+ 的 IPE1:p9 → memcpy:p6 链接从 UBWCTP10（12）改为 P010（22）。`95c121856a51` 移除 ODM 绑定，构建和回读仍处理覆盖层副本。原厂链接把压缩布局的内容复制到线性 P010 编码输入，影响录像成片。用户反馈预览正常，4K/30 HDR10+ 回放绿色花屏，1080p/30、1080p/60 正常。
+
+本次 B 槽 `opencl1` 内核搭配临时 `opencl2` 库，实机核对相机提供服务映射的是原厂选择器，覆盖层已含修复版。临时只读绑定并重启相机提供服务后，核对 ODM 路径与覆盖层的 SHA-256 及进程映射的 inode 一致。恢复按原厂长度、摘要和 SELinux 标签校验的绑定。新增内核映像检查，`opencl2` 与 `initfix1` 两个旧内核均因缺少挂载路径被检出。
+
+基于 `e07c6e1bf11f` 及本轮相机修改构建 `6.18.70-android17-6-4k-vermeer-hdr4k1` 调试版，沿用 `opencl2` 适配库。主机 403 项测试、关板 74 个对象、`verify-boot`、`verify-modules` 和 AnyKernel3 载荷回读通过。覆盖层中选择器与手机临时绑定版逐字节一致，和原厂文件仅在偏移 `0x965e8` 相差一字节。整包启动与新录视频回放尚待复测。
+
 ## 未提交 · 修复 OS4.0.2.0 `sys.boot_completed=1` 阶段 7 条 init 明确失败
 
 - 实机只读核对（国行 `OS4.0.2.0.XNKCNXM`、B 槽、`6.18.70-android17-6-4k-vermeer-selinuxfix3`，`vermeer-boot-100..106.log`）确认 7 项来源与现状：
@@ -13,6 +21,22 @@
   - `start vendor.diagcommd`（`/vendor/bin/diagcommd` 为 `u:object_r:vendor_file:s0` 且无域转换，`late_start` 与 `sys.boot_completed=1` 各失败一次）：原厂 `vendor_file_contexts` 与 `vendor_sepolicy.cil` 均未定义 `vendor_diag` 转换规则，且 `diagcommd` 仅经 DIAG 与 `/dev/smcinvoke` 暴露 `IDiagFuseService_secbootToolGetInfo`（当前 6.18 亦无 `/dev/diag`）。在 `overlay.py` 新增 `disable_diagcommd()`（校验原厂 `diagcommd.rc` SHA-256 且确认原厂策略无标签与转换后生成 `os402-diagcommd.rc`），并在 `mount.c` 的 `vermeer_route_b_binds` 绑定覆盖，不放宽 SELinux、不复制原厂二进制。
 - 同步在 `verify_boot.py` 增补上述 4 类覆写校验，在 `test_rom_layout.py` 增补 3 组主机单元测试。
 - 主机验证（基于 `3a8c93e08ca3` 工作树，含同目录未提交的 OpenCL 修改）：`git diff --check` 与 `make -f build.mk check-vermeer`（402 项通过，1 项跳过；182 项配置覆盖及 ACK 基线校验）通过；使用同版 OS4.0.2.0 输入（`USERDATA_FSCOMPRESS=1`、`rom-inputs` 符号链接含 `init.miui.ext.rc` 与 `perfservice.rc`）完成 `out/initfix1-debug-sukisu`（`6.18.70-android17-6-4k-vermeer-initfix1`，开启调试、启动日志、KASAN 与 SukiSU）全量构建、`verify-boot`、`verify-modules`（180 个 SELinux 标签、7 个 WLAN 模块 / 1103 项 CRC、22 个 EROFS 模块 / 3044 项 CRC）及覆盖层回读校验（32,772,096 字节，四份 `.rc` 属主、权限、标签与内容均符合预期）。本次未改动公共内核对象，未执行 `check-board-off`；随包 SukiSU 沿用 `--skip-ksu-symbol-check`；尚未刷机，待授权后实机复测 `sys.boot_completed=1` init 错误与 OpenCL 改动回归。
+
+## `c0077794f5ed` · 修复 `opencl1` 切换录像时相机提供服务崩溃
+
+OS4.0.2.0.XNKCNXM、B 槽、`6.18.70-android17-6-4k-vermeer-opencl1`，实机核对 OpenCL 适配库与构建哈希一致。四次切换录像均先由 CHIGPU 获取平台返回 -1001，随后 `InternalZSLYuv2Jpeg_com.qti.node.gpu1_cam0` 创建失败。CamX 在 `CNodeImpl::Destroy()` 清理未完成初始化的节点时对空互斥锁调用 `pthread_mutex_lock`，相机提供服务收到 SIGSEGV。
+
+覆盖层的两个 CHI 适配库在 CPU 上处理请求，创建节点仍由它们加载的 `/vendor/lib64/com.qti.node.gpu.stock.so` 和 `/vendor/lib64/com.mi.node.gpu3rd.stock.so` 完成。`opencl2` 仅将这两个完整路径加入原有 MFSR 初始化例外，仍拒绝向缺失的 GPU 提交未识别的内核。临时只读绑定新版 OpenCL 库并重启相机提供服务后，用户确认预览正常，录像模式 `0xa2 / 0x8004` 已返回首帧，观察期内提供服务未再次退出。未录制或刷机，整包启动、录制文件和视频快照待验证。
+
+沿用 `opencl1` 已核验的调试内核和 DDK 模块重新打包，`uname -r` 保持不变。对比两版 `boot.img`、`init_boot-sukisu.img` 的 SHA-256 均相同，EROFS 逐项比较只有 `lib64/libOpenCL.so` 改变。回读库的 SHA-256 为 `07461ab454956370d918dad24cdfce8557d164eca2ac756856e74c473483c9ba`，与实机临时验证版一致。独立源码 399 项测试通过。QEMU 加载回读库和模拟后端，三个例外与普通调用交替查询时，普通调用仍返回零平台、零设备。
+
+## `c0077794f5ed` · Route-B 无 KGSL 时阻止 OpenCL 枚举伪 GPU
+
+`3855de47ca1b` 为两份 ArcSoft MFSR 程序提供 CPU 处理，`2dddf0bca5e8` 恢复原厂分派锁和事件约定。`5e7192f4e466` 只对五个相机库拦截设备查询和按类型创建上下文。其他调用方、无法识别的调用方及平台查询仍可进入 `libCB.so`，由 `libgsl.so` 返回不执行计算的 Adreno 设备。
+
+OS4.0.2.0 适配库在缺少 `/dev/kgsl-3d0` 时默认阻止平台、ICD 和设备枚举、扩展查询及两种上下文创建。仅为原厂 ODM 路径下的 MFSR 调用保留初始化，并拒绝把未识别的计算任务发给空跑后端。主机直接加载前后两版共享库，使用相同的模拟 `libCB.so`，平台和 GPU 数量从各 1 变为各 0，修复后枚举未加载后端。
+
+以 `3a8c93e08ca3` 加本次 OpenCL 修改核验 OS4.0.2.0.XNKCNXM 的 `opencl1` 调试版。独立源码 `check-vermeer` 399 项、`verify-boot`、`verify-modules` 和 AnyKernel3 载荷回读通过。QEMU 使用主机兼容库和模拟后端加载 EROFS 中的 ARM64 产物，同一进程中普通调用、模拟原厂路径的 MFSR 调用、再次普通调用依次报告 0、1、0 个平台。AWB、去模糊和 RAW 降噪等调用方对初始化失败的处理，以及 MFSR 的实机加载路径和成片质量仍待复测。
 
 ## `f6624fda5271`、`8918ecde63eb` · D4 后 RSC 交接、PDC 镜像及恢复通知
 

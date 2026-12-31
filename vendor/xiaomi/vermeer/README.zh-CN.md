@@ -211,11 +211,23 @@ OS4.0.2.0.XNKCNXM 的相机覆盖层保留 `numPCRsBeforeStreamOn=1` 和 `enable
 
 后置 HDR10+ 4K/30 使用的 P010 分配请求仅允许精确 usage `0x10000040430322` 走线性布局，其他格式和受保护缓冲区仍沿用原厂路径。该白名单由 `allocator-service` 的输入与输出 SHA-256 约束，播放所用的 P010 另按下文的两项用途检查。预览 LDC 在输入缓存后按三条横向 stripe 并行处理不小于 640×480 的帧，小帧保留单线程路径，主机测试覆盖均匀大帧和双平面步幅。
 
+后置 4K/30 HDR10+ 的 `Video4kEIS3PreviewEIS2OfflineWithHdr10plus` 管线在 IPE1 到 memcpy 的第 19 号链接上使用线性 P010，使复制格式与编码器输入一致。构建时校验 `com.qti.chiusecaseselector.so` 修改前后的 SHA-256，启动时仅在原厂文件大小、哈希和 SELinux 标签匹配时绑定至 `/odm/lib64/com.qti.chiusecaseselector.so`。有同版选择器输入时，`verify-boot` 核对覆盖层内容及内核中的源路径、目标路径和原厂摘要。
+
+若预览正常而新录视频绿色花屏，在已授权的调试机上用 `adb shell sha256sum /odm/lib64/com.qti.chiusecaseselector.so /vendor/vm-system/lib64/com.qti.chiusecaseselector.so` 核对两处均为 `bbcd6ef7e2679d1862a5b66dba94b2295d5ea55db8c722477cfb5e7ccff94aa1`，并检查相机提供服务的挂载和库映射。后置 1× 依次新录 4K/30 HDR10+、1080p/30 和 1080p/60，检查回放颜色、拖动和音画同步。已按错误布局编码的文件不会随更新修复。
+
 复测时固定光照、取景和倍率，对比开机首次进入拍照、切换录像再回拍照、再次打开相机三次的首帧延迟、前五秒最大帧间隔、`dumpsys media.camera` 帧方差与丢帧以及相机提供程序线程的 CPU 占用。仅 OS4.0.2.0.XNKCNXM 的覆盖层安装 `hal/camera/ldc.c` 构建的 `libalLDC.so` 和 `libalAILDC.so`，在 ODM 挂载后核对标签并绑定到 `/odm/lib64`。两个库分别实现该版预览节点和照片插件使用的缓冲区接口。CPU 先缓存输入，再按传感器裁切范围和 3280×2464 超广角实拍直线拟合的径向曲线，对亮度和交错色度双线性重采样。仅支持等尺寸双平面输入输出，保留插件的开关和调用时机。校正针对镜头几何，未实现原厂 AI 人脸及主体形变补偿。
 
 `verify-boot` 将两个库与本轮编译结果逐字节比较。同一版本的 `camera.xiaomi.so` 在构建时检查输入与输出 SHA-256，保留应用请求的录像防抖参数。小尺寸录像的兼容路径在会话参数 `com.xiaomi.sessionparams.EnableVideoHDR` 非零时保留原始 `0x8004` 模式，其他会话继续按帧率选择模式。校验还会检查 HAL 哈希与本轮 QC2 库。实机检查 0.6× 横竖屏预览、成片四边直线及颜色，切换 1× 和防畸变开关后复测，并检查首次与再次启动的预览帧间隔。
 
-OS4.0.2.0 保留原厂 `CameraMode::canDoSr()` 变焦判断与 ArcSoft 多帧超分插件（`libarcsoft_mf_superresolution.so`）。在无 `/dev/kgsl-3d0` 的 Route-B 内核上，原厂 `libOpenCL.so` 经 `libCB.so`/`libgsl.so` 退化为 stub-GPU 模式，所有 OpenCL kernel 静默空操作并输出全零 Y 平面，而 CPU 侧 UV 正常，导致 1.4× 及以上超分成片极暗且发紫；同时 ArcSoft 先通过 `libvndksupport.so` 加载 `libOpenCL.so`，并在无 GPU 设备时直接返回初始化失败。覆盖层编译并绑定同名 `/vendor/lib64/libOpenCL.so` 适配层（沿用 `libSNPE.so` 的 `same_process_hal_file` 标签）：转发到 `libCB.so` 时沿用该版原厂分派层的全局锁约定，三个内核参数设置接口直接转发，仅对两个校验大小和 SHA-256 精确匹配的 OS4.0.2.0 ArcSoft MFSR 二进制在 CPU 侧执行 Y 平面金字塔去噪、细节融合与上采样。`verify-boot` 会与本轮编译产物逐字节比对。实机需对比 1.3×、1.4×、2×、5×、10× 的成片亮度、色彩、细节、Y/UV 对齐与处理时间，并复测 HDR、夜景及连拍。
+#### OS4.0.2.0 的 OpenCL 枚举和 ArcSoft 超分
+
+覆盖层将适配库绑定到 `/vendor/lib64/libOpenCL.so`，沿用 `libSNPE.so` 的 `same_process_hal_file` 标签。`verify-boot` 将覆盖层中的库与本轮编译产物逐字节比较。能探测到 `/dev/kgsl-3d0` 时，枚举和上下文创建沿用原厂 `libCB.so` 路径。
+
+在无 KGSL 的 Route-B 上，用普通进程直接加载该库，预期 `clGetPlatformIDs` 和 `clIcdGetPlatformIDsKHR` 返回 `CL_PLATFORM_NOT_FOUND_KHR`（-1001）且平台数为 0。`clGetDeviceIDs` 返回 `CL_DEVICE_NOT_FOUND`（-1）且设备数为 0，`clCreateContext` 和 `clCreateContextFromType` 返回空指针及同一错误。若仍枚举到 Adreno，核对实际加载路径、库的 SHA-256 和启动日志中的 `bound OpenCL MFSR adapter rc=0`。直接调用 `libCB.so` 或 `libgsl.so` 不经过此适配层。
+
+无 KGSL 时，仅允许 `dladdr` 识别出的三个直接调用方初始化原厂运行时。ArcSoft 超分使用 `/odm/lib64/libarcsoft_mf_superresolution.so`。录像管线的 CPU 适配层仍需通过 `/vendor/lib64/com.qti.node.gpu.stock.so` 和 `/vendor/lib64/com.mi.node.gpu3rd.stock.so` 创建 CHI 节点。若切换录像时出现 `CHIGPU` 获取平台失败（-1001）和 `InternalZSLYuv2Jpeg` 节点创建失败，核查相机提供服务映射的这两份原厂库及 OpenCL 适配库。例外仅对直接调用生效，同进程的其他插件仍看不到伪 GPU。
+
+保留 `CameraMode::canDoSr()` 的变焦判断。只有大小和 SHA-256 匹配的两个 MFSR 程序使用 CPU 做 Y 平面金字塔去噪、细节融合与上采样。无 KGSL 时，未识别的 NDRange 提交返回 `CL_INVALID_OPERATION`。转发到 `libCB.so` 时沿用原厂分派层的全局锁约定，三个内核参数设置接口直接转发。实机需对比 1.3×、1.4×、2×、5×、10× 的成片亮度、色彩、细节、Y/UV 对齐与处理时间，并检查白平衡、去模糊、RAW 降噪、HDR、夜景及连拍，留意算法初始化失败、卡处理中和相机服务重启。
 
 OS4.0.2.0 的 `clCreateProgramWithSource` 通过专用入口适配 libCB 的七参数接口。CPU 超分命令同步等待显式前置事件，调用方请求完成事件时使用原厂队列的 marker。该事件的时间戳只反映 marker，不代表 CPU 算法耗时。回归时在原厂相机重复「录像 → 停止 → 拍照」至少五轮，分别记录切换到预览首帧、按快门到相册可打开原图的耗时。先在 5×、10× 连拍，再切回 1× 和 2×，覆盖拍完立即切回录像、连续拍照和重新打开相机。若出现长时间处理中，保留对应时段的相机服务和插件错误，注明时间、倍率、HDR 状态及是否仍能继续取景。有只读 ADB 授权时对照 `adb logcat -b crash -d` 和 `adb shell dumpsys media.camera` 的时间，检查是否出现 `CS_HAL_FRAME_ERROR` 和 `CS_HAL_PROVIDER_DEAD`。相机 ID 不能直接换算成拍摄倍率。
 
