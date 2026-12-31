@@ -4,6 +4,23 @@
 
 这里按 Git 历史从新到旧索引修改过根目录中文指南的提交。日期取自提交作者。排查时先搜索错误原文或组件名，再用提交号查看当时的文档和实现。旧命令、默认值和实机结果只适用于相应版本。
 
+## `38445e57e267` · `cdspfix2` 打通 CDSP FastRPC 并修复 `/vendor/lib/rfsa/adsp` 叠加层遮蔽
+
+- 根因与修复（`CONFIG_XIAOMI_VERMEER_ADSPRPC_COMPAT`，依赖 `QCOM_FASTRPC=y`，零 `vendor-overlay.erofs` 增量）：
+  - 原先相机启动报 `bitmlengine.cpp:83/88 domainsOpen() Open bitml domains failed twice with error 512`：原厂 `libcdsprpc.so` 硬编码 `/dev/adsprpc-smd{,-secure}` 及下游 `0xc0105201..0xc0385215` ioctl ABI，与主线 `drivers/misc/fastrpc.c` 不兼容，且 `mount.c` 禁用了 `vendor.qti.cdsprpc-service.rc`。
+  - 新增 `drivers/misc/fastrpc_vermeer_compat.h` 并在 `drivers/misc/fastrpc.c` 抽取 `*_kern` 复用函数与 CDSP `probe`/`remove` 最小挂钩（关闭板级选项时退化为空内联桩）。
+  - 新增 `drivers/platform/xiaomi/vermeer/adsprpc_compat_abi.h`、`adsprpc_compat.c` 及主机单测 `vendor/xiaomi/vermeer/scripts/test_adsprpc_compat.sh`（接入 `check-vermeer`），注册 `/dev/adsprpc-smd`（`0664`）与 `/dev/adsprpc-smd-secure`（`0644`），复用原厂 `libcdsprpc.so`、`cdsprpcd`、`ueventd.rc` 与 SELinux 标签，仅对接 CDSP（`domain == 3`，其余域返回 `-ENODEV`），惰性分配 `compute-cb` 会话，不跨阻塞 RPC 持 `fctx->lock`。修复 `filefd < 0` 归一化为 `0`、`filelen > 0 && filefd == 0` 的 `kvmalloc`+`copy_from_user` PAN 安全暂存、`INVOKE*`/`MEM_MAP` 属性位清零（避免下游 `NOVA=1` 误触发 `FASTRPC_ATTR_SECUREMAP=1`）、按值读取 `SETMODE` 以及 `MMAP`/`MEM_MAP` 的 `copy_to_user` 失败回滚；`mount.c` 在启用兼容桥时不再禁用 `vendor.qti.cdsprpc-service.rc`。
+  - 经 `cdspfix1` 实机排查发现两处额外根因并一并在 `cdspfix2` 修复：① `fstab.qcom` 在 `4.81s` 挂载 `/vendor/lib/rfsa/adsp` 后，`mount.c` 的 `vermeer_mount_route_b_hw_overlays()` 在 `4.82s` 挂载父目录 `/vendor/lib` 覆盖层，将 76 个 ODM 相机 DSP skel/模型文件完全遮蔽（`bitmlengine` 错误从 `512` 变为 `-2147482618` / `0x80000406`），现已在 `ovl32` 成功后重叠加 `/vendor/lib/rfsa/adsp`（`K70ROUTEB: ovl_adsp=0`，合并共 106 个文件）；② 加载大体积 skel（`libSnpeHtpV73Skel.so` 7.13 MB）时 `apps_mem_request_map64` 调用 `MMAP_64(flags=0x1000, fd>0, vaddrin!=0)` 触发主线 `adding user allocated pages is not supported`，现新增 `fastrpc_compat_mmap_fd()` 映射调用方 dma-buf 并发送 `FASTRPC_RMID_INIT_MMAP`，`fastrpc_compat_munmap()` 配对 `FASTRPC_RMID_INIT_MUNMAP` 释放。
+- 主机验证：
+  - `make -f build.mk check-vermeer` 通过 410 项单测（1 skipped，含 `adsprpc compat ABI test passed`）、184 项配置覆盖及 ACK 基线/20 个共享路径校验；`git diff --check` 通过。
+  - `check-board-off` 通过（75 个公共对象无 `vermeer_` 引用）；独立编译 `XIAOMI_VERMEER=n` 的 `drivers/misc/fastrpc.o` 通过（无 `vermeer`/`fastrpc_compat` 未定义符号）；普通版配置（关闭 `DEBUG`/`BOOT_LOG`/`KASAN`）编译 `fastrpc.o` 与 `adsprpc_compat.o` 通过（`cdspfix1` 已验）。
+  - 使用 `out/nodesfix1-erofs256-debug-sukisu/rom-inputs`（国行 `OS4.0.2.0.XNKCNXM` 校验缓存输入）、`USERDATA_FSCOMPRESS=1`、`VERMEER_DEBUG=1`、`VERMEER_BOOT_LOG=1`、`VERMEER_KASAN=1`、`LTO=thin` 及 SukiSU 构建 `out/cdspfix2-debug-sukisu`（`6.18.70-android17-6-4k-vermeer-cdspfix2`），改动文件零编译警告；`AnyKernel3-vermeer-debug-sukisu.zip` SHA-256 `760b70969661f56dbc17c3b35d3d3a623981f317a9ed5e4551be40290b3faf6e`，`Vendor EROFS` `30478336` 字节（`ram15` 剩余 `3076096` 字节）。`verify-boot` 与 `verify-modules` 通过（7 个 WLAN 模块 / 1103 CRC、22 个 EROFS 模块 / 3044 CRC、180 个 SELinux 标签，SukiSU 沿用 `--skip-ksu-symbol-check`）。
+- 实机验证（国行 `OS4.0.2.0.XNKCNXM`、B 槽）：
+  - 刷前在 `cvpfix2` 完成 B 槽三分区双读校验备份（`/root/vermeer-backups/os402-before-cdspfix1-b-20270101-030751/`）。`cdspfix2` 经 Recovery `VERMEER_DRY_RUN=1` 与正式刷入后独立回读哈希均一致（`boot_b` `7e74f8a4…`、`vendor_boot_b` `a46aadf1…`、`init_boot_b` `bf2fb28e…`）。
+  - 重启至 `sys.boot_completed=1`（`6.18.70-android17-6-4k-vermeer-cdspfix2`、`Enforcing`、`vold.has_compress=1`、`vendor.all.modules.ready=1`、24 个模块含 `kernelsu`）；`/dev/adsprpc-smd`（`0664`、`vendor_qdsp_device`）与 `/dev/adsprpc-smd-secure`（`0644`、`vendor_xdsp_device`）权限标签正常；`vendor.cdsprpcd` 与 `vendor.dspservice` 均 `running`；`K70ROUTEB: ovl_adsp=0`、`/vendor/lib/rfsa/adsp` 可见全部 106 个文件。
+  - 实测启动相机、快门拍照、切换录像 intent 与快门并强制停止：`vendor.qti.camera.provider-service_64` PID 保持 `1313` 无重启，`bitmlengine.cpp:(83|88|215)` 错误为 `0`，CDSP `remote_handle64_open` 成功打开 `libbitml_nsp_v2_skel.so`（1）、`libSnpeHtpV73Skel.so`（15）、`libdspqueue_rpc_skel.so`（15）与 `libmialgo_rfs_cdsp_skel.so`（1）。`dmesg` 无 `adding user allocated pages is not supported`、无 `fastrpc` 错误、无 `KASAN`/`Oops`/`BUG:`/`Call trace`；无 FastRPC/rfsa 相关 AVC denial，无新 tombstone。
+  - 非阻塞观察项：`libcdsprpc.so` 调用可选 `remote_session_control` request ID 2/11 返回 `0xe`/`0x14`，不影响上述 32 次句柄成功打开与相机运行；`cdspfix1` 调试时 `killall -9` 相机提供服务曾触发既有 `camera.ko`（`cam_mem_util_unmap`）的 `__file_ref_put_badval` 警告。长时相机/录像/待机表现待后续观察。
+
 ## `3c86c23b51f6` · `cvpfix2` 修复 `msm_cvp` 运行时报错与持久化/缓存资源未释放
 
 - 根因与修复（仅改动外部模块 `vendor/xiaomi/vermeer/modules/media/eva/msm/eva/`，未触碰公共内核对象）：
