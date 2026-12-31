@@ -1764,6 +1764,7 @@ hdd_suspend_wlan(void)
 	QDF_STATUS status;
 	struct hdd_adapter *adapter = NULL, *next_adapter = NULL;
 	struct wlan_hdd_link_info *link_info;
+	bool enable_offloads;
 
 	hdd_info("WLAN being suspended by OS");
 
@@ -1779,11 +1780,15 @@ hdd_suspend_wlan(void)
 
 	hdd_for_each_adapter_dev_held_safe(hdd_ctx, adapter, next_adapter,
 					   NET_DEV_HOLD_SUSPEND_WLAN) {
+		enable_offloads = false;
 		hdd_adapter_for_each_active_link_info(adapter, link_info) {
 			if (wlan_hdd_validate_vdev_id(link_info->vdev_id) ||
 			    !link_info->vdev ||
 			    !ucfg_pmo_is_vdev_connected(link_info->vdev))
 				continue;
+
+			if (link_info == adapter->deflink)
+				enable_offloads = true;
 
 			if (adapter->device_mode == QDF_STA_MODE)
 				status = hdd_enable_default_pkt_filters(
@@ -1793,7 +1798,8 @@ hdd_suspend_wlan(void)
 
 		}
 		/* Configure supported OffLoads */
-		hdd_enable_host_offloads(adapter, pmo_apps_suspend);
+		if (enable_offloads)
+			hdd_enable_host_offloads(adapter, pmo_apps_suspend);
 		hdd_adapter_dev_put_debug(adapter, NET_DEV_HOLD_SUSPEND_WLAN);
 	}
 

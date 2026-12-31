@@ -51,8 +51,12 @@ int vermeer_mhi_fast_suspend(struct mhi_controller *ctrl,
 
 	if (ret)
 		return ret;
-	if (saved->controller || fast_busy(ctrl))
+	if (saved->controller || fast_busy(ctrl)) {
+		pr_info("KiwiFast MHI early busy saved=%d pending=%d wake=%d\n",
+			!!saved->controller, atomic_read(&ctrl->pending_pkts),
+			atomic_read(&ctrl->dev_wake));
 		return -EBUSY;
+	}
 
 	/* Allow an opportunistic M2 transition, but never force the device. */
 	wait_event_timeout(ctrl->state_event,

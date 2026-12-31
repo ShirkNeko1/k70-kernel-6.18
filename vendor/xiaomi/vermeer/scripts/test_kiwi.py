@@ -1787,6 +1787,7 @@ static int transitions, probes, releases, fail;
 #define test_bit(b, p) (*(p) == (b))
 #define cnss_rc0_inaccessible(p) ((p)->blocked)
 #define cnss_rc0_ready(p) 1
+#define cnss_pr_info(...)
 #define cnss_rc0_mhi_window(p, v) ((p)->vermeer_mhi_waking = (v))
 struct vermeer_pcie_wake { int held; };
 static int vermeer_pcie_mhi_begin(struct pci_dev *dev, struct vermeer_pcie_wake *wake)

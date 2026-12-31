@@ -5803,13 +5803,30 @@ static int cnss_rc0_suspend_late(struct cnss_pci_data *priv)
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
 	if (priv->fast_id && (!test_bit(CNSS_MHI_SUSPEND, &priv->mhi_state) ||
 	    pm_suspend_target_state != PM_SUSPEND_TO_IDLE ||
-	    !device_may_wakeup(&pdev->dev) || !pdev->dev.power.wakeirq))
+	    !device_may_wakeup(&pdev->dev) || !pdev->dev.power.wakeirq)) {
+		cnss_pr_info("KiwiFast %u late busy suspended=%d target=%d wake=%d wakeirq=%d\n",
+			     priv->fast_id,
+			     !!test_bit(CNSS_MHI_SUSPEND, &priv->mhi_state),
+			     pm_suspend_target_state,
+			     device_may_wakeup(&pdev->dev),
+			     !!pdev->dev.power.wakeirq);
 		return -EBUSY;
+	}
 #endif
 	if (!test_bit(CNSS_MHI_SUSPEND, &priv->mhi_state))
 		return 0;
-	if (!cnss_rc0_m3_idle(priv))
+	if (!cnss_rc0_m3_idle(priv)) {
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+		struct mhi_controller *ctrl = priv->mhi_ctrl;
+
+		cnss_pr_info("KiwiFast %u late=m3_idle err=%d ready=%d state=%u pending=%d wake=%d\n",
+			     priv->fast_id, -EBUSY, cnss_rc0_ready(priv),
+			     ctrl ? READ_ONCE(ctrl->dev_state) : 0,
+			     ctrl ? atomic_read(&ctrl->pending_pkts) : -1,
+			     ctrl ? atomic_read(&ctrl->dev_wake) : -1);
+#endif
 		return -EBUSY;
+	}
 	if (pm_suspend_target_state != PM_SUSPEND_TO_IDLE ||
 	    !device_may_wakeup(&pdev->dev) || !pdev->dev.power.wakeirq)
 		return 0;
@@ -5879,11 +5896,25 @@ int cnss_pci_suspend_bus(struct cnss_pci_data *pci_priv)
 
 	if (pci_priv->vermeer_rc0) {
 		lockdep_assert_held(&pci_priv->bus_lock);
-		if (test_bit(CNSS_MHI_POWERING_OFF, &pci_priv->mhi_state))
+		if (test_bit(CNSS_MHI_POWERING_OFF, &pci_priv->mhi_state)) {
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+			cnss_pr_info("KiwiFast %u bus busy powering_off=1\n",
+				     pci_priv->fast_id);
+#endif
 			return -EBUSY;
+		}
 		if (cnss_rc0_inaccessible(pci_priv) || !cnss_rc0_ready(pci_priv) ||
-		    pci_priv->vermeer_l1_users || pci_priv->qmi_send_usage_count)
+		    pci_priv->vermeer_l1_users || pci_priv->qmi_send_usage_count) {
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+			cnss_pr_info("KiwiFast %u bus busy inacc=%d ready=%d l1=%u qmi=%u\n",
+				     pci_priv->fast_id,
+				     cnss_rc0_inaccessible(pci_priv),
+				     cnss_rc0_ready(pci_priv),
+				     pci_priv->vermeer_l1_users,
+				     pci_priv->qmi_send_usage_count);
+#endif
 			return -EBUSY;
+		}
 		ret = cnss_pci_set_mhi_state(pci_priv, CNSS_MHI_SUSPEND);
 		if (!ret)
 			cnss_rc0_mhi_window(pci_priv, false);
@@ -6372,6 +6403,8 @@ static int cnss_pci_suspend(struct device *dev)
 		 * or while the prior MHI transaction is still outstanding.
 		 */
 		if (ordinary || pci_priv->fast_saved.controller) {
+			cnss_pr_info("KiwiFast suspend busy ordinary=%d saved=%d\n",
+				     ordinary, !!pci_priv->fast_saved.controller);
 			ret = -EBUSY;
 			goto clear_flag;
 		}
@@ -6678,9 +6711,15 @@ static int cnss_pci_suspend_noirq(struct device *dev)
 	if (pci_priv->vermeer_m3_reported) {
 		if (!cnss_rc0_m3_idle(pci_priv)) {
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
-			pr_info("KiwiFast %u noirq=m3_idle err=%d suspended=%d\n",
+			struct mhi_controller *ctrl = pci_priv->mhi_ctrl;
+
+			pr_info("KiwiFast %u noirq=m3_idle err=%d suspended=%d ready=%d state=%u pending=%d wake=%d\n",
 				pci_priv->fast_id, -EBUSY,
-				!!test_bit(CNSS_MHI_SUSPEND, &pci_priv->mhi_state));
+				!!test_bit(CNSS_MHI_SUSPEND, &pci_priv->mhi_state),
+				cnss_rc0_ready(pci_priv),
+				ctrl ? READ_ONCE(ctrl->dev_state) : 0,
+				ctrl ? atomic_read(&ctrl->pending_pkts) : -1,
+				ctrl ? atomic_read(&ctrl->dev_wake) : -1);
 #endif
 			return -EBUSY;
 		}
