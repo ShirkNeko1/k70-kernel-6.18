@@ -422,8 +422,10 @@ struct dentry *msm_cvp_debugfs_init_core(struct msm_cvp_core *core,
 	snprintf(debugfs_name, MAX_DEBUGFS_NAME, "core%d", core->id);
 	dir = debugfs_create_dir(debugfs_name, parent);
 	if (IS_ERR_OR_NULL(dir)) {
+		dprintk(CVP_ERR,
+			"Failed to create debugfs %s for msm_cvp (%ld)\n",
+			debugfs_name, PTR_ERR(dir));
 		dir = NULL;
-		dprintk(CVP_ERR, "Failed to create debugfs for msm_cvp\n");
 		goto failed_create_dir;
 	}
 	if (!debugfs_create_file("info", 0444, dir, core, &core_info_fops)) {
@@ -564,6 +566,7 @@ static const struct file_operations inst_info_fops = {
 struct dentry *msm_cvp_debugfs_init_inst(struct msm_cvp_inst *inst,
 		struct dentry *parent)
 {
+	static atomic_t inst_dbg_id = ATOMIC_INIT(0);
 	struct dentry *dir = NULL, *info = NULL;
 	char debugfs_name[MAX_DEBUGFS_NAME];
 	struct cvp_core_inst_pair *idata = NULL;
@@ -572,7 +575,8 @@ struct dentry *msm_cvp_debugfs_init_inst(struct msm_cvp_inst *inst,
 		dprintk(CVP_ERR, "Invalid params, inst: %pK\n", inst);
 		goto exit;
 	}
-	snprintf(debugfs_name, MAX_DEBUGFS_NAME, "inst_%pK", inst);
+	snprintf(debugfs_name, MAX_DEBUGFS_NAME, "inst_%u",
+		(unsigned int)atomic_inc_return(&inst_dbg_id));
 
 	idata = kzalloc(sizeof(*idata), GFP_KERNEL);
 	if (!idata) {
@@ -585,15 +589,18 @@ struct dentry *msm_cvp_debugfs_init_inst(struct msm_cvp_inst *inst,
 
 	dir = debugfs_create_dir(debugfs_name, parent);
 	if (IS_ERR_OR_NULL(dir)) {
+		dprintk(CVP_ERR,
+			"Failed to create debugfs %s for msm_cvp (%ld)\n",
+			debugfs_name, PTR_ERR(dir));
 		dir = NULL;
-		dprintk(CVP_ERR, "Failed to create debugfs for msm_cvp\n");
 		goto failed_create_dir;
 	}
 
 	info = debugfs_create_file("info", 0444, dir,
 			idata, &inst_info_fops);
-	if (!info) {
-		dprintk(CVP_ERR, "debugfs_create_file: info fail\n");
+	if (IS_ERR_OR_NULL(info)) {
+		dprintk(CVP_ERR, "debugfs_create_file: info fail (%ld)\n",
+			PTR_ERR(info));
 		goto failed_create_file;
 	}
 

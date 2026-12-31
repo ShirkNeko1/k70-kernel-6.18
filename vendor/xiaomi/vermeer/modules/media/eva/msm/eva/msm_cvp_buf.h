@@ -138,6 +138,7 @@ struct cvp_internal_buf {
 	u32 offset;
 	u32 type;
 	u32 index;
+	u32 persist_refs;
 	u64 ktid;
 	enum buffer_owner ownership;
 	struct msm_cvp_smem *smem;
@@ -212,7 +213,7 @@ int msm_cvp_unmap_user_persist(struct msm_cvp_inst *inst,
 			unsigned int offset, unsigned int buf_num);
 int msm_cvp_map_user_persist(struct msm_cvp_inst *inst,
 			struct eva_kmd_hfi_packet *in_pkt,
-			unsigned int offset, unsigned int buf_num, uint32_t *fd_arr);
+			unsigned int offset, unsigned int buf_num, s32 *fd_arr);
 int msm_cvp_map_frame(struct msm_cvp_inst *inst,
 		struct eva_kmd_hfi_packet *in_pkt,
 		unsigned int offset, unsigned int buf_num);

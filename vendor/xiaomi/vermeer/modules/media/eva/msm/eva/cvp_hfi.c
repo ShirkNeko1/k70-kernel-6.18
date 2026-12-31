@@ -1008,21 +1008,22 @@ static inline int __boot_firmware(struct iris_hfi_device *device)
 	 * (s/w triggered) to fast (HW triggered) unless the h/w vote is
 	 * present. Since Iris isn't up yet, the GDSC will be off briefly.
 	 */
-	if (__enable_hw_power_collapse(device))
+	if (__enable_hw_power_collapse(device)) {
 		dprintk(CVP_ERR, "Failed to enabled inter-frame PC\n");
-
-	while (loop) {
-		reg_gdsc = __read_register(device, CVP_CC_MVS1_GDSCR);
-		if (reg_gdsc & 0x80000000) {
-			usleep_range(100, 200);
-			loop--;
-		} else {
-			break;
+	} else if (msm_cvp_fw_low_power_mode) {
+		while (loop) {
+			reg_gdsc = __read_register(device, CVP_CC_MVS1_GDSCR);
+			if (reg_gdsc & 0x80000000) {
+				usleep_range(100, 200);
+				loop--;
+			} else {
+				break;
+			}
 		}
-	}
 
-	if (!loop)
-		dprintk(CVP_ERR, "fail to power off CORE during resume\n");
+		if (!loop)
+			dprintk(CVP_ERR, "fail to power off CORE during resume\n");
+	}
 
 	ctrl_init_val = BIT(0);
 	__write_register(device, CVP_CTRL_INIT, ctrl_init_val);

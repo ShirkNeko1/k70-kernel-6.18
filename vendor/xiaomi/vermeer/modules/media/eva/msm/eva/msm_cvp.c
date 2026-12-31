@@ -225,7 +225,7 @@ static int msm_cvp_session_process_hfi(
 	bool is_config_pkt;
 	enum buf_map_type map_type = MAP_FRAME;
 	struct cvp_hfi_cmd_session_hdr *cmd_hdr;
-	uint32_t *fd_arr = NULL;
+	s32 *fd_arr = NULL;
 	struct cvp_buf_type *buf;
 	struct msm_cvp_core *core = NULL;
 
@@ -306,13 +306,13 @@ static int msm_cvp_session_process_hfi(
 	cmd_hdr->client_data.kdata = pkt_idx;
 
 	if (map_type == MAP_PERSIST) {
-		fd_arr = vmalloc(sizeof(uint32_t) * in_buf_num);
+		fd_arr = vmalloc(sizeof(*fd_arr) * in_buf_num);
 		if (!fd_arr) {
 			dprintk(CVP_ERR, "%s: fd array allocation failed\n", __func__);
 			rc = -ENOMEM;
 			goto exit;
 		} else {
-			memset((void *)fd_arr, -1, sizeof(uint32_t) * in_buf_num);
+			memset((void *)fd_arr, -1, sizeof(*fd_arr) * in_buf_num);
 		}
 		rc = msm_cvp_map_user_persist(inst, in_pkt, offset, buf_num, fd_arr);
 	}
@@ -333,6 +333,8 @@ static int msm_cvp_session_process_hfi(
 			if (map_type == MAP_FRAME) {
 				msm_cvp_unmap_frame(inst, cmd_hdr->client_data.kdata);
 			} else if (map_type == MAP_PERSIST) {
+				int unmap_rc;
+
 				offset = in_offset;
 				for (i = 0; i < in_buf_num; i++) {
 					// Update the in_pkt s.t iova is replaced back with fd
@@ -342,8 +344,12 @@ static int msm_cvp_session_process_hfi(
 						continue;
 					buf->fd = fd_arr[i];
 				}
-				rc = msm_cvp_unmap_user_persist(inst,
+				unmap_rc = msm_cvp_unmap_user_persist(inst,
 						in_pkt, in_offset, in_buf_num);
+				if (unmap_rc && unmap_rc != -EAGAIN)
+					dprintk(CVP_WARN,
+						"%s: rollback persist unmap failed: %d\n",
+						__func__, unmap_rc);
 			}
 		goto exit;
 	}
