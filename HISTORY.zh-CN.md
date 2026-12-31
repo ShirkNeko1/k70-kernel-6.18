@@ -4,6 +4,11 @@
 
 这里按 Git 历史从新到旧索引修改过根目录中文指南的提交。日期取自提交作者。排查时先搜索错误原文或组件名，再用提交号查看当时的文档和实现。旧命令、默认值和实机结果只适用于相应版本。
 
+## `5e8dfc1e8dca` · 为 vendor-overlay.erofs 腾出 ram15 余量
+
+- `nodesfix1` 的 32 MiB RAM 盘仅剩 768 KiB。含可选 SurfaceFlinger 库的覆盖层继续使用 Zstd 19 级，将物理压缩簇从 32 KiB 增至 256 KiB。生成阶段报告剩余字节数，超限时在替换产物前失败。
+- 使用相同国行 OS4.0.2.0 输入及原 `nodesfix1` 内核、HAL、DDK 模块重新打包。EROFS 从 32,768,000 降至 30,486,528 字节，余 3,067,904 字节。两版回读的 180 个条目内容及元数据一致。`check-vermeer`、`verify-boot` 和 `verify-modules` 通过。本次未做实机启动或 I/O 测试。
+
 ## 未提交 · 补齐 FastRPC CDSP 权限/标签与 N11 `max_brightness_clone`、`dynamic_fps`
 
 - 对照 OS4.0.2.0.XNKCNXM 的 `vendor.img`、`system_ext.img`、`odm.img` 及内核源码排查权限/标签与缺失节点清单：
