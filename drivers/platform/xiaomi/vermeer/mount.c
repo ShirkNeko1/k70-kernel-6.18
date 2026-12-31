@@ -188,6 +188,32 @@ static void vermeer_bind_pq_target(const char *target)
 			      "u:object_r:system_lib_file:s0", 14394552, stock);
 }
 
+static void vermeer_bind_system_ext_init(const char *root)
+{
+	static const u8 miui_ext[SHA256_DIGEST_SIZE] = {
+		0xe6, 0x42, 0x39, 0xa6, 0xc5, 0x9d, 0xae, 0x66,
+		0xb9, 0x0a, 0x73, 0xd1, 0x2a, 0xcc, 0x94, 0x2d,
+		0x0b, 0x85, 0x47, 0x97, 0x7e, 0xd3, 0x10, 0x9e,
+		0xf5, 0x07, 0x61, 0xad, 0xbc, 0x93, 0x3f, 0x71,
+	};
+	static const u8 perfservice[SHA256_DIGEST_SIZE] = {
+		0x58, 0xb5, 0x6e, 0xde, 0x84, 0x7e, 0x23, 0xaf,
+		0xa2, 0x0e, 0x09, 0x70, 0xff, 0x42, 0x1f, 0x1a,
+		0xb7, 0x29, 0xcf, 0xcc, 0xfd, 0x99, 0xb0, 0x16,
+		0x19, 0xa5, 0x8f, 0x4e, 0x4a, 0xe9, 0xf1, 0xa8,
+	};
+	bool prefixed = !strcmp(root, "/system/system_ext");
+
+	vermeer_bind_stock_file(VERMEER_FSTAB_MOUNT "/init.miui.ext.rc",
+				prefixed ? "/system/system_ext/etc/init/init.miui.ext.rc" :
+					   "/system_ext/etc/init/init.miui.ext.rc",
+				"u:object_r:system_file:s0", 20716, miui_ext);
+	vermeer_bind_stock_file(VERMEER_FSTAB_MOUNT "/perfservice.rc",
+				prefixed ? "/system/system_ext/etc/init/perfservice.rc" :
+					   "/system_ext/etc/init/perfservice.rc",
+				"u:object_r:system_file:s0", 525, perfservice);
+}
+
 static void vermeer_bind_hdr(void)
 {
 	static const u8 qnn[SHA256_DIGEST_SIZE] = {
@@ -269,6 +295,8 @@ struct vermeer_bind_entry {
 static const struct vermeer_bind_entry vermeer_route_b_binds[] = {
 	{ VERMEER_FSTAB_MOUNT "/os402-minidump.rc",
 	  "/vendor/etc/init/minidump.rc", false },
+	{ VERMEER_FSTAB_MOUNT "/os402-diagcommd.rc",
+	  "/vendor/etc/init/diagcommd.rc", false },
 	{ VERMEER_FSTAB_MOUNT "/os402-init.qti.kernel.rc",
 	  "/vendor/etc/init/hw/init.qti.kernel.rc", false },
 	{ VERMEER_FSTAB_MOUNT "/os402-init.target.rc",
@@ -652,7 +680,7 @@ void vermeer_mount_complete(const char *kernel_dev, const char *target,
 #endif
 		{
 			static bool vendor_mounted, gpu_probed;
-			static const char *odm_cit_rc, *sf_target;
+			static const char *odm_cit_rc, *system_ext_root;
 
 			if (!ret && !strcmp(target, "/vendor") &&
 			    kernel_type && !strcmp(kernel_type, "erofs")) {
@@ -681,15 +709,19 @@ void vermeer_mount_complete(const char *kernel_dev, const char *target,
 			if (!ret && kernel_type && !strcmp(kernel_type, "erofs") &&
 			    !(flags & (MS_BIND | MS_REMOUNT | MS_MOVE))) {
 				if (!strcmp(target, "/system_ext"))
-					sf_target = "/system_ext/lib64/libsurfaceflinger.so";
+					system_ext_root = "/system_ext";
 				else if (!strcmp(target, "/system/system_ext"))
-					sf_target = "/system/system_ext/lib64/libsurfaceflinger.so";
+					system_ext_root = "/system/system_ext";
 			}
-			if (vendor_mounted && sf_target) {
-				const char *dst = sf_target;
+			if (vendor_mounted && system_ext_root) {
+				const char *root = system_ext_root;
+				const char *sf = !strcmp(root, "/system/system_ext") ?
+					"/system/system_ext/lib64/libsurfaceflinger.so" :
+					"/system_ext/lib64/libsurfaceflinger.so";
 
-				sf_target = NULL;
-				vermeer_bind_pq_target(dst);
+				system_ext_root = NULL;
+				vermeer_bind_pq_target(sf);
+				vermeer_bind_system_ext_init(root);
 			}
 			if (vendor_mounted && odm_cit_rc && !gpu_probed) {
 				int d_ok, cam_ok = 0;

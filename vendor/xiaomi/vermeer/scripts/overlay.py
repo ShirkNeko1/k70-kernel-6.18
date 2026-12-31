@@ -368,6 +368,87 @@ def apply_mainline_sysfs_genfscon(policy_text):
     return policy_text.rstrip() + "\n\n; Mainline 6.18 power_supply and wakeup sysfs labels\n" + "\n".join(missing) + "\n"
 
 
+ANNO_WRITEBACK_BLOCK = (
+    "# MIUI ADD: Performance_MemoryEnhance\n"
+    "on property:sys.boot_completed=1\n"
+    "    write /dev/memcg/freeze-app/memory.anno_writeback_enable 1\n"
+    "    write /dev/memcg/protected-app/memory.anno_writeback_protected 1\n"
+    "    write /dev/memcg/protected-app/memory.anno_writeback_control 1\n"
+    "# END Performance_MemoryEnhance\n"
+)
+
+DIAGCOMMD_RC_PATH = "/etc/init/diagcommd.rc"
+DIAGCOMMD_RC_SHA256 = "7727fede082e735b7357c525ecbab1771ec8d55879b8e81a2386910b66297a06"
+DIAGCOMMD_DISABLED_RC = (
+    b"# Disabled on OS4.0.2.0: /vendor/bin/diagcommd lacks a file_contexts label\n"
+    b"# and SELinux domain transition in stock vendor policy.\n"
+)
+
+MIUI_EXT_RC = "init.miui.ext.rc"
+MIUI_EXT_RC_SHA256 = "e64239a6c59dae66b90a73d12acc942d0b8547977ed3109ef50761adbc933f71"
+MIUI_EXT_RC_SIZE = 20716
+MIUI_POST_BOOT_BLOCK = (
+    b"on property:sys.boot_completed=1\n"
+    b"    start miui-post-boot\n\n"
+)
+
+PERFSERVICE_RC = "perfservice.rc"
+PERFSERVICE_RC_SHA256 = "58b56ede847e23afa20e0970ff421f1ab729cfccfd99b01619a58f4e4ae9f1a8"
+PERFSERVICE_RC_SIZE = 525
+PERFSERVICE_SWAP_BLOCK = (
+    b"on property:ro.vendor.qti.per_boot_created=1\n"
+    b"    # Run swapon command to enable zram\n"
+    b"    swapon_all /vendor/etc/fstab.default\n\n"
+)
+
+
+def strip_anno_writeback(text):
+    """Drop Xiaomi 5.15 memcg anno_writeback writes absent from ACK 6.18."""
+    if ANNO_WRITEBACK_BLOCK not in text:
+        raise ValueError("Missing OS4 memcg anno_writeback block")
+    result = text.replace(ANNO_WRITEBACK_BLOCK + "\n", "", 1)
+    if result == text:
+        result = text.replace(ANNO_WRITEBACK_BLOCK, "", 1)
+    if "memory.anno_writeback_" in result:
+        raise ValueError("Unexpected extra memory.anno_writeback_ write")
+    return result
+
+
+def disable_diagcommd(rc, file_contexts, policy):
+    """Disable unlabeled OS4.0.2.0 diagcommd without relaxing SELinux."""
+    if hashlib.sha256(rc).hexdigest() != DIAGCOMMD_RC_SHA256:
+        raise ValueError("Unexpected OS4 diagcommd.rc")
+    if ("/vendor/bin/diagcommd" in file_contexts or
+            "typetransition init_33_0 vendor_diag_exec" in policy):
+        raise ValueError("OS4 vendor policy unexpectedly defines diagcommd transition")
+    return DIAGCOMMD_DISABLED_RC
+
+
+def fix_miui_ext_rc(data):
+    """Remove the dead start miui-post-boot trigger from OS4.0.2.0 system_ext."""
+    if len(data) != MIUI_EXT_RC_SIZE or hashlib.sha256(data).hexdigest() != MIUI_EXT_RC_SHA256:
+        raise ValueError("Unexpected OS4 system_ext init.miui.ext.rc")
+    if data.count(MIUI_POST_BOOT_BLOCK) != 1:
+        raise ValueError("Unexpected OS4 miui-post-boot trigger")
+    result = data.replace(MIUI_POST_BOOT_BLOCK, b"", 1)
+    if b"miui-post-boot" in result:
+        raise ValueError("Unexpected extra miui-post-boot reference")
+    return result
+
+
+def fix_perfservice_rc(data):
+    """Drop the nonexistent /vendor/etc/fstab.default swapon_all trigger."""
+    if (len(data) != PERFSERVICE_RC_SIZE or
+            hashlib.sha256(data).hexdigest() != PERFSERVICE_RC_SHA256):
+        raise ValueError("Unexpected OS4 system_ext perfservice.rc")
+    if data.count(PERFSERVICE_SWAP_BLOCK) != 1:
+        raise ValueError("Unexpected OS4 perfservice swapon_all trigger")
+    result = data.replace(PERFSERVICE_SWAP_BLOCK, b"", 1)
+    if b"fstab.default" in result or b"swapon_all" in result:
+        raise ValueError("Unexpected extra perfservice fstab.default reference")
+    return result
+
+
 def configure_os402(root, read, props):
     restore_ric(root, read)
     target = root / "os402-init.qti.kernel.rc"
@@ -379,6 +460,13 @@ def configure_os402(root, read, props):
     target = root / "os402-minidump.rc"
     subprocess.run(["cp", "-a", root / "mi_ric.rc", target], check=True)
     target.write_bytes(charger_monitor(read("/etc/init/minidump.rc")))
+    stock_fc = read("/etc/selinux/vendor_file_contexts").decode()
+    stock_cil = read("/etc/selinux/vendor_sepolicy.cil").decode()
+    target = root / "os402-diagcommd.rc"
+    subprocess.run(["cp", "-a", root / "mi_ric.rc", target], check=True)
+    target.write_bytes(disable_diagcommd(read(DIAGCOMMD_RC_PATH), stock_fc, stock_cil))
+    os.chown(target, 0, 0)
+    target.chmod(0o644)
     # Keep the official fingerprint, patch level, radio and recovery properties.
     # Only transplant the Vermeer graphics overrides and board-specific tail.
     target = root / "build.prop"
@@ -389,15 +477,14 @@ def configure_os402(root, read, props):
     policy = root / "vendor_sepolicy.cil"
     base = policy.read_text()
     board_rules = base[base.index("; Link lifecycle, address assignment"):]
-    stock = read("/etc/selinux/vendor_sepolicy.cil").decode()
-    policy.write_text(apply_mainline_sysfs_genfscon(stock + "\n" + board_rules))
+    policy.write_text(apply_mainline_sysfs_genfscon(stock_cil + "\n" + board_rules))
 
     for name, marker in (("vendor_file_contexts", "# Vermeer 6.18 Route-B Graphics Stack"),
                          ("vendor_service_contexts", "# Vermeer 6.18 Route-B AIMapper")):
         target = root / name
         base = target.read_text()
         extra = base[base.index(marker):]
-        stock = read("/etc/selinux/" + name).decode()
+        stock = stock_fc if name == "vendor_file_contexts" else read("/etc/selinux/" + name).decode()
         if name == "vendor_file_contexts":
             render = "/dev/dri/renderD128 "
             stock = "\n".join(line for line in stock.splitlines() if not line.startswith(render))
@@ -778,6 +865,8 @@ def patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix,
         if text.count(anchor) != 1:
             raise ValueError("Unsupported full APEX activation sequence")
         text = text.replace(anchor, anchor + hevc_mount + "\n")
+    if ANNO_WRITEBACK_BLOCK in text:
+        text = strip_anno_writeback(text)
     if iorap not in text:
         text += "\n" + iorap
     for block in (action, placement_action(), perf_ready_action(), boot_dexopt_actions()):
@@ -1069,6 +1158,20 @@ def main(out, aod, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2
                 subprocess.run(["cp", "-a", display, root / SF_NAME], check=True)
                 (root / SF_NAME).write_bytes(pq)
                 os.chown(root / SF_NAME, 0, 0)
+            for name, fixer, label in (
+                (MIUI_EXT_RC, fix_miui_ext_rc, "OS4 miui-post-boot init fix"),
+                (PERFSERVICE_RC, fix_perfservice_rc, "OS4 perfservice fstab.default fix"),
+            ):
+                source = vendor_image.with_name(name)
+                if source.is_file():
+                    target = root / name
+                    # Inherit system_file from hevc-init.rc to match system_ext/etc/init/*.rc.
+                    subprocess.run(["cp", "-a", root / "hevc-init.rc", target], check=True)
+                    target.write_bytes(fixer(source.read_bytes()))
+                    os.chown(target, 0, 0)
+                    target.chmod(0o644)
+                else:
+                    print(f"{label} omitted: no system_ext {name}", file=sys.stderr)
             install_aod(root, aod)
             sensor = root / AOD_SENSOR.lstrip("/")
             subprocess.run(["cp", "-a", root / "com.qti.node.gpu.so", sensor], check=True)

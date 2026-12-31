@@ -4,6 +4,16 @@
 
 这里按 Git 历史从新到旧索引修改过根目录中文指南的提交。日期取自提交作者。排查时先搜索错误原文或组件名，再用提交号查看当时的文档和实现。旧命令、默认值和实机结果只适用于相应版本。
 
+## 未提交 · 修复 OS4.0.2.0 `sys.boot_completed=1` 阶段 7 条 init 明确失败
+
+- 实机只读核对（国行 `OS4.0.2.0.XNKCNXM`、B 槽、`6.18.70-android17-6-4k-vermeer-selinuxfix3`，`vermeer-boot-100..106.log`）确认 7 项来源与现状：
+  - `/sys/devices/virtual/cvp/cvp/boot 1` `Out of memory` 已由 `922f57c23682` 修复：仅 `boot-100.log`（`mifsfix1`）复现，`boot-101.log` 至 `boot-106.log` 的 `early-boot` `init.qti.write.sh` 均返回 `0` 且 `sys.boot_completed=1` 阶段 `init.qcom.rc:559` 无失败记录。
+  - 3 条 `memory.anno_writeback_*` `Permission denied` 来自 `system-init.rc` 第 159–164 行（小米 5.15 memcg v1 私有接口，ACK 6.18 不存在，cgroupfs 拒绝 `O_CREAT`）：在 `vendor/xiaomi/vermeer/scripts/overlay.py` 新增 `strip_anno_writeback()` 于打包 `hevc-init.rc` 时移除该块，不在公共 `mm/memcontrol*` 伪造节点。
+  - `start miui-post-boot`（`service miui-post-boot not found`）来自原厂 `system_ext` 的 `/system_ext/etc/init/init.miui.ext.rc:362-363`（整机无对应服务定义）；`swapon_all /vendor/etc/fstab.default`（文件缺失）来自原厂 `/system_ext/etc/init/perfservice.rc:12-14`（原厂 `vendor.img` 无 `fstab.default`，实机 16 GiB LZ4 `zram0` 已由系统侧与 `/dev/block/loop48` 启用）：在 `overlay.py` 新增 SHA-256 与长度校验的 `fix_miui_ext_rc()` / `fix_perfservice_rc()`，在 `extract_rom.py` 新增 `cache_system_ext_rc()`，在 `images.mk` 补充依赖，并在 `drivers/platform/xiaomi/vermeer/mount.c` 扩展 `system_ext` 挂载钩子通过 `vermeer_bind_stock_file()`（校原文件大小、SHA-256 与 `u:object_r:system_file:s0` 标签）绑定。
+  - `start vendor.diagcommd`（`/vendor/bin/diagcommd` 为 `u:object_r:vendor_file:s0` 且无域转换，`late_start` 与 `sys.boot_completed=1` 各失败一次）：原厂 `vendor_file_contexts` 与 `vendor_sepolicy.cil` 均未定义 `vendor_diag` 转换规则，且 `diagcommd` 仅经 DIAG 与 `/dev/smcinvoke` 暴露 `IDiagFuseService_secbootToolGetInfo`（当前 6.18 亦无 `/dev/diag`）。在 `overlay.py` 新增 `disable_diagcommd()`（校验原厂 `diagcommd.rc` SHA-256 且确认原厂策略无标签与转换后生成 `os402-diagcommd.rc`），并在 `mount.c` 的 `vermeer_route_b_binds` 绑定覆盖，不放宽 SELinux、不复制原厂二进制。
+- 同步在 `verify_boot.py` 增补上述 4 类覆写校验，在 `test_rom_layout.py` 增补 3 组主机单元测试。
+- 主机验证（基于 `3a8c93e08ca3` 工作树，含同目录未提交的 OpenCL 修改）：`git diff --check` 与 `make -f build.mk check-vermeer`（402 项通过，1 项跳过；182 项配置覆盖及 ACK 基线校验）通过；使用同版 OS4.0.2.0 输入（`USERDATA_FSCOMPRESS=1`、`rom-inputs` 符号链接含 `init.miui.ext.rc` 与 `perfservice.rc`）完成 `out/initfix1-debug-sukisu`（`6.18.70-android17-6-4k-vermeer-initfix1`，开启调试、启动日志、KASAN 与 SukiSU）全量构建、`verify-boot`、`verify-modules`（180 个 SELinux 标签、7 个 WLAN 模块 / 1103 项 CRC、22 个 EROFS 模块 / 3044 项 CRC）及覆盖层回读校验（32,772,096 字节，四份 `.rc` 属主、权限、标签与内容均符合预期）。本次未改动公共内核对象，未执行 `check-board-off`；随包 SukiSU 沿用 `--skip-ksu-symbol-check`；尚未刷机，待授权后实机复测 `sys.boot_completed=1` init 错误与 OpenCL 改动回归。
+
 ## `f6624fda5271`、`8918ecde63eb` · D4 后 RSC 交接、PDC 镜像及恢复通知
 
 对照 MiCode 5.15 `7fad87dc178d` 的 rpmh-rsc、qcom-pdc、soc_sleep_stats 与 timerfd。APPS 走单通道 genpd，硬件通道切换状态不能判定本次执行。按原厂顺序在 GIC 设置类型前写入 SPI 镜像并回读，失败时恢复原类型。调试版核对 DRV2 睡眠与唤醒两组的全部使能位，若缺失则阻止本次不完整交接并让原路径重写。增加 XO 命令状态边沿和 PDC 映射检查，不清状态位。

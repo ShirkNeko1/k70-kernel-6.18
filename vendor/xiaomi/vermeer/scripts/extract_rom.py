@@ -15,6 +15,7 @@ from camera_compat import (OFFLINEPOSTPROC_LIB, QNN_LIB, STREAM_CONFIG,
                            use_sat_yuv_hdr)
 from hdr_recording import CHI_SELECTOR_LIB, patch_chi_selector_hdr, read_chi_selector
 from ota_payload import extract_payload
+from overlay import MIUI_EXT_RC, PERFSERVICE_RC, fix_miui_ext_rc, fix_perfservice_rc
 from pack_vendor_boot import unpack
 from prepare_init_boot import read_init_boot
 
@@ -161,6 +162,36 @@ def cache_hdr_input(rom, dest):
                 temp.replace(path)
 
 
+def cache_system_ext_rc(rom, dest):
+    metadata = rom.read('META-INF/com/android/metadata').splitlines()
+    if b'post-build-incremental=OS4.0.2.0.XNKCNXM' not in metadata:
+        return
+    items = (
+        (MIUI_EXT_RC, '/etc/init/' + MIUI_EXT_RC, fix_miui_ext_rc),
+        (PERFSERVICE_RC, '/etc/init/' + PERFSERVICE_RC, fix_perfservice_rc),
+    )
+    for name, _, fixer in items:
+        path = dest / name
+        if path.is_file():
+            fixer(path.read_bytes())
+    if all((dest / name).is_file() for name, _, _ in items):
+        return
+    with TemporaryDirectory(dir=dest.parent, prefix='.system_ext-') as tmp:
+        stage = Path(tmp)
+        with rom.open('payload.bin') as source:
+            extract_payload(source, stage, ('system_ext.img',))
+        image = stage / 'system_ext.img'
+        for name, entry, fixer in items:
+            path = dest / name
+            if path.exists():
+                continue
+            data = subprocess.check_output(['dump.erofs', '--cat', '--path=' + entry, image])
+            fixer(data)
+            temp = stage / name
+            temp.write_bytes(data)
+            temp.replace(path)
+
+
 def extract(archive, dest):
     with ZipFile(archive) as rom:
         members = {}
@@ -179,6 +210,7 @@ def extract(archive, dest):
                 raise ValueError(f'Inputs differ in {dest}. Use a separate OUT_DIR')
             if ota:
                 cache_hdr_input(rom, dest)
+                cache_system_ext_rc(rom, dest)
             print(f'Verified cached ROM inputs in {dest}')
             return
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -199,6 +231,7 @@ def extract(archive, dest):
                 (stage / 'system-init.rc').write_bytes(init)
                 system.unlink()
                 cache_hdr_input(rom, stage)
+                cache_system_ext_rc(rom, stage)
                 with (stage / 'vendor.img').open('rb') as image:
                     image.seek(1024)
                     if image.read(4) != b'\xe2\xe1\xf5\xe0':

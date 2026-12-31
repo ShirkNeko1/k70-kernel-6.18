@@ -28,12 +28,18 @@ from overlay import (
     AOD_SENSOR,
     CAMERA_EGL_FIXED_SHA256,
     ASSETS,
+    DIAGCOMMD_RC_PATH,
     DV_DECODER,
     PLAYBACK_LIBS,
     KALAMA_CODECS,
     MAINLINE_SYSFS_GENFSCON,
+    MIUI_EXT_RC,
     NATIVE_DISPLAY_FIXED_SHA256,
+    PERFSERVICE_RC,
     charger_monitor,
+    disable_diagcommd,
+    fix_miui_ext_rc,
+    fix_perfservice_rc,
     hdr_playback_codecs,
     migt_init,
     perf_ready_action,
@@ -247,6 +253,17 @@ def verify_overlay_compat(overlay, out, vendor_image=None, allow_userdata_format
         if read_vendor_file(overlay, "/os402-minidump.rc") != charger_monitor(
                 read_vendor_file(vendor_image, "/etc/init/minidump.rc")):
             raise ValueError("Unexpected OS4 minidump.rc overlay")
+        if read_vendor_file(overlay, "/os402-diagcommd.rc") != disable_diagcommd(
+                read_vendor_file(vendor_image, DIAGCOMMD_RC_PATH),
+                read_vendor_file(vendor_image, "/etc/selinux/vendor_file_contexts").decode(),
+                read_vendor_file(vendor_image, "/etc/selinux/vendor_sepolicy.cil").decode()):
+            raise ValueError("Unexpected OS4 diagcommd.rc overlay")
+        if b"memory.anno_writeback_" in read_vendor_file(overlay, "/hevc-init.rc"):
+            raise ValueError("Unexpected OS4 memory.anno_writeback_ write in hevc-init.rc")
+        for name, fixer in ((MIUI_EXT_RC, fix_miui_ext_rc), (PERFSERVICE_RC, fix_perfservice_rc)):
+            source = vendor_image.with_name(name)
+            if source.is_file() and read_vendor_file(overlay, "/" + name) != fixer(source.read_bytes()):
+                raise ValueError(f"Unexpected OS4 system_ext {name} overlay")
         if (vendor_image.parent / 'system-init.rc').is_file():
             init = read_vendor_file(overlay, "/hevc-init.rc")
             check_data_scan(init.decode())

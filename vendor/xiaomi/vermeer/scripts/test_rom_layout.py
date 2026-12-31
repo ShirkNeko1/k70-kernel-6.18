@@ -1,14 +1,20 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Exercise the ROM layout without a local ROM or a device."""
+import hashlib
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
-from overlay import (MAINLINE_SYSFS_GENFSCON, USERDATA_COMPRESS_EXTS, USERDATA_COMPRESS_OPTIONS,
-                     apply_mainline_sysfs_genfscon, migt_init, charger_monitor, configure_init,
-                     preserve_boot_control, restore_ric, userdata_policy)
+import overlay
+from overlay import (ANNO_WRITEBACK_BLOCK, DIAGCOMMD_DISABLED_RC, DIAGCOMMD_RC_SHA256,
+                     MAINLINE_SYSFS_GENFSCON, MIUI_POST_BOOT_BLOCK, PERFSERVICE_SWAP_BLOCK,
+                     USERDATA_COMPRESS_EXTS, USERDATA_COMPRESS_OPTIONS,
+                     apply_mainline_sysfs_genfscon, charger_monitor, configure_init,
+                     disable_diagcommd, fix_miui_ext_rc, fix_perfservice_rc, migt_init,
+                     preserve_boot_control, restore_ric, strip_anno_writeback, userdata_policy)
 from prepare_init_boot import first_stage_fstab
 
 
@@ -211,3 +217,56 @@ class RomLayoutTests(unittest.TestCase):
                 'ucsi-source-psy-pmic_glink.ucsi.01" (u object_r vendor_sysfs_usb_supply ((s0) (s0))))')
         self.assertIn(ucsi, MAINLINE_SYSFS_GENFSCON)
         self.assertEqual(sum('sysfs_wakeup' in rule for rule in MAINLINE_SYSFS_GENFSCON), 17)
+
+    def test_strip_anno_writeback(self):
+        before = 'on early-init\n    rmdir /dev/bootchart\n\n'
+        after = 'on init\n    sysclktz 0\n'
+        self.assertEqual(strip_anno_writeback(before + ANNO_WRITEBACK_BLOCK + '\n' + after),
+                         before + after)
+        self.assertEqual(strip_anno_writeback(before + ANNO_WRITEBACK_BLOCK + after),
+                         before + after)
+        with self.assertRaisesRegex(ValueError, 'Missing'):
+            strip_anno_writeback(before + after)
+        with self.assertRaisesRegex(ValueError, 'extra'):
+            strip_anno_writeback(ANNO_WRITEBACK_BLOCK + '    write /dev/memcg/x/memory.anno_writeback_foo 1\n')
+
+    def test_disable_diagcommd(self):
+        sample = b'synthetic diagcommd rc'
+        digest = hashlib.sha256(sample).hexdigest()
+        with mock.patch.object(overlay, 'DIAGCOMMD_RC_SHA256', digest):
+            self.assertEqual(disable_diagcommd(sample, '', ''), DIAGCOMMD_DISABLED_RC)
+            with self.assertRaisesRegex(ValueError, 'diagcommd transition'):
+                disable_diagcommd(sample, '/vendor/bin/diagcommd u:object_r:vendor_diag_exec:s0', '')
+            with self.assertRaisesRegex(ValueError, 'diagcommd transition'):
+                disable_diagcommd(sample, '', '(typetransition init_33_0 vendor_diag_exec process vendor_diag)')
+            with self.assertRaisesRegex(ValueError, 'Unexpected OS4 diagcommd.rc'):
+                disable_diagcommd(sample + b'\n', '', '')
+        self.assertEqual(len(DIAGCOMMD_RC_SHA256), 64)
+
+    def test_fix_system_ext_rc(self):
+        miui = b'on post-fs\n    foo\n\n' + MIUI_POST_BOOT_BLOCK + b'# tail\n'
+        miui_sha = hashlib.sha256(miui).hexdigest()
+        with (mock.patch.object(overlay, 'MIUI_EXT_RC_SHA256', miui_sha),
+              mock.patch.object(overlay, 'MIUI_EXT_RC_SIZE', len(miui))):
+            self.assertEqual(fix_miui_ext_rc(miui), b'on post-fs\n    foo\n\n# tail\n')
+        with self.assertRaisesRegex(ValueError, 'init.miui.ext.rc'):
+            fix_miui_ext_rc(miui)
+        dup_miui = miui + b'start miui-post-boot\n'
+        with (mock.patch.object(overlay, 'MIUI_EXT_RC_SHA256', hashlib.sha256(dup_miui).hexdigest()),
+              mock.patch.object(overlay, 'MIUI_EXT_RC_SIZE', len(dup_miui))):
+            with self.assertRaisesRegex(ValueError, 'extra miui-post-boot'):
+                fix_miui_ext_rc(dup_miui)
+
+        perf = b'service vendor.perfservice /system_ext/bin/perfservice\n\n' + PERFSERVICE_SWAP_BLOCK + b'# tail\n'
+        perf_sha = hashlib.sha256(perf).hexdigest()
+        with (mock.patch.object(overlay, 'PERFSERVICE_RC_SHA256', perf_sha),
+              mock.patch.object(overlay, 'PERFSERVICE_RC_SIZE', len(perf))):
+            self.assertEqual(fix_perfservice_rc(perf),
+                             b'service vendor.perfservice /system_ext/bin/perfservice\n\n# tail\n')
+        with self.assertRaisesRegex(ValueError, 'perfservice.rc'):
+            fix_perfservice_rc(perf)
+        dup_perf = perf + b'swapon_all /vendor/etc/fstab.default\n'
+        with (mock.patch.object(overlay, 'PERFSERVICE_RC_SHA256', hashlib.sha256(dup_perf).hexdigest()),
+              mock.patch.object(overlay, 'PERFSERVICE_RC_SIZE', len(dup_perf))):
+            with self.assertRaisesRegex(ValueError, 'extra perfservice'):
+                fix_perfservice_rc(dup_perf)
