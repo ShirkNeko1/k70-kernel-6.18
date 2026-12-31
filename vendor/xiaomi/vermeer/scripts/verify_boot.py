@@ -31,9 +31,12 @@ from overlay import (
     ASSETS,
     DIAGCOMMD_RC_PATH,
     DV_DECODER,
+    FASTRPC_CDSP_FILE_CONTEXTS,
+    FASTRPC_CDSP_UEVENTD,
     PLAYBACK_LIBS,
     KALAMA_CODECS,
     MAINLINE_SYSFS_GENFSCON,
+    MI_DISPLAY_SYSFS_GENFSCON,
     MIUI_EXT_RC,
     NATIVE_DISPLAY_FIXED_SHA256,
     PERFSERVICE_RC,
@@ -209,6 +212,14 @@ def verify_overlay_compat(overlay, out, kernel, vendor_image=None, allow_userdat
         snpe = subprocess.check_output(["dump.erofs", "--cat", "--path=/lib64/" + SNPE_LIB, overlay])
         if hashlib.sha256(snpe).hexdigest() != SNPE_FIXED_SHA256:
             raise ValueError("Unexpected Vermeer SNPE runtime library")
+        ueventd = read_vendor_file(overlay, "/ueventd.rc").decode().splitlines()
+        missing_ueventd = [rule for rule in FASTRPC_CDSP_UEVENTD if rule not in ueventd]
+        if missing_ueventd:
+            raise ValueError(f"Missing FastRPC CDSP ueventd rule: {missing_ueventd[0]}")
+        contexts = read_vendor_file(overlay, "/vendor_file_contexts").decode().splitlines()
+        missing_contexts = [rule for rule in FASTRPC_CDSP_FILE_CONTEXTS if rule not in contexts]
+        if missing_contexts:
+            raise ValueError(f"Missing FastRPC CDSP file_contexts rule: {missing_contexts[0]}")
     props = subprocess.check_output(["dump.erofs", "--cat", "--path=/build.prop", overlay])
     if overlay == out / "gki-ddk-assets/vendor-overlay.erofs":
         for prop in (
@@ -286,7 +297,8 @@ def verify_overlay_compat(overlay, out, kernel, vendor_image=None, allow_userdat
         if read_vendor_file(overlay, "/mi_ric.rc") != read_vendor_file(vendor_image, "/etc/init/mi_ric.rc"):
             raise ValueError("OS4 MI_RIC actions differ from the selected ROM")
         policy = read_vendor_file(overlay, "/vendor_sepolicy.cil").decode().splitlines()
-        missing_genfs = [rule for rule in MAINLINE_SYSFS_GENFSCON if rule not in policy]
+        missing_genfs = [rule for rule in (*MAINLINE_SYSFS_GENFSCON, *MI_DISPLAY_SYSFS_GENFSCON)
+                         if rule not in policy]
         if missing_genfs:
             raise ValueError(f"Missing OS4 mainline sysfs genfscon rules: {missing_genfs[0]}")
     camx = subprocess.check_output(["dump.erofs", "--cat", "--path=/camxoverridesettings.txt", overlay])

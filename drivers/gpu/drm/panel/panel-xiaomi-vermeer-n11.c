@@ -1835,18 +1835,38 @@ static ssize_t flatmode_check_show(struct device *dev,
 }
 static DEVICE_ATTR_RO(flatmode_check);
 
+static u32 n11_scale_brightness_clone(u32 bl)
+{
+	/* Scale the two ranges separately to preserve the stock N11 thresholds. */
+	return (bl & 2048U) * 4 + DIV_ROUND_CLOSEST((bl & 2047U) * 8191U, 2047U);
+}
+
 static ssize_t brightness_clone_show(struct device *dev,
 				     struct device_attribute *attr, char *buf)
 {
 	struct vermeer_n11 *ctx = dev_get_drvdata(dev);
-	u32 bl = READ_ONCE(ctx->last_bl);
-	u32 clone;
 
-	/* Scale the two ranges separately to preserve the stock N11 thresholds. */
-	clone = (bl & 2048U) * 4 + DIV_ROUND_CLOSEST((bl & 2047U) * 8191U, 2047U);
-	return sysfs_emit(buf, "%u\n", clone);
+	return sysfs_emit(buf, "%u\n",
+			  n11_scale_brightness_clone(READ_ONCE(ctx->last_bl)));
 }
 static DEVICE_ATTR_RO(brightness_clone);
+
+static ssize_t max_brightness_clone_show(struct device *dev,
+					 struct device_attribute *attr, char *buf)
+{
+	/* Matches props.max_brightness (4095) mapped through brightness_clone. */
+	return sysfs_emit(buf, "%u\n", n11_scale_brightness_clone(4095));
+}
+static DEVICE_ATTR_RO(max_brightness_clone);
+
+static ssize_t dynamic_fps_show(struct device *dev,
+				struct device_attribute *attr, char *buf)
+{
+	struct vermeer_n11 *ctx = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%u\n", READ_ONCE(ctx->refresh_rate));
+}
+static DEVICE_ATTR_RO(dynamic_fps);
 
 static ssize_t disp_param_show(struct device *dev,
 			       struct device_attribute *attr, char *buf)
@@ -1973,6 +1993,8 @@ static struct attribute *mi_dsi0_attrs[] = {
 	&dev_attr_panel_info.attr,
 	&dev_attr_flatmode_check.attr,
 	&dev_attr_brightness_clone.attr,
+	&dev_attr_max_brightness_clone.attr,
+	&dev_attr_dynamic_fps.attr,
 	&dev_attr_disp_param.attr,
 	NULL,
 };

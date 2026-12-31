@@ -10,9 +10,12 @@ from unittest import mock
 
 import overlay
 from overlay import (ANNO_WRITEBACK_BLOCK, DIAGCOMMD_DISABLED_RC, DIAGCOMMD_RC_SHA256,
-                     MAINLINE_SYSFS_GENFSCON, MIUI_POST_BOOT_BLOCK, PERFSERVICE_SWAP_BLOCK,
+                     FASTRPC_CDSP_FILE_CONTEXTS, FASTRPC_CDSP_UEVENTD,
+                     MAINLINE_SYSFS_GENFSCON, MI_DISPLAY_SYSFS_GENFSCON,
+                     MIUI_POST_BOOT_BLOCK, PERFSERVICE_SWAP_BLOCK,
                      USERDATA_COMPRESS_EXTS, USERDATA_COMPRESS_OPTIONS,
-                     apply_mainline_sysfs_genfscon, charger_monitor, configure_init,
+                     append_device_rules, apply_mainline_sysfs_genfscon,
+                     apply_mi_display_genfscon, charger_monitor, configure_init,
                      disable_diagcommd, fix_miui_ext_rc, fix_perfservice_rc, migt_init,
                      preserve_boot_control, restore_ric, strip_anno_writeback, userdata_policy)
 from prepare_init_boot import first_stage_fstab
@@ -270,3 +273,33 @@ class RomLayoutTests(unittest.TestCase):
               mock.patch.object(overlay, 'PERFSERVICE_RC_SIZE', len(dup_perf))):
             with self.assertRaisesRegex(ValueError, 'extra perfservice'):
                 fix_perfservice_rc(dup_perf)
+
+    def test_fastrpc_cdsp_and_mi_display_rules(self):
+        ueventd = '/dev/fastrpc-adsp 0640 media system\n'
+        updated = append_device_rules(ueventd, FASTRPC_CDSP_UEVENTD,
+                                      '# Mainline 6.18 FastRPC CDSP devices')
+        self.assertEqual(append_device_rules(updated, FASTRPC_CDSP_UEVENTD), updated)
+        for rule in FASTRPC_CDSP_UEVENTD:
+            self.assertEqual(updated.splitlines().count(rule), 1)
+        with self.assertRaisesRegex(ValueError, 'Conflicting device rule'):
+            append_device_rules('/dev/fastrpc-cdsp 0600 root root\n', FASTRPC_CDSP_UEVENTD)
+
+        contexts = '/dev/fastrpc-adsp u:object_r:vendor_qdsp_device:s0\n'
+        updated_fc = append_device_rules(contexts, FASTRPC_CDSP_FILE_CONTEXTS)
+        self.assertEqual(append_device_rules(updated_fc, FASTRPC_CDSP_FILE_CONTEXTS), updated_fc)
+        self.assertIn('/dev/fastrpc-cdsp', updated_fc)
+        self.assertIn('vendor_qdsp_device:s0', updated_fc)
+        self.assertIn('vendor_xdsp_device:s0', updated_fc)
+        with self.assertRaisesRegex(ValueError, 'Conflicting device rule'):
+            append_device_rules('/dev/fastrpc-cdsp-secure u:object_r:device:s0\n',
+                                FASTRPC_CDSP_FILE_CONTEXTS)
+
+        self.assertEqual(len(MI_DISPLAY_SYSFS_GENFSCON), 2)
+        for rule in MI_DISPLAY_SYSFS_GENFSCON:
+            self.assertTrue(rule.startswith('(genfscon sysfs "/devices/virtual/mi_display/disp_feature/disp-DSI-0/'))
+            self.assertIn('vendor_sysfs_displayfeature', rule)
+            self.assertNotIn('*', rule)
+        policy = apply_mi_display_genfscon('; existing\n')
+        self.assertEqual(apply_mi_display_genfscon(policy), policy)
+        for rule in MI_DISPLAY_SYSFS_GENFSCON:
+            self.assertEqual(policy.splitlines().count(rule), 1)

@@ -96,3 +96,36 @@ int main(void)
             subprocess.run(['cc', '-Wall', '-Werror', '-O2', '-x', 'c', '-',
                             '-o', binary], input=code, text=True, check=True)
             subprocess.run([binary], check=True)
+
+    def test_mi_display_attrs(self):
+        panel = (ROOT / 'drivers/gpu/drm/panel/panel-xiaomi-vermeer-n11.c').read_text()
+        helper = panel[panel.index('static u32 n11_scale_brightness_clone('):
+                       panel.index('static ssize_t brightness_clone_show(')]
+        attrs = panel[panel.index('static struct attribute *mi_dsi0_attrs[] = {'):
+                      panel.index('ATTRIBUTE_GROUPS(mi_dsi0);')]
+        for name in ('brightness_clone', 'max_brightness_clone', 'dynamic_fps'):
+            self.assertIn(f'&dev_attr_{name}.attr,', attrs)
+        self.assertIn('DEVICE_ATTR_RO(max_brightness_clone);', panel)
+        self.assertIn('DEVICE_ATTR_RO(dynamic_fps);', panel)
+        self.assertIn('n11_scale_brightness_clone(4095)', panel)
+        self.assertIn('sysfs_emit(buf, "%u\\n", READ_ONCE(ctx->refresh_rate));', panel)
+        code = r"""
+#include <assert.h>
+#include <stdint.h>
+typedef uint32_t u32;
+#define DIV_ROUND_CLOSEST(x, divisor) (((x) + ((divisor) / 2)) / (divisor))
+""" + helper + r"""
+int main(void)
+{
+    assert(n11_scale_brightness_clone(0) == 0);
+    assert(n11_scale_brightness_clone(2047) == 8191);
+    assert(n11_scale_brightness_clone(2048) == 8192);
+    assert(n11_scale_brightness_clone(4095) == 16383);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / 'n11_clone'
+            subprocess.run(['cc', '-Wall', '-Werror', '-O2', '-x', 'c', '-',
+                            '-o', binary], input=code, text=True, check=True)
+            subprocess.run([binary], check=True)

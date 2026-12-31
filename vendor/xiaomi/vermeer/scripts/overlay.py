@@ -368,6 +368,54 @@ def apply_mainline_sysfs_genfscon(policy_text):
     return policy_text.rstrip() + "\n\n; Mainline 6.18 power_supply and wakeup sysfs labels\n" + "\n".join(missing) + "\n"
 
 
+MI_DISPLAY_SYSFS_GENFSCON = (
+    '(genfscon sysfs "/devices/virtual/mi_display/disp_feature/disp-DSI-0/dynamic_fps" '
+    '(u object_r vendor_sysfs_displayfeature ((s0) (s0))))',
+    '(genfscon sysfs "/devices/virtual/mi_display/disp_feature/disp-DSI-0/max_brightness_clone" '
+    '(u object_r vendor_sysfs_displayfeature ((s0) (s0))))',
+)
+
+
+def apply_mi_display_genfscon(policy_text):
+    existing = set(policy_text.splitlines())
+    missing = [rule for rule in MI_DISPLAY_SYSFS_GENFSCON if rule not in existing]
+    if not missing:
+        return policy_text
+    return policy_text.rstrip() + "\n" + "\n".join(missing) + "\n"
+
+
+# Match stock OS4.0.2.0 ueventd.rc and vendor_file_contexts conventions for
+# /dev/adsprpc-smd (non-secure) and /dev/adsprpc-smd-secure (secure).
+FASTRPC_CDSP_UEVENTD = (
+    "/dev/fastrpc-cdsp          0664   system     system",
+    "/dev/fastrpc-cdsp-secure   0644   system     system",
+)
+FASTRPC_CDSP_FILE_CONTEXTS = (
+    "/dev/fastrpc-cdsp                                       u:object_r:vendor_qdsp_device:s0",
+    "/dev/fastrpc-cdsp-secure                                u:object_r:vendor_xdsp_device:s0",
+)
+
+
+def append_device_rules(text, rules, header=None):
+    existing = {}
+    for line in text.splitlines():
+        fields = line.partition("#")[0].split()
+        if fields:
+            existing.setdefault(fields[0], []).append(fields)
+    missing = []
+    for rule in rules:
+        fields = rule.split()
+        matches = existing.get(fields[0])
+        if matches is None:
+            missing.append(rule)
+        elif matches != [fields]:
+            raise ValueError(f"Conflicting device rule for {fields[0]}: {matches}")
+    if not missing:
+        return text
+    block = (header + "\n" if header else "") + "\n".join(missing) + "\n"
+    return text.rstrip("\n") + "\n\n" + block
+
+
 ANNO_WRITEBACK_BLOCK = (
     "# MIUI ADD: Performance_MemoryEnhance\n"
     "on property:sys.boot_completed=1\n"
@@ -477,7 +525,8 @@ def configure_os402(root, read, props):
     policy = root / "vendor_sepolicy.cil"
     base = policy.read_text()
     board_rules = base[base.index("; Link lifecycle, address assignment"):]
-    policy.write_text(apply_mainline_sysfs_genfscon(stock_cil + "\n" + board_rules))
+    policy.write_text(apply_mi_display_genfscon(
+        apply_mainline_sysfs_genfscon(stock_cil + "\n" + board_rules)))
 
     for name, marker in (("vendor_file_contexts", "# Vermeer 6.18 Route-B Graphics Stack"),
                          ("vendor_service_contexts", "# Vermeer 6.18 Route-B AIMapper")):
@@ -892,8 +941,16 @@ def patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix,
                 (vendor_image.parent / 'system-init.rc').is_file()):
             system_rc.write_text(text)
 
+    ueventd = root / "ueventd.rc"
+    ueventd.write_text(append_device_rules(
+        ueventd.read_text(), FASTRPC_CDSP_UEVENTD,
+        "# Mainline 6.18 FastRPC CDSP devices"))
+    contexts_path = root / "vendor_file_contexts"
+    contexts_path.write_text(append_device_rules(
+        contexts_path.read_text(), FASTRPC_CDSP_FILE_CONTEXTS))
+
     if rom_layout:
-        with (root / "vendor_file_contexts").open("a") as contexts:
+        with contexts_path.open("a") as contexts:
             contexts.write("\n/vendor/vm-system/vermeer-btlinux    "
                            "u:object_r:hal_bluetooth_btlinux_exec:s0\n")
 
