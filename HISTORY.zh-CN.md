@@ -4,6 +4,24 @@
 
 这里按 Git 历史从新到旧索引修改过根目录中文指南的提交。日期取自提交作者。排查时先搜索错误原文或组件名，再用提交号查看当时的文档和实现。旧命令、默认值和实机结果只适用于相应版本。
 
+## `3c86c23b51f6` · `cvpfix2` 修复 `msm_cvp` 运行时报错与持久化/缓存资源未释放
+
+- 根因与修复（仅改动外部模块 `vendor/xiaomi/vermeer/modules/media/eva/msm/eva/`，未触碰公共内核对象）：
+  - `cvp_hfi.c`（`__boot_firmware()`）：`msm_cvp_fw_low_power_mode` 默认为 `0` 时，`__enable_hw_power_collapse()` 直接返回 `0` 而未将 `cvp-core` GDSC 交由硬件触发，`CVP_CC_MVS1_GDSCR` 的 bit 31 保持置位，原代码仍无条件轮询 10 次并打印 `fail to power off CORE during resume`。现仅在 `__enable_hw_power_collapse()` 成功且 `msm_cvp_fw_low_power_mode` 非零时轮询 GDSC 下电状态，保留开启硬件电源折叠后的真实下电超时告警。
+  - `msm_cvp_debug.c`（`msm_cvp_debugfs_init_core()`、`msm_cvp_debugfs_init_inst()`）：Android `kptr_restrict=2` 下 `%pK` 在 `snprintf()` 中恒输出全零，首个实例创建 `inst_0000000000000000` 后，后续并发实例触发 `-EEXIST` 并打印 `Failed to create debugfs for msm_cvp`。现改为单调递增 `atomic_t` 命名 `inst_%u`（不泄露内核指针），在失败日志中补充目录名与 `PTR_ERR(dir)`，并把 `info` 创建检查从 `!info` 修正为 `IS_ERR_OR_NULL(info)`。
+  - `msm_cvp_buf.c`、`msm_cvp_buf.h`、`msm_cvp.c`：
+    - `msm_cvp_map_user_persist()`：此前对未使用的零描述符槽位（`fd = 0, Size = 0`）也按 `CVP_ERR` 打印；现对 `fd <= 0 && size == 0` 降级为 `CVP_MEM`，仅对半填充非法槽位（`fd > 0 || size`）打印 `CVP_WARN`；补齐与 `msm_cvp_unmap_user_persist()` 一致的 `offset` 最小头长度校验；中途槽位失败时回滚已映射的前序槽位；把 `msm_cvp_map_user_persist_buf()` 失败返回值从 `(u32)-EINVAL` 修正为 `0`（避免绕过 `!iova` 判断写入 `0xffffffea`）；把 `fd_arr` 从 `uint32_t *` 改为 `s32 *`（修复 `fd_arr[i] < 0` 恒为假），且 `session_send` 失败回滚时不覆盖原始错误码。
+    - `msm_cvp_buf.h` / `msm_cvp_buf.c`（`struct cvp_internal_buf` 新增内部计数 `persist_refs`）：修复 `DMM_PARAMS` / `WARP_DS_PARAMS` 路径复用 `pbuf` 时 `atomic_inc(&pbuf->smem->refcount)` 移至锁外及在 `msm_cvp_session_deinit_buffers()` 释放 `cbuf` 时未归还 `smem->refcount` / 未清 `usage_bitmap` 的问题，消除 `warn: in use: 7fff0000/7fff0001 ... ref 2 pkt_type DMM_FRAME/DMM_PARAMS` 假告警与槽位永久占用（超出 `persist_refs` 的真实引用泄漏仍会触发告警）；让 `msm_cvp_unmap_user_persist_buf()` 正确处理 `is_params_pkt(pkt_type)` 回滚路径并补充 `!smem` 防护；同时补齐 `msm_cvp_session_find_smem()` 命中 `persistbufs` / `frames` 以及 `msm_cvp_session_get_smem()` 分配 `smem` 失败路径遗漏的 `msm_cvp_smem_put_dma_buf(dma_buf)` 泄漏，并在 `!IS_CVP_BUF_VALID` 的 `found` 分支引用归零时清除 `usage_bitmap`。
+- 主机验证：
+  - 基于 `6092ee24e7eb`，`make -f build.mk check-vermeer` 通过 410 项测试（1 项因缺少 `qemu-aarch64` 跳过）、183 项配置覆盖及 ACK 基线校验；`git diff --check` 通过。
+  - 使用 `out/nodesfix1-erofs256-debug-sukisu/rom-inputs`（国行 `OS4.0.2.0.XNKCNXM` 校验缓存输入）、`USERDATA_FSCOMPRESS=1`、`VERMEER_DEBUG=1`、`VERMEER_BOOT_LOG=1`、`VERMEER_KASAN=1`、`LTO=thin` 及 SukiSU 构建 `out/cvpfix2-debug-sukisu`（`6.18.70-android17-6-4k-vermeer-cvpfix2`），4 个改动翻译单元零编译警告；生成 `AnyKernel3-vermeer-debug-sukisu.zip`（SHA-256 `5e4f131d3da04a8c768d47f31da17a459a0c5082b20dfe4f5a870d92ecfe01cf`），`vendor-overlay.erofs` 为 `30486528` 字节（`ram15` 剩余 `3067904` 字节）。
+  - `verify-boot` 与 `verify-modules` 通过（7 个 WLAN 模块 / 1103 项 CRC、22 个 EROFS 模块 / 3044 项 CRC、180 个 SELinux 标签，随包 SukiSU 沿用 `--skip-ksu-symbol-check`）。未运行 `check-board-off`（未改动公共内核对象）。
+- 实机验证（国行 `OS4.0.2.0.XNKCNXM`、B 槽）：
+  - 刷前在 `kiwifix1`（启动计数 92、`kptr_restrict=2`、`/data` 挂载含 `lz4` 压缩）确认复现 `fail to power off CORE during resume`（2 次）。完成 B 槽三份启动分区双读 SHA-256 备份后进入 Recovery，执行 `VERMEER_DRY_RUN=1` 演练与正式刷入，三份分区独立回读哈希均与演练结果一致。
+  - 约 30 秒重启至 `sys.boot_completed=1`（`6.18.70-android17-6-4k-vermeer-cvpfix2`、`Enforcing`、启动计数 93、`vold.has_compress=1`、`vendor.post_boot.parsed=1`、`vendor.mpctl.init.complete=1`、`vendor.all.modules.ready=1`、24 个已加载模块含 `kernelsu`、`cvp-glink-apps-dsp` 与 `ipcliteglink-apps-dsp` 均绑定驱动，无新 tombstone）。
+  - 临时挂载 `debugfs` 实测（结束已卸载）：确认 `/sys/kernel/debug/msm_cvp/core0/` 节点及固件版本 `EVA.FIRMWARE.3.1-13_XM` 可读；依次触发开机 4 个 `vendor.qti.medi` 会话、相机拍照与录像切换（同时开启 `vendor.qti.came` 双会话与 `EvtQ_c2.qti.hev` 共 3 个并发实例，覆盖 `DMM`、`DMM_PARAMS`、`SET_PERSIST` 及 3 轮上下电折叠），确认并发目录 `inst_5`/`inst_6` 与 `inst_7` 均无冲突创建且退出后全部清理，各会话关闭时 `smem_leak_count=0`。
+  - 实时 `dmesg` 与最新启动日志（第 115 份）中 `fail to power off CORE`、`msm_cvp_map_user_persist`、`Failed to create debugfs`、`warn: in use:`、`K70SMMU-VMID: pool empty`、`Failed to map table`、`Failed to allocate ARP`、`msm_cvp` `-12`/`Out of memory`、`BUG:`、`Oops` 与 `Call trace` 均为 `0`。既有的非目标提示（早期 `cvp_dsp_send_hfi_queue: DSP HFI queue released` 与 `msm_cvp_cleanup_instance Unexpected pm_qos off vote 0`）保持原样。长时相机/录像重负载回归待日常使用观察。
+
 ## `c05480b66313` · `kiwifix1` 消除 `kiwi_v2` 刷屏并补充 `-EBUSY` 休眠诊断
 
 - `WMI service ext2 bit = 485` 对应 `WMI_SERVICE_WOW_STA_PS_PARAM_CACHE_SUPPORT`，`OS4.0.2.0.XNKCNXM` 的 `kiwi_v2` 固件返回的 `wmi_ext2_service_bitmap_len <= 7`，不包含该特性位。`is_service_enabled_tlv()` 将未限流的 `wmi_err` 降级为 `wmi_debug` 并保持返回 `false`，同时把 `service_id > WMI_MAX_EXT_SERVICE` 修正为 `>=` 防止 `len == 0` 时漏判 bit 256。
