@@ -9,10 +9,9 @@
  * multi-frame fusion and UV upscaling on CPU, then dispatches two precompiled
  * Adreno OpenCL programs for the final Y-plane pyramid denoise and upscale.
  *
- * This library forwards all OpenCL entry points to libCB.so identically to
- * stock libOpenCL.so, while recognizing the two exact OS4.0.2.0 ArcSoft MFSR
- * program binaries by size and SHA-256 and executing their Y-plane pipeline on
- * CPU so 1.4x+ super-resolution photos retain full luma, color and detail.
+ * Without KGSL only CPU-backed camera paths can initialize the stock runtime.
+ * Recognize the two OS4.0.2.0 MFSR binaries by size and SHA-256 and run their
+ * Y-plane pipeline on CPU so 1.4x+ photos retain luma, color and detail.
  */
 #include <stddef.h>
 #include <stdint.h>
@@ -30,9 +29,12 @@ typedef cl_uint cl_bool;
 #define CL_SUCCESS 0
 #define CL_DEVICE_NOT_FOUND -1
 #define CL_INVALID_VALUE -30
+#define CL_INVALID_PLATFORM -32
+#define CL_INVALID_DEVICE -33
 #define CL_INVALID_MEM_OBJECT -38
 #define CL_INVALID_EVENT_WAIT_LIST -57
 #define CL_INVALID_OPERATION -59
+#define CL_PLATFORM_NOT_FOUND_KHR -1001
 #define F_OK 0
 #define CL_MEM_COPY_HOST_PTR (1ULL << 5)
 #define CL_MEM_USE_HOST_PTR (1ULL << 3)
@@ -80,38 +82,31 @@ extern void *dlopen(const char *filename, int flags);
 extern void *dlsym(void *handle, const char *symbol);
 extern int dladdr(const void *addr, struct dl_info *info);
 
+static int kgsl_missing(void)
+{
+	return access("/dev/kgsl-3d0", F_OK) != 0;
+}
+
 /*
- * On Route-B without /dev/kgsl-3d0, libgsl.so falls back to stub-GPU mode
- * and still reports a fake GPU device whose OpenCL kernels silently succeed
- * as no-ops. Refuse to expose that stub GPU to OS4 camera libraries verified
- * to fail OpenCL initialization cleanly on CL_DEVICE_NOT_FOUND rather than
- * executing no-op denoise, tone-mapping, overexposure-mask or segmentation
- * kernels. Leave MFSR (handled on CPU below), AWB, deblur and callers that
- * ignore clGetDeviceIDs errors untouched.
+ * The OS4 CPU wrappers replace CHI request processing, but delegate node
+ * creation to the stock libraries under /vendor/lib64. Failing discovery
+ * there makes CamX destroy a partially initialized InternalZSLYuv2Jpeg node.
+ * MFSR also needs a context before its program binaries can be identified.
+ * Check the direct caller on every entry; these plugins share a process.
+ * This exception never authorizes kernel submission to a missing GPU.
  */
 static int hide_stub_gpu_for_caller(const void *caller)
 {
-	static const char *const libs[] = {
-		"libmi_supernight_raw.so",
-		"libmialgo_ellc.so",
-		"libmialgo_aisn.so",
-		"libmialgo_ie_capture.so",
-		"libalAI_Seg_CFR.so",
-	};
-	if (!caller || access("/dev/kgsl-3d0", F_OK) == 0)
+	struct dl_info info = {0};
+
+	if (!kgsl_missing())
 		return 0;
-	struct dl_info info;
-	memset(&info, 0, sizeof(info));
-	if (!dladdr(caller, &info) || !info.dli_fname)
-		return 0;
-	const char *base = info.dli_fname;
-	for (const char *p = info.dli_fname; *p; p++)
-		if (*p == '/')
-			base = p + 1;
-	for (size_t i = 0; i < sizeof(libs) / sizeof(libs[0]); i++)
-		if (strcmp(base, libs[i]) == 0)
-			return 1;
-	return 0;
+	if (!caller || !dladdr(caller, &info) || !info.dli_fname)
+		return 1;
+
+	return strcmp(info.dli_fname, "/odm/lib64/libarcsoft_mf_superresolution.so") &&
+	       strcmp(info.dli_fname, "/vendor/lib64/com.qti.node.gpu.stock.so") &&
+	       strcmp(info.dli_fname, "/vendor/lib64/com.mi.node.gpu3rd.stock.so");
 }
 
 /* Minimal SHA-256 for verifying exact ArcSoft MFSR binary blobs. */
@@ -1277,6 +1272,10 @@ typedef void (*context_notify_t)(const char *, const void *, size_t, void *);
 void *clCreateContext(const intptr_t *props, cl_uint n, void *const *devices,
 		      context_notify_t notify, void *data, cl_int *err)
 {
+	if (hide_stub_gpu_for_caller(__builtin_return_address(0))) {
+		if (err) *err = CL_DEVICE_NOT_FOUND;
+		return NULL;
+	}
 	typedef void *(*create_t)(const intptr_t *, cl_uint, void *const *,
 				  context_notify_t, void *, cl_int *);
 	create_t create = (create_t)cb_sym("cb_create_context");
@@ -2126,6 +2125,10 @@ cl_int clEnqueueNDRangeKernel(void *q, void *kernel, cl_uint work_dim,
 		execute_mfsr_kernel(&snap);
 		return complete_cpu_command(q, ev);
 	}
+	/* Never submit an unrecognized program to the no-op driver, even
+	 * through a cached context or a new version of the MFSR library. */
+	if (kgsl_missing())
+		return CL_INVALID_OPERATION;
 	typedef cl_int (*fn_t)(void *, void *, cl_uint, const size_t *, const size_t *,
 			       const size_t *, cl_uint, void *const *, void **);
 	fn_t fn = (fn_t)cb_sym("cb_enqueue_nd_range_kernel");
@@ -2160,11 +2163,13 @@ cl_int clSetKernelExecInfo(void *kernel, cl_uint name, size_t size, const void *
 	return fn ? fn(kernel, name, size, value) : CL_INVALID_OPERATION;
 }
 
-#define FWD_CL(cl_name, cb_name)                                                        \
+#define FWD_CL_IF(cl_name, cb_name, allowed, error)                                     \
 	long cl_name(long a0, long a1, long a2, long a3, long a4, long a5,              \
 		     long a6, long a7, long a8, long a9, long a10, long a11,            \
 		     long a12, long a13, long a14, long a15)                            \
 	{                                                                               \
+		if (!(allowed))                                                         \
+			return (error);                                                 \
 		cb_any_t fn = (cb_any_t)cb_sym(#cb_name);                               \
 		if (!fn)                                                                \
 			return CL_INVALID_OPERATION;                                    \
@@ -2172,9 +2177,36 @@ cl_int clSetKernelExecInfo(void *kernel, cl_uint name, size_t size, const void *
 			  a12, a13, a14, a15);                                          \
 	}
 
-FWD_CL(clGetPlatformIDs, cb_get_platform_ids)
-FWD_CL(clIcdGetPlatformIDsKHR, cb_get_platform_ids)
-FWD_CL(clGetPlatformInfo, cb_get_platform_info)
+#define FWD_CL(name, cb) FWD_CL_IF(name, cb, 1, CL_INVALID_OPERATION)
+#define FWD_GPU(name, cb) FWD_CL_IF(name, cb, !kgsl_missing(), CL_INVALID_OPERATION)
+#define FWD_DEVICE(name, cb) \
+	FWD_CL_IF(name, cb, !hide_stub_gpu_for_caller(__builtin_return_address(0)), CL_INVALID_DEVICE)
+
+static cl_int get_platform_ids(const void *caller, cl_uint num_entries,
+			       void **platforms, cl_uint *num_platforms)
+{
+	if (hide_stub_gpu_for_caller(caller)) {
+		if (num_platforms)
+			*num_platforms = 0;
+		return CL_PLATFORM_NOT_FOUND_KHR;
+	}
+	typedef cl_int (*fn_t)(cl_uint, void **, cl_uint *);
+	fn_t fn = (fn_t)cb_sym("cb_get_platform_ids");
+	return fn ? CB_CALL(fn, num_entries, platforms, num_platforms) : CL_INVALID_OPERATION;
+}
+
+cl_int clGetPlatformIDs(cl_uint n, void **platforms, cl_uint *count)
+{
+	return get_platform_ids(__builtin_return_address(0), n, platforms, count);
+}
+
+cl_int clIcdGetPlatformIDsKHR(cl_uint n, void **platforms, cl_uint *count)
+{
+	return get_platform_ids(__builtin_return_address(0), n, platforms, count);
+}
+
+FWD_CL_IF(clGetPlatformInfo, cb_get_platform_info,
+	  !hide_stub_gpu_for_caller(__builtin_return_address(0)), CL_INVALID_PLATFORM)
 
 cl_int clGetDeviceIDs(void *platform, cl_device_type device_type,
 		      cl_uint num_entries, void **devices, cl_uint *num_devices)
@@ -2190,8 +2222,8 @@ cl_int clGetDeviceIDs(void *platform, cl_device_type device_type,
 		  : CL_INVALID_OPERATION;
 }
 
-FWD_CL(clGetDeviceInfo, cb_get_device_info)
-FWD_CL(clCreateSubDevices, cb_create_sub_devices)
+FWD_DEVICE(clGetDeviceInfo, cb_get_device_info)
+FWD_DEVICE(clCreateSubDevices, cb_create_sub_devices)
 FWD_CL(clRetainDevice, cb_retain_device)
 FWD_CL(clReleaseDevice, cb_release_device)
 FWD_CL(clRetainContext, cb_retain_context)
@@ -2250,8 +2282,8 @@ FWD_CL(clEnqueueCopyImageToBuffer, cb_enqueue_copy_image_to_buffer)
 FWD_CL(clEnqueueCopyBufferToImage, cb_enqueue_copy_buffer_to_image)
 FWD_CL(clEnqueueMapImage, cb_enqueue_map_image)
 FWD_CL(clEnqueueMigrateMemObjects, cb_enqueue_migrate_mem_objects)
-FWD_CL(clEnqueueTask, cb_enqueue_task)
-FWD_CL(clEnqueueNativeKernel, cb_enqueue_native_kernel)
+FWD_GPU(clEnqueueTask, cb_enqueue_task)
+FWD_GPU(clEnqueueNativeKernel, cb_enqueue_native_kernel)
 FWD_CL(clEnqueueMarker, cb_enqueue_marker)
 FWD_CL(clEnqueueMarkerWithWaitList, cb_enqueue_marker_with_wait_list)
 FWD_CL(clEnqueueWaitForEvents, cb_enqueue_wait_for_events)
@@ -2259,7 +2291,7 @@ FWD_CL(clEnqueueBarrier, cb_enqueue_barrier)
 FWD_CL(clEnqueueBarrierWithWaitList, cb_enqueue_barrier_with_wait_list)
 FWD_CL(clEnqueueSVMFree, cb_enqueue_svm_free)
 FWD_CL(clEnqueueSVMMigrateMem, cb_enqueue_svm_migrate_mem)
-FWD_CL(clCreateSubDevicesEXT, cb_create_sub_devices)
+FWD_DEVICE(clCreateSubDevicesEXT, cb_create_sub_devices)
 FWD_CL(clRetainDeviceEXT, cb_retain_device)
 FWD_CL(clReleaseDeviceEXT, cb_release_device)
 FWD_CL(clSetCommandQueueProperty, cb_set_command_queue_property)
@@ -2292,13 +2324,13 @@ FWD_CL(clGetGLObjectInfo, cb_get_gl_object_info)
 FWD_CL(clGetGLTextureInfo, cb_get_gl_texture_info)
 FWD_CL(clEnqueueAcquireGLObjects, cb_enqueue_acquire_gl_objects)
 FWD_CL(clEnqueueReleaseGLObjects, cb_enqueue_release_gl_objects)
-FWD_CL(clGetGLContextInfoKHR, cb_get_gl_context_info_khr)
+FWD_GPU(clGetGLContextInfoKHR, cb_get_gl_context_info_khr)
 FWD_CL(clNewRecordingQCOM, cb_new_recording_qcom)
 FWD_CL(clEndRecordingQCOM, cb_end_recording_qcom)
 FWD_CL(clReleaseRecordingQCOM, cb_release_recording_qcom)
 FWD_CL(clRetainRecordingQCOM, cb_retain_recording_qcom)
-FWD_CL(clEnqueueRecordingSVMQCOM, cb_enqueue_recording_svm_qcom)
-FWD_CL(clEnqueueXNDRangeKernelQCOM, cb_enqueue_x_nd_range_kernel_qcom)
+FWD_GPU(clEnqueueRecordingSVMQCOM, cb_enqueue_recording_svm_qcom)
+FWD_GPU(clEnqueueXNDRangeKernelQCOM, cb_enqueue_x_nd_range_kernel_qcom)
 FWD_CL(clCreatePerfMonitorQCOM, cb_create_perf_monitor_qcom)
 FWD_CL(clRetainPerfMonitorQCOM, cb_retain_perf_monitor_qcom)
 FWD_CL(clReleasePerfMonitorQCOM, cb_release_perf_monitor_qcom)
@@ -2317,14 +2349,15 @@ cl_int clUnloadPlatformCompiler(void *platform)
 
 void *clGetExtensionFunctionAddress(const char *func_name)
 {
-	if (!func_name)
+	if (!func_name || hide_stub_gpu_for_caller(__builtin_return_address(0)))
 		return NULL;
-	void *p = dlsym(RTLD_DEFAULT, func_name);
-	return p;
+	return dlsym(RTLD_DEFAULT, func_name);
 }
 
 void *clGetExtensionFunctionAddressForPlatform(void *platform, const char *func_name)
 {
 	(void)platform;
-	return clGetExtensionFunctionAddress(func_name);
+	if (!func_name || hide_stub_gpu_for_caller(__builtin_return_address(0)))
+		return NULL;
+	return dlsym(RTLD_DEFAULT, func_name);
 }

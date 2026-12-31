@@ -11,7 +11,9 @@ from build_bt_hal import TARGET, build_stub, verify_abi
 OS402 = 'ro.vendor.build.version.incremental=OS4.0.2.0.XNKCNXM'
 OPENCL_LIB = 'libOpenCL.so'
 OPENCL_EXPORTS = (
-    'clGetPlatformIDs', 'clGetDeviceIDs', 'clCreateContext', 'clReleaseContext',
+    'clGetPlatformIDs', 'clIcdGetPlatformIDsKHR', 'clGetDeviceIDs',
+    'clGetExtensionFunctionAddress', 'clGetExtensionFunctionAddressForPlatform',
+    'clCreateContext', 'clCreateContextFromType', 'clReleaseContext',
     'clCreateProgramWithSource', 'clCreateProgramWithBinary', 'clReleaseProgram',
     'clCreateKernel', 'clReleaseKernel',
     'clCreateBuffer', 'clReleaseMemObject', 'clEnqueueReadBuffer', 'clEnqueueWriteBuffer',

@@ -76,6 +76,7 @@ int mfsr_fake_pthread_join(mfsr_fake_pthread_t t, void **ret)
 static int cb_buf_calls;
 static int cb_ndrange_calls;
 static int cb_release_ctx_calls;
+static int cb_platform_ids_calls;
 static int cb_device_ids_calls;
 static int cb_ctx_type_calls;
 static int mock_kgsl_present;
@@ -295,10 +296,25 @@ static int test_dladdr(const void *addr, struct dl_info *info)
 	return 1;
 }
 
+static int mock_platform, mock_device;
+
+static cl_int mock_get_platform_ids(cl_uint n, void **platforms, cl_uint *count)
+{
+	assert(held);
+	cb_platform_ids_calls++;
+	if (platforms && n)
+		platforms[0] = &mock_platform;
+	if (count)
+		*count = 1;
+	return CL_SUCCESS;
+}
+
 static cl_int mock_get_device_ids(void *platform, cl_device_type type,
 				  cl_uint num_entries, void **devices, cl_uint *num_devices)
 {
-	(void)platform; (void)type; (void)num_entries; (void)devices;
+	assert(platform == &mock_platform && type == 4);
+	if (devices && num_entries)
+		devices[0] = &mock_device;
 	assert(held);
 	cb_device_ids_calls++;
 	if (num_devices)
@@ -319,12 +335,15 @@ static void *mock_create_context_from_type(const intptr_t *props, cl_device_type
 
 static void *test_dlsym(void *handle, const char *sym)
 {
+	if (handle == RTLD_DEFAULT && sym && !strcmp(sym, "clIcdGetPlatformIDsKHR"))
+		return (void *)clIcdGetPlatformIDsKHR;
 	if (handle != &mock_cb_handle || !sym)
 		return NULL;
 	assert(!held);
 	if (strcmp(sym, "cb_common_lock_global_mutex") == 0) return (void *)mock_lock;
 	if (strcmp(sym, "cb_common_unlock_global_mutex") == 0)
 		return omit_unlock ? NULL : (void *)mock_unlock;
+	if (strcmp(sym, "cb_get_platform_ids") == 0) return (void *)mock_get_platform_ids;
 	if (strcmp(sym, "cb_get_device_ids") == 0) return (void *)mock_get_device_ids;
 	if (strcmp(sym, "cb_create_context_from_type") == 0)
 		return (void *)mock_create_context_from_type;
@@ -366,6 +385,104 @@ static void set_f32(void *k, cl_uint idx, float val)
 	assert(clSetKernelArg(k, idx, 4, &val) == CL_SUCCESS);
 }
 
+static void test_opencl_available(void)
+{
+	void *platform = NULL, *device = NULL;
+	cl_uint count = 0;
+	cl_int err = 99;
+	int before = cb_platform_ids_calls;
+
+	assert(clGetPlatformIDs(0, NULL, &count) == CL_SUCCESS && count == 1);
+	assert(clIcdGetPlatformIDsKHR(1, &platform, NULL) == CL_SUCCESS && platform == &mock_platform);
+	assert(clGetExtensionFunctionAddress("clIcdGetPlatformIDsKHR") == (void *)clIcdGetPlatformIDsKHR);
+	assert(clGetExtensionFunctionAddressForPlatform(platform, "clIcdGetPlatformIDsKHR") ==
+	       (void *)clIcdGetPlatformIDsKHR);
+	assert(clGetDeviceIDs(platform, 4, 1, &device, &count) == CL_SUCCESS && device == &mock_device);
+	assert(clCreateContext(NULL, 1, &device, NULL, NULL, &err) == &mock_ctx_a && err == CL_SUCCESS);
+	assert(clCreateContextFromType(NULL, 4, NULL, NULL, &err) == &mock_ctx_a && err == CL_SUCCESS);
+	assert(cb_platform_ids_calls == before + 2 && !held);
+}
+
+/* Exercise the generic 16-slot forwarders before libCB has been loaded. */
+static void test_blocked_forwarders(void)
+{
+	static const struct {
+		cb_any_t call;
+		cl_int error;
+	} cases[] = {
+		{ clGetPlatformInfo, CL_INVALID_PLATFORM },
+		{ clGetDeviceInfo, CL_INVALID_DEVICE },
+		{ clCreateSubDevices, CL_INVALID_DEVICE },
+		{ clCreateSubDevicesEXT, CL_INVALID_DEVICE },
+		{ clGetGLContextInfoKHR, CL_INVALID_OPERATION },
+		{ clEnqueueTask, CL_INVALID_OPERATION },
+		{ clEnqueueNativeKernel, CL_INVALID_OPERATION },
+		{ clEnqueueRecordingSVMQCOM, CL_INVALID_OPERATION },
+		{ clEnqueueXNDRangeKernelQCOM, CL_INVALID_OPERATION },
+	};
+
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+		assert(cases[i].call(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) ==
+		       cases[i].error);
+}
+
+static void test_opencl_hidden(void)
+{
+	static const char *const callers[] = {
+		"/data/local/tmp/opencl_probe",
+		"/odm/lib64/camera/components/com.qti.node.gpu.so",
+		"/odm/lib64/camera/components/com.mi.node.gpu3rd.so",
+		"/data/local/tmp/com.qti.node.gpu.stock.so",
+		"/vendor/lib64/com.qti.node.gpu.stock.so.bak",
+		"/vendor/lib64/com.mi.node.gpu3rd.so",
+		"/odm/lib64/libmi_supernight_raw.so",
+		"/odm/lib64/libmialgo_ellc.so",
+		"/odm/lib64/libmialgo_aisn.so",
+		"/odm/lib64/libmialgo_ie_capture.so",
+		"/odm/lib64/libalAI_Seg_CFR.so",
+		"/odm/lib64/libmiai_deblur.so",
+		"/odm/lib64/camera/components/com.qti.stats.awb.so",
+		"/odm/lib64/librawnrv2_shared.so",
+		"/data/local/tmp/libarcsoft_mf_superresolution.so",
+		"/odm/lib64/libarcsoft_mf_superresolution.so.bak",
+		NULL,
+	};
+	int platforms = cb_platform_ids_calls;
+	int devices = cb_device_ids_calls;
+	int contexts = cb_ctx_type_calls;
+	void *platform = &mock_platform, *device = &mock_device;
+
+	assert(!mock_kgsl_present && hide_stub_gpu_for_caller(NULL));
+	for (size_t i = 0; i < sizeof(callers) / sizeof(callers[0]); i++) {
+		cl_uint n = 99;
+		cl_int err = 99;
+		mock_caller_fname = callers[i];
+		assert(clGetPlatformIDs(0, NULL, &n) == CL_PLATFORM_NOT_FOUND_KHR && n == 0);
+		assert(clGetPlatformIDs(1, &platform, NULL) == CL_PLATFORM_NOT_FOUND_KHR);
+		n = 99;
+		assert(clIcdGetPlatformIDsKHR(1, &platform, &n) == CL_PLATFORM_NOT_FOUND_KHR && n == 0);
+		assert(!clGetExtensionFunctionAddress("clIcdGetPlatformIDsKHR"));
+		assert(!clGetExtensionFunctionAddressForPlatform(platform, "clIcdGetPlatformIDsKHR"));
+		n = 99;
+		assert(clGetDeviceIDs(NULL, 4, 0, NULL, &n) == CL_DEVICE_NOT_FOUND && n == 0);
+		assert(clGetDeviceIDs(platform, 0xffffffffu, 1, &device, NULL) == CL_DEVICE_NOT_FOUND);
+		assert(!clCreateContext(NULL, 1, &device, NULL, NULL, &err) && err == CL_DEVICE_NOT_FOUND);
+		assert(!clCreateContext(NULL, 1, &device, NULL, NULL, NULL));
+		err = 99;
+		assert(!clCreateContextFromType(NULL, 4, NULL, NULL, &err) && err == CL_DEVICE_NOT_FOUND);
+		assert(!clCreateContextFromType(NULL, 2, NULL, NULL, NULL));
+	}
+	mock_dladdr_ok = 0;
+	mock_caller_fname = "/odm/lib64/libarcsoft_mf_superresolution.so";
+	cl_uint n = 99;
+	assert(clGetPlatformIDs(0, NULL, &n) == CL_PLATFORM_NOT_FOUND_KHR && n == 0);
+	assert(clGetDeviceIDs(platform, 4, 1, &device, NULL) == CL_DEVICE_NOT_FOUND);
+	mock_dladdr_ok = 1;
+	mock_caller_fname = NULL;
+	assert(cb_platform_ids_calls == platforms && cb_device_ids_calls == devices);
+	assert(cb_ctx_type_calls == contexts && !held);
+}
+
 int main(void)
 {
 	/* 1. Verify SHA-256 against NIST "abc" test vector. */
@@ -379,7 +496,12 @@ int main(void)
 	sha256_compute((const uint8_t *)"abc", 3, digest);
 	assert(memcmp(digest, abc_sha256, 32) == 0);
 
-	/* 2. Non-MFSR binaries must pass straight through to libCB.so. */
+	test_opencl_hidden();
+	test_blocked_forwarders();
+	assert(!g_cb_handle);
+	mock_kgsl_present = 1;
+
+	/* 2. With KGSL present, non-MFSR binaries pass through to libCB.so. */
 	const uint8_t other_bin[16] = { 1, 2, 3, 4 };
 	const size_t other_len = sizeof(other_bin);
 	const uint8_t *other_ptrs[1] = { other_bin };
@@ -397,57 +519,25 @@ int main(void)
 
 	test_create_source();
 
-	/* Stub-GPU hiding: only verified mialgo_engine / alAI_Seg_CFR callers
-	 * receive CL_DEVICE_NOT_FOUND when /dev/kgsl-3d0 is absent. */
-	static const char *const hidden_callers[] = {
-		"/odm/lib64/libmi_supernight_raw.so",
-		"/odm/lib64/libmialgo_ellc.so",
-		"/odm/lib64/libmialgo_aisn.so",
-		"/odm/lib64/libmialgo_ie_capture.so",
-		"/odm/lib64/libalAI_Seg_CFR.so",
-		"libmi_supernight_raw.so",
-	};
-	static const char *const passthrough_callers[] = {
-		"/odm/lib64/libarcsoft_mf_superresolution.so",
-		"/odm/lib64/libmiai_deblur.so",
-		"/odm/lib64/camera/components/com.qti.stats.awb.so",
-		"/odm/lib64/librawnrv2_shared.so",
-		"/odm/lib64/foo_libmi_supernight_raw.so",
-		NULL,
-	};
-	cl_uint num_dev = 99;
-	mock_kgsl_present = 1;
-	mock_caller_fname = hidden_callers[0];
-	assert(clGetDeviceIDs(NULL, 4, 0, NULL, &num_dev) == CL_SUCCESS && num_dev == 1);
-	assert(clCreateContextFromType(NULL, 4, NULL, NULL, &err) == &mock_ctx_a && err == CL_SUCCESS);
-	assert(cb_device_ids_calls == 1 && cb_ctx_type_calls == 1);
-
-	mock_kgsl_present = 0;
-	for (size_t i = 0; i < sizeof(hidden_callers) / sizeof(hidden_callers[0]); i++) {
-		mock_caller_fname = hidden_callers[i];
-		num_dev = 99;
-		err = 99;
-		assert(clGetDeviceIDs(NULL, 4, 0, NULL, &num_dev) == CL_DEVICE_NOT_FOUND && num_dev == 0);
-		assert(clGetDeviceIDs(NULL, 0xffffffffu, 0, NULL, NULL) == CL_DEVICE_NOT_FOUND);
-		assert(clCreateContextFromType(NULL, 4, NULL, NULL, &err) == NULL && err == CL_DEVICE_NOT_FOUND);
-		assert(clCreateContextFromType(NULL, 2, NULL, NULL, NULL) == NULL);
-		assert(cb_device_ids_calls == 1 && cb_ctx_type_calls == 1 && !held);
-	}
+	/* Real KGSL must work even if the caller cannot be resolved. */
 	mock_dladdr_ok = 0;
-	mock_caller_fname = hidden_callers[0];
-	num_dev = 99;
-	assert(clGetDeviceIDs(NULL, 4, 0, NULL, &num_dev) == CL_SUCCESS && num_dev == 1);
+	test_opencl_available();
 	mock_dladdr_ok = 1;
-	for (size_t i = 0; i < sizeof(passthrough_callers) / sizeof(passthrough_callers[0]); i++) {
-		int before_dev = cb_device_ids_calls;
-		int before_ctx = cb_ctx_type_calls;
-		mock_caller_fname = passthrough_callers[i];
-		num_dev = 99;
-		assert(clGetDeviceIDs(NULL, 4, 0, NULL, &num_dev) == CL_SUCCESS && num_dev == 1);
-		assert(clCreateContextFromType(NULL, 4, NULL, NULL, &err) == &mock_ctx_a && err == CL_SUCCESS);
-		assert(cb_device_ids_calls == before_dev + 1 && cb_ctx_type_calls == before_ctx + 1);
+	mock_kgsl_present = 0;
+	static const char *const cpu_backed[] = {
+		"/odm/lib64/libarcsoft_mf_superresolution.so",
+		"/vendor/lib64/com.qti.node.gpu.stock.so",
+		"/vendor/lib64/com.mi.node.gpu3rd.stock.so",
+	};
+	for (size_t i = 0; i < sizeof(cpu_backed) / sizeof(cpu_backed[0]); i++) {
+		mock_caller_fname = cpu_backed[i];
+		test_opencl_available();
+		assert(clEnqueueNDRangeKernel(NULL, &mock_k_slots[0], 1, NULL, NULL,
+					      NULL, 0, NULL, NULL) == CL_INVALID_OPERATION);
+		assert(!cb_ndrange_calls);
+		test_opencl_hidden(); /* Other plugins in the same process stay blocked. */
 	}
-	mock_caller_fname = NULL;
+	mock_kgsl_present = 1;
 
 	/* Reuse addresses after a mode switch with outstanding internal refs. */
 	mark_mfsr_ctx_locked(&mock_ctx_a);
@@ -468,6 +558,9 @@ int main(void)
 	assert(b_other == (void *)(uintptr_t)0xdead0001u && cb_buf_calls == 1);
 	size_t gws[2] = { 16, 16 };
 	assert(clEnqueueNDRangeKernel(NULL, k_other, 2, NULL, gws, NULL, 0, NULL, NULL) == CL_SUCCESS);
+	mock_kgsl_present = 0;
+	assert(clEnqueueNDRangeKernel(NULL, k_other, 2, NULL, gws, NULL, 0, NULL, NULL) ==
+	       CL_INVALID_OPERATION);
 	assert(cb_ndrange_calls == 1);
 
 	/* 3. Register MFSR context + both programs and exercise full CPU Y pipeline. */
