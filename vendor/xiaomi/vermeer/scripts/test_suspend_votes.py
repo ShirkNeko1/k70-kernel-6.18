@@ -36,6 +36,18 @@ K70DSPState: phase=exit item=613 counter=19200120 count=38 entered=300 exited=40
         for field in ('ticks=10', 'entered=10', 'exited=20'):
             self.assertNotIn('unchanged', read(log.replace(field, field.split('=')[0] + '=9', 1)))
 
+    def test_aosd_publication_outside_window(self):
+        from suspend_votes import firmware_activity
+        log = """K70Boundary: phase=late type=0x64736f61 count=9 ticks=10 entered=10 exited=20 now=100
+K70Boundary: phase=early type=0x64736f61 count=10 ticks=60 entered=120 exited=170 now=200"""
+        for old, new in [('ticks=60', 'ticks=111'), ('entered=120', 'entered=50'),
+                         ('exited=170', 'exited=201'), ('count=10', 'count=9'),
+                         ('ticks=60', 'ticks=59'), ('exited=20 now', 'exited=8 now')]:
+            row = next(firmware_activity(log.replace(old, new), 110, 190, 1))
+            self.assertIn('rate_hz=unknown', row)
+            self.assertIn('record=unattributed', row)
+        self.assertIn('rate_hz=192000.00', next(firmware_activity(log, 110, 190, 1)))
+
     def test_handoff(self):
         from suspend_votes import handoff_evidence
         log = 'K70Banks: seq=1 on=1 expected=0x7/0x3 pre=0x3/0x7 post=0x3/0x5 busy=0/0'
@@ -218,6 +230,29 @@ PM: suspend exit"""
         for line in ('KiwiFast 7 noirq=host err=-16', 'KiwiRX thread=1 queued=2 threads=4'):
             self.assertIn(line, rows(line + '\n'))
 
+    def test_arc_cache_matching(self):
+        from suspend_votes import arc_cache
+        block = """K70TCSClock: seq=21 paired=1 entry=10 flush=11 exit=20 post=22
+K70TCS: seq=21 dirty=1 ret=0
+K70ARCInput: phase=late rail=cx.lvl writer=cx active=2 sleep_input=2
+K70ARCSource: seq=21 rail=cx addr=0x30000 pair=equal active=0 slots=0/0 overflow=0
+K70ARC: seq=21 rail=cx addr=1 seen=1 sleep=0x0 wake=0x0 valid=0
+K70ARCSource: seq=21 rail=xo addr=0x300c0 pair=transition active=1 slots=1/1 overflow=0
+K70ARC: seq=21 rail=xo addr=1 seen=1 sleep=0x0 wake=0x3 valid=1
+"""
+        rows = list(arc_cache(block))
+        self.assertEqual(rows, [
+            (('21', 'cx'), 'sleep=0x0 wake=0x0 pair=equal'),
+            (('21', 'xo'), 'sleep=0x0 wake=0x3 pair=transition')])
+        for old, new in [('valid=0', 'valid=1'), ('pair=equal', 'pair=partial'),
+                         ('wake=0x0', 'wake=0xffffffff'), ('seen=1', 'seen=0'),
+                         ('overflow=0', 'overflow=1'), ('rail=cx addr', 'rail=mx addr')]:
+            self.assertEqual(list(arc_cache(block.replace(old, new, 1))), rows[1:])
+        for line in block.splitlines()[3:5]:
+            self.assertEqual(list(arc_cache(block + line)), rows[1:])
+        for extra in ('K70TCS: seq=22 dirty=1 ret=-11', 'K70TCSClock: seq=20 paired=0'):
+            self.assertFalse(list(arc_cache(block + extra)))
+
     def test_source_context(self):
         extra = """K70Links: phase=late parent=cx refs=1 children=1 devices=0 full=0 child=mmcx/on:1/refs:1
 K70TCS: seq=5 dirty=0 ret=0
@@ -227,7 +262,8 @@ Abort: Pending Wakeup Sources: [timerfd]
         text = LOG.replace(LATE, extra + LATE.replace('00000000', '20000003', 1)).replace(
             EARLY, EARLY.replace('00000000', '20000003', 1))
         row = ' '.join(report(text))
-        for key in ('child=mmcx', 'arc=snapshot', 'abort_source=[timerfd]', 'drv=0 20000003'):
+        for key in ('child=mmcx', 'arc=snapshot', 'apss_cache seq=5 rail=cx unverified',
+                    'abort_source=[timerfd]', 'drv=0 20000003'):
             self.assertIn(key, row)
         for bad in ('overflow=0', 'ret=0'):
             self.assertIn('arc=unverified', ' '.join(report(text.replace(bad, bad[:-1]+'1'))))

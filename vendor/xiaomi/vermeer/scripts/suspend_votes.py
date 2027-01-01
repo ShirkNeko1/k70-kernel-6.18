@@ -371,6 +371,39 @@ def wake_context(block):
         yield f'  source={reason} preceding_records={len(rows)}'
 
 
+def arc_cache(block):
+    """Match APSS cache values to their writers, never to an AOP vote."""
+    from collections import defaultdict
+
+    sources = re.findall(r'K70ARCSource: seq=(\d+) ([^\n]+)', block)
+    if not sources:
+        return
+    values = defaultdict(list)
+    for seq, rail, data in re.findall(r'K70ARC: seq=(\d+) rail=(\w+) ([^\n]+)', block):
+        values[seq, rail].append(data.strip())
+    clock = machine_clock(block)
+    for seq, details in sources:
+        rail = re.match(r'rail=(\w+) ', details)
+        if not rail:
+            continue
+        key = seq, rail[1]
+        if (not clock or clock[0] != seq or len(values[key]) != 1 or
+                block.count(f'K70ARCSource: seq={seq} rail={rail[1]} ') != 1 or
+                not re.search(r'\boverflow=0\b', details)):
+            continue
+        match = re.fullmatch(r'addr=1 seen=1 sleep=(0x[0-9a-f]+) wake=(0x[0-9a-f]+) '
+                             r'valid=([01])', values[key][0])
+        if not match:
+            continue
+        sleep, wake, valid = (int(value, 0) for value in match.groups())
+        if max(sleep, wake) >= 0xffffffff or valid != (sleep != wake):
+            continue
+        pair = 'transition' if valid else 'equal'
+        if f'pair={pair}' not in details.split():
+            continue
+        yield key, f'sleep={sleep:#x} wake={wake:#x} pair={pair}'
+
+
 def context(block):
     from suspend_residency import summarize as residency
 
@@ -379,9 +412,15 @@ def context(block):
     for line in re.findall(r'K70(?:Links|ARCInput): [^\n]+', block):
         yield '  ' + line
     seqs = re.findall(r'K70TCS: seq=(\d+) dirty=[01] ret=0\b', block)
+    cache = dict(arc_cache(block))
     for seq, details in re.findall(r'K70ARCSource: seq=(\d+) ([^\n]+)', block):
-        status = 'snapshot' if seqs == [seq] and 'overflow=0' in details else 'unverified'
+        status = ('snapshot' if seqs == [seq] and block.count('K70TCS:') == 1
+                  and 'overflow=0' in details.split() else 'unverified')
         yield f'  arc={status} seq={seq} {details}'
+        rail = re.match(r'rail=(\w+) ', details)
+        if rail:
+            result = cache.get((seq, rail[1]), 'unverified')
+            yield f'  apss_cache seq={seq} rail={rail[1]} {result}'
     pairs, bad, totals = residency(block.splitlines())
     if pairs == 1 and not bad:
         for name in ('apss', 'modem', 'adsp', 'adsp_island', 'cdsp'):
@@ -533,6 +572,16 @@ def firmware_activity(block, entry, end, d4):
             yield (f'  firmware={name} entries=0 rate_hz=unknown cpu_d4={d4} '
                    f'record=unchanged last_exit_age_ms={age}')
             continue
+        # AOP copies cumulative hardware counters after deep WFI. A new
+        # publication can include time outside this suspend attempt.
+        if name == 'aosd':
+            prev_enter, prev_exit = map(int, rows[0][3:5])
+            entered, exited = map(int, rows[1][3:5])
+            if not (prev_enter <= prev_exit <= start <= entered < exited <= stop
+                    and count > 0 and exited - entered <= ticks <= stop - start):
+                yield (f'  firmware=aosd entries={count} rate_hz=unknown cpu_d4={d4} '
+                       f'record=unattributed delta_ticks={ticks}')
+                continue
         rate = count * 19200000 / (stop - start)
         yield f'  firmware={name} entries={count} rate_hz={rate:.2f} cpu_d4={d4}'
 
