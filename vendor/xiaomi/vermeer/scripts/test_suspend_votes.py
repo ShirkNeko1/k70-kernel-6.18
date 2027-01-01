@@ -159,6 +159,27 @@ PM: suspend exit""")
                          ('ret=0', 'ret=-1'), ('0x600007c2', '0x400007c2')]:
             self.assertNotIn('consistent=1', ' '.join(report(text.replace(old, new))))
 
+    def test_passive_mc0(self):
+        words = '00000000' * 2 + '20498823' + '00000000' * 17
+        text = f"""PM: suspend entry
+K70DRV: seq=6 phase=late passive=1
+K70DRV: seq=6 phase=early counter=23 ticks=2 off=0x1f0 words={words}
+K70TCS: seq=14 dirty=1 ret=0
+K70RSC: seq=14 id=2 dev=17a00000.rsc mc_addr=0x50000
+K70Vote: seq=14 bcm=MC0 addr=1 sleep=0x600e429a n=1 at=3/0 wake=0x601a0823 n=1 at=5/0 ret=0
+K70MCAvg: sample_ns=12 updates=9 sum=439228 dev=a600000.dwc3 tag=0x7 avg=240000 peak=700000
+K70MCSource: dev=dcvs tag=0x3 avg=199228 peak=2188000 ties=1 init=0 updates=9 voted=9 votes=8
+K70MCScale: peak=2188000 width=16 bus=4 channels=4 scale=1000 unit=4200000 amc=104/2083 wake=104/2083 sleep_raw=57/666
+PM: suspend exit"""
+        result = ' '.join(report(text))
+        self.assertIn('consistent=0', result)
+        self.assertIn('drv2_early_peak_match=1 samples=1', result)
+        self.assertIn('mc0_sleep_candidate=a600000.dwc3 tag=0x7 x=57 y=666', result)
+        self.assertIn('consistent=1', ' '.join(report(text.replace('20498823', '201a0823'))))
+        for old, new in [('tag=0x7', 'tag=0x3'), ('updates=9 sum', 'updates=8 sum'),
+                         ('0x600e429a', '0x40000000'), ('57/666', '0/0')]:
+            self.assertNotIn('mc0_sleep_candidate=', ' '.join(report(text.replace(old, new))))
+
     def test_boundary(self):
         a = 'K70Boundary: phase=late type=0x64737863 count=3 ticks=20\n'
         b = 'K70Boundary: phase=early type=0x64737863 count=4 ticks=40\n'

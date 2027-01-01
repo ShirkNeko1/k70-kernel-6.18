@@ -412,6 +412,8 @@ QCRIL 构造日志使用带日期、PID 和 TID 的 logcat threadtime 格式，�
 
 排查 DRV 2 时同时保留 K70RSC、K70MCSource、K70MCScale、K70TCS、K70Vote 和 K70DRV。按[MC0 峰值来源与换算](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#mc0-峰值来源与换算)核对唤醒、睡眠命令以及实际峰值来源。low14 没有直接的 MHz 单位。
 
+`suspend_votes.py` 的 `samples=1` 表示只有恢复时主动查询的样本。`drv2_early_peak_match` 只比较有效的恢复峰值与 MC0 唤醒峰值，`consistent` 还要求所有可用样本的平均带宽、峰值、有效位和来源换算吻合。`mc0_sleep_candidate` 要求同代次的请求包含睡眠标签，且其带宽换算结果与原始睡眠桶和写入命令同时吻合。只记录最大平均带宽请求，缺行不代表没有客户端。MC0 的 `0x40000000` 只含提交位。
+
 若文件不存在，先查版本、调试配置和当前进程的 debugfs 挂载视图。缺失值不能记作零。拔线前后分别保存统计，比较同次启动的计数增量。用 `K70XO` 对照进入 s2idle 时 USB 时钟的 direct、boot_hold 和 incomplete。boot_hold 反映时钟框架的启动引用，不能单凭该标记判定 USB 仍在传输或强制关钟。
 
 DWC3 使用 `dr_mode=otg` 和 `usb-role-switch`，默认角色为 peripheral。GCC 在 Vermeer 上核对内建 DWC3、双角色、角色切换、USB 2.0 高速模式和四路时钟映射。全部匹配后，cfg_noc、core、iface、mock_utmi 由 DWC3 的批量时钟接口管理，GCC 不额外保留这四路启动引用。sleep、XO 和 USB 会话唤醒策略沿用原配置。

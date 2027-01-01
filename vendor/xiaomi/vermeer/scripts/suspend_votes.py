@@ -60,10 +60,29 @@ def mc_evidence(block, matches):
     same_vote = ((programmed >> 14) & 0x3fff, programmed & 0x3fff) == (
         min(int(x), 0x3fff), min(int(y), 0x3fff))
     consistent = (same_vote and computed == int(y) and ties == '1' and int(init) < peak
-                  and int(request) == peak and compare(wake) == 'YY' and rsc[0][1] == '2'
+                  and int(request) == peak and compare(wake) == 'Y' * len(raw) and rsc[0][1] == '2'
                   and bool(programmed & (1 << 29)))
     yield (f'  width={width} bus={bus} scale={factor} unit={unit} calculated_y={computed} '
            f'wake_y={y} consistent={int(consistent)}')
+
+    # Resume may change average bandwidth before AOP answers the query.
+    early = raw[-1]
+    peak_match = bool(early & (1 << 29)) and (early & 0x3fff) == int(y)
+    yield (f'  drv2_early_peak_match={int(peak_match)} samples={len(raw)} '
+           f'sleep_valid={int(bool(int(sleep, 16) & (1 << 29)))}')
+    clients = re.findall(r'K70MCAvg: sample_ns=\d+ updates=(\d+) sum=\d+ dev=(\S+) '
+                         r'tag=(0x[0-9a-f]+) avg=(\d+) peak=(\d+)', block)
+    if len(clients) != 1:
+        return
+    generation, client, tags, ab, ib = clients[0]
+    if generation != updates or not int(tags, 16) & 4:
+        return
+    sx = bcm_div(bcm_div(int(ab) * width, bus * channels) * factor, unit)
+    sy = bcm_div(bcm_div(int(ib) * width, bus) * factor, unit)
+    cmd = int(sleep, 16)
+    if (cmd & (1 << 29) and original == f'{sx}/{sy}' and
+            (cmd >> 14) & 0x3fff == sx and cmd & 0x3fff == sy):
+        yield f'  mc0_sleep_candidate={client} tag={tags} x={sx} y={sy}'
 
 
 def boundaries(block):
