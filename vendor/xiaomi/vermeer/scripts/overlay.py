@@ -188,6 +188,22 @@ def disable_compress_capture(build_prop):
         replace_line(build_prop, f"{key}=true", f"{key}=false")
 
 
+def disable_widevine_ce_smmu(build_prop):
+    # Mainline 6.18 has no downstream /dev/qce (qcedev-mod_dlkm) node. Without
+    # disabling CE SMMU VA mapping, liboemcrypto.so fails cp_qce_open() inside
+    # OEMCrypto_Initialize() and forces Widevine down to L3.
+    key = "vendor.wv.oemcrypto.debug.enable_ce_smmu"
+    text = build_prop.read_text()
+    lines = text.splitlines()
+    existing = [line for line in lines if line.startswith(key + "=")]
+    if not existing:
+        build_prop.write_text(text.rstrip("\n") + f"\n{key}=false\n")
+    elif existing == [f"{key}=true"]:
+        replace_line(build_prop, f"{key}=true", f"{key}=false")
+    elif existing != [f"{key}=false"]:
+        raise ValueError(f"{build_prop}: unexpected {key} entries: {existing!r}")
+
+
 def placement_action():
     # Seed only the three Kalama defaults at boot, even if post-boot
     # cannot read WALT sysctls. Later Power HAL changes remain effective.
@@ -967,6 +983,7 @@ def patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix,
     replace_line(build_prop, "vendor.audio.feature.a2dp_offload.enable=true",
                  "vendor.audio.feature.a2dp_offload.enable=false")
     disable_compress_capture(build_prop)
+    disable_widevine_ce_smmu(build_prop)
     prop_text = build_prop.read_text()
     for extra_prop in (
         "persist.bluetooth.disable.mihc=true",

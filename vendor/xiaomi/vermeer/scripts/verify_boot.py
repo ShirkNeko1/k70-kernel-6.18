@@ -226,9 +226,10 @@ def verify_overlay_compat(overlay, out, kernel, vendor_image=None, allow_userdat
             b"vendor.audio.compress_capture.enabled=false",
             b"vendor.audio.compress_capture.aac=false",
             b"vendor.audio.feature.compress_in.enable=false",
+            b"vendor.wv.oemcrypto.debug.enable_ce_smmu=false",
         ):
             if props.splitlines().count(prop) != 1:
-                raise ValueError(f"Unexpected compress capture property: {prop.decode()}")
+                raise ValueError(f"Unexpected overlay property: {prop.decode()}")
     if OS402.encode() not in props.splitlines():
         return
     if vendor_image and overlay == out / "gki-ddk-assets/vendor-overlay.erofs":

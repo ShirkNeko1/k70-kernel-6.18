@@ -8,7 +8,8 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
-from overlay import (ASSETS, disable_compress_capture, graphics_tail, patch_camera_egl_version,
+from overlay import (ASSETS, disable_compress_capture, disable_widevine_ce_smmu,
+                     graphics_tail, patch_camera_egl_version,
                      renderengine_actions, split_frame_history_lock)
 
 
@@ -112,6 +113,29 @@ class GraphicsTest(unittest.TestCase):
             )
             with self.assertRaises(ValueError):
                 disable_compress_capture(prop)
+
+    def test_disable_widevine_ce_smmu(self):
+        key = 'vendor.wv.oemcrypto.debug.enable_ce_smmu'
+        with TemporaryDirectory() as tmp:
+            prop = Path(tmp) / 'build.prop'
+            prop.write_text('drm.service.enabled=true\n')
+            disable_widevine_ce_smmu(prop)
+            expected = f'drm.service.enabled=true\n{key}=false\n'
+            self.assertEqual(prop.read_text(), expected)
+            disable_widevine_ce_smmu(prop)
+            self.assertEqual(prop.read_text(), expected)
+
+            prop.write_text(f'{key}=true\n')
+            disable_widevine_ce_smmu(prop)
+            self.assertEqual(prop.read_text(), f'{key}=false\n')
+
+            prop.write_text(f'{key}=invalid\n')
+            with self.assertRaises(ValueError):
+                disable_widevine_ce_smmu(prop)
+
+            prop.write_text(f'{key}=false\n{key}=false\n')
+            with self.assertRaises(ValueError):
+                disable_widevine_ce_smmu(prop)
 
     def test_renderengine_selection(self):
         # Evaluate init's property conditions and expand defaults in command order.
