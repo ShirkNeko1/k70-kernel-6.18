@@ -423,7 +423,9 @@ Vermeer 默认内建 `CONFIG_INTERCONNECT_QCOM_BCM_VOTER_VERMEER=y`。`bcm-voter
 | `vermeer_allow_sh0_idle` | 1 | SH0 无真实睡眠请求时允许归零 |
 | `vermeer_allow_cn0_idle` | 1 | CN0 无真实睡眠请求时允许归零 |
 
-**拔线待机有热复位风险。** 旧版本曾在这三路同时归零时发生 SoC 热复位。测试前备好可恢复镜像，先核对 `qcom_rpmh.mc_auto=0` 和 `vermeer_allow_mc0_idle=0`，避免 M3 交接撤销 MC0 下限。核对 `K70Vote`、`K70TCS` 的 mc_drop 和 mc_fault，再测 Wi-Fi 保活、RTC 闹钟及电源键唤醒。如需恢复保护，将 board.config 的 SN0、SH0、CN0 三项启动值全部改回 0，保留两个 MC0 开关为 0。
+板级默认 `qcom_rpmh.mc_auto=1`。仅在 s2idle 的快速交接或普通 M3 空闲窗口内，RPMh 临时撤销唯一标记的 MC0 合成下限。真实睡眠请求和唤醒投票保留。调试版核对同轮 `K70TCS` 的 mc_drop、mc_rewritten、mc_fault 和 `K70Vote` 的 MC0 sleep，另查 `K70DDRSyncLPM` 与 `K70AOSS` 是否增长。
+
+**拔线待机有热复位风险。** 测试前备好可恢复镜像，验证 Wi-Fi 保活、RTC 闹钟和电源键唤醒。要恢复 MC0 保护，将 board.config 中 `qcom_rpmh.mc_auto` 改为 0，保持 `vermeer_allow_mc0_idle=0`。需要恢复全部保护时再将 SN0、SH0、CN0 三项启动值改为 0。
 
 如改为 `m`，应让 SM8550 互连驱动也按模块加载。先加载 RPMh 和 `icc-bcm-voter`，再加载 `bcm-voter-vermeer.ko`，最后加载 `qnoc-sm8550`。直接加载策略模块时传入 `vermeer_allow_sn0_idle=1 vermeer_allow_sh0_idle=1 vermeer_allow_cn0_idle=1`，不带模块前缀。注册和注销只影响后续提交，不会重放已有投票。为覆盖启动阶段，请保留默认内建组合。
 

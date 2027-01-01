@@ -615,9 +615,10 @@ static bool vermeer_mc_floor_only(struct rpmh_ctrlr *ctrlr)
 	return found;
 }
 
-static bool vermeer_fast_mc_idle(struct rpmh_ctrlr *ctrlr)
+static bool vermeer_mc_idle(struct rpmh_ctrlr *ctrlr, bool fast)
 {
-	return vermeer_fast_handoff() && READ_ONCE(mc_auto) && !mc_fault &&
+	return (fast ? vermeer_fast_handoff() : READ_ONCE(mc_idle_m3)) &&
+	       READ_ONCE(mc_auto) && !mc_fault &&
 	       vermeer_mc_floor_only(ctrlr);
 }
 
@@ -651,9 +652,8 @@ void vermeer_mc_window(bool entering)
 	}
 #endif
 	/* Limit the fast report to this machine_suspend iteration. */
-	mc_fast_window = entering && vermeer_fast_mc_idle(ctrlr);
-	mc_window = mc_fast_window || (entering && READ_ONCE(mc_auto) &&
-				      !mc_fault && READ_ONCE(mc_idle_m3));
+	mc_fast_window = entering && vermeer_mc_idle(ctrlr, true);
+	mc_window = mc_fast_window || (entering && vermeer_mc_idle(ctrlr, false));
 	if (!entering && mc_programmed)
 		ctrlr->dirty = true;
 	spin_unlock_irqrestore(&ctrlr->cache_lock, flags);
@@ -1280,7 +1280,7 @@ int rpmh_flush(struct rpmh_ctrlr *ctrlr, bool from_pd)
 #if defined(CONFIG_XIAOMI_VERMEER) && IS_BUILTIN(CONFIG_QCOM_RPMH) && IS_ENABLED(CONFIG_SUSPEND)
 	if (ctrlr == k70_apps_ctrlr && vermeer_mc_addr) {
 		/* Recheck after late votes and before reusing a programmed TCS. */
-		if (mc_fast_window && !vermeer_fast_mc_idle(ctrlr)) {
+		if (mc_window && !vermeer_mc_idle(ctrlr, mc_fast_window)) {
 			mc_fast_window = false;
 			mc_window = false;
 		}

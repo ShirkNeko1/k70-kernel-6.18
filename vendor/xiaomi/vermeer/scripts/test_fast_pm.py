@@ -952,6 +952,15 @@ int main(void)
     vermeer_mc_window(true);
     handoff = false;
     assert(!rpmh_flush(&apps, false) && !mc_window && !mc_programmed);
+    mc_idle_m3 = true;
+    vermeer_mc_window(true);
+    assert(mc_window && !mc_fast_window);
+    apps.cache.first = &real;
+    assert(!rpmh_flush(&apps, false) && !mc_window && !mc_programmed);
+    apps.cache.first = NULL;
+    vermeer_mc_window(true);
+    mc_idle_m3 = false;
+    assert(!rpmh_flush(&apps, false) && !mc_window && !mc_programmed);
     handoff = true;
     vermeer_mc_window(true);
     assert(!rpmh_flush(&apps, false) && mc_programmed);
@@ -1308,7 +1317,7 @@ ddr_mhz=200 cp=1 count=1 ticks=100
     def test_vermeer_idle_votes(self):
         src = (ROOT / 'drivers/interconnect/qcom/bcm-voter-vermeer.c').read_text()
         cfg = (ROOT / 'arch/arm64/configs/vermeer/board.config').read_text()
-        self.assertIn('qcom_rpmh.mc_auto=0 ', cfg)
+        self.assertIn('qcom_rpmh.mc_auto=1 ', cfg)
         for name in ('sn0', 'sh0', 'cn0', 'mc0'):
             param = f'vermeer_allow_{name}_idle'
             self.assertIn(f'bcm_voter_vermeer.{param}={int(name != "mc0")}', cfg)
