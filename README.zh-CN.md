@@ -422,7 +422,7 @@ DWC3 使用 `dr_mode=otg` 和 `usb-role-switch`，默认角色为 peripheral。G
 
 验证时分别覆盖拔线休眠、已配置的 ADB 会话、OTG 主机和主机切回外设。拔线窗口中若 `K70XO` 为 `incomplete=0`，检查四路是否仍有 `boot_hold=1`。若 `boot_hold=0` 但仍有 direct 引用，按角色、连接状态和 runtime PM 继续查。ADB 连接时允许有活跃引用。确认重插后可枚举、OTG 设备可识别和安全移除，再比较 AOP 计数。
 
-默认 `mem_sleep_default=s2idle`。PSCI `deep` 有卡死重启风险，长时待机功耗需单独测量。用 `/sys/power/mem_sleep` 查看当前模式。DWC3 在已配置的 USB 数据会话中保留连接和唤醒中断。FunctionFS 的 adb 端点完成非空传输后提供 2 秒唤醒保护，每 500 ms 检查一次可续期的子进程和 USB 在线状态。空读和闲置 PTY 不续期。无线 ADB 离线不能单独证明系统卡死。
+默认 `mem_sleep_default=s2idle`。PSCI `deep` 有卡死重启风险，长时待机功耗需单独测量。用 `/sys/power/mem_sleep` 查看当前模式。DWC3 在已配置的 USB 数据会话中保留连接和唤醒中断。未保留会话且设备端已绑定时，Vermeer 在系统休眠关断控制器前屏蔽专用中断，恢复初始化成功后再开启。PMIC USB 电源通知与新 UCSI 连接器事件各有 50 毫秒唤醒窗口。连接器工作随系统冻结，GLINK 命令应答仍可处理。系统休眠中收到的 USB 角色通知在控制器恢复后按最后一次请求处理。验证插线恢复时核对启动 ID、USB 枚举、ADB 数据传输和 `/proc/interrupts` 中 dwc3 的增量。遇到 `UCSI read failed` 或 `UCSI write failed` 时先区分报文过短（-90）、固件报错（-5）、传输中服务断开（-104）和超时（-110）。请求发送成功后若等待 GLINK 应答超时，UCSI 会暂停普通传输（-11），给迟到应答留出 250 毫秒。仍无应答时，驱动注销旧端口，用相反方向的请求探测服务，成功后重新注册并读取端口。连续探测失败时每隔 1 秒重试，一轮最多 3 次，随后等待新的 UCSI 通知、原方向应答或服务重连。若一直未恢复，保留 PMIC GLINK 服务状态及首次超时前后的日志。若启动 ID 改变，停止重复插拔，先保存 pstore、上次 PM 阶段和启动日志。FunctionFS 的 adb 端点完成非空传输后提供 2 秒唤醒保护，每 500 ms 检查一次可续期的子进程和 USB 在线状态。空读和闲置 PTY 不续期。无线 ADB 离线不能单独证明系统卡死。
 
 Vermeer 默认内建 `CONFIG_INTERCONNECT_QCOM_BCM_VOTER_VERMEER=y`。`bcm-voter-vermeer` 在 `core_initcall` 阶段先于 `qnoc-sm8550` 注册回调，仅匹配 `xiaomi,vermeer`。内建时使用 `bcm_voter_vermeer.` 前缀，启动后可查看 `/sys/module/bcm_voter_vermeer/parameters/`。四个布尔参数的文件权限为 `0644`。板级启动值见下表。不要在挂起过程中修改，参数变化只影响后续聚合。
 
@@ -443,7 +443,7 @@ Vermeer 默认内建 `CONFIG_INTERCONNECT_QCOM_BCM_VOTER_VERMEER=y`。`bcm-voter
 
 在主机上运行 `python3 vendor/xiaomi/vermeer/scripts/suspend_residency.py < dmesg.txt`，输入同一次启动保存的内核日志。脚本配对 `K70PM(pre_suspend)` 和 `K70PM(post_suspend)`，沿用高通统计驱动的 19.2 MHz 计数器换算。各域单独统计有效窗口、进入次数、累计休眠毫秒数和按时长加权的驻留率。计数回退、缺失或超出窗口的异常样本会被排除。窗口含准备、恢复和中止尝试，需结合休眠成功计数和唤醒来源判断。驻留率不能直接换算为耗电量。
 
-`suspend_votes.py` 的 `firmware` 行按同轮两次采样的时差计算各域进入频率，`cpu_d4` 是这一轮 CPU 集群 D4 计数增量。各域计数不能相加推算 Android 唤醒次数。调试版 `K70DSPState` 在 s2idle 平台回调中读取 ADSP 睡眠票（606）与 island（613），恢复后输出。读取失败、计数回退或采样未覆盖机器休眠区间时跳过该项频率。`K70DSPClient` 只列版本 1 的活跃保护域槽，pd 为固件标识低 7 位，无法直接对应 Android 进程。
+`suspend_votes.py` 的 `firmware` 行按同轮两次采样的时差计算各域进入频率，`cpu_d4` 是这一轮 CPU 集群 D4 计数增量。AOSD、CXSD 或 DDR 的计数、累计时间和进出时间戳全部不变时标记 `record=unchanged` 和 `rate_hz=unknown`。`last_exit_age_ms` 表示截至第二次采样距记录中最后一次退出的毫秒数，时间戳无效或尚未退出时为 `unknown`。仅凭未变化的记录无法判断硬件驻留率。各域计数不能相加推算 Android 唤醒次数。调试版 `K70DSPState` 在 s2idle 平台回调中读取 ADSP 睡眠票（606）与 island（613），恢复后输出。读取失败、计数回退或采样未覆盖机器休眠区间时跳过该项频率。`K70DSPClient` 只列版本 1 的活跃保护域槽，pd 为固件标识低 7 位，无法直接对应 Android 进程。
 
 ### CPUCP、DCVS 与内存带宽
 
