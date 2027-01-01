@@ -1649,6 +1649,30 @@ int main(void) {
 }
 """)
 
+    def test_cdsp_event(self):
+        src = (ROOT / 'drivers/platform/xiaomi/vermeer/sleep-stats.c').read_text()
+        self.execute(r"""
+#include <string.h>
+typedef uint32_t u32;
+""" + src[src.index('struct cdsp_event {'):src.index('/* Passive snapshots only.')] + r"""
+int main(void)
+{
+    struct cdsp_event e;
+    u32 data[] = {0x10040001, 0x201c0001, 800000, 2, 1, 3600000000U, 0, 70};
+    assert(!cdsp_read_event(data, sizeof(data), &e));
+    assert(e.khz == 800000 && e.ab_hi == 1 && e.ib_lo == 3600000000U && e.latency == 70);
+    assert(cdsp_read_event(data, 4, &e) == -ENOENT);
+    assert(cdsp_read_event(data, sizeof(data)-1, &e) == -EINVAL);
+    data[1] = 0x20180001;
+    assert(cdsp_read_event(data, sizeof(data), &e) == -EINVAL);
+    data[0] = 0;
+    assert(cdsp_read_event(data, sizeof(data), &e) == -EINVAL);
+    data[0] = 0x10050001;
+    assert(cdsp_read_event(data, sizeof(data), &e) == -EINVAL);
+    return 0;
+}
+""")
+
     def test_drv_votes(self):
         src = (ROOT / 'drivers/platform/xiaomi/vermeer/sleep-stats.c').read_text()
         self.execute(r"""

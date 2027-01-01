@@ -7,11 +7,14 @@
 #include <linux/mutex.h>
 #include <linux/slab.h>
 #include <linux/soc/qcom/qcom_aoss.h>
+#include <linux/soc/qcom/smem.h>
 #include <linux/ioport.h>
 #include <linux/of.h>
 #include <linux/seq_file.h>
 #include <linux/soc/qcom/vermeer.h>
 #include <clocksource/arm_arch_timer.h>
+
+#include "../../../misc/fastrpc_vermeer_compat.h"
 
 #if defined(CONFIG_INET) && defined(CONFIG_TRACEPOINTS)
 #include <trace/events/tcp.h>
@@ -526,6 +529,79 @@ static void vermeer_changes(struct vermeer_votes *v, const char *phase, int off,
 		phase, v->saved_seq, pair, records, rows, off, arch_timer_read_counter());
 }
 
+/* MiCode 5.15 sysmon_subsystem_stats.c, CDSP host 5, SMEM 634 feature 2. */
+#if IS_BUILTIN(CONFIG_QCOM_SMEM)
+struct cdsp_event {
+	u32 khz, ab_lo, ab_hi, ib_lo, ib_hi, latency;
+};
+
+static int cdsp_read_event(const u32 *data, size_t size, struct cdsp_event *event)
+{
+	while (size >= sizeof(*data)) {
+		u32 header = READ_ONCE(*data);
+		size_t len = (header >> 16) & 0xfff;
+
+		if (len < sizeof(*data) || len > size || len % sizeof(*data))
+			return -EINVAL;
+		if (header >> 28 == 2) {
+			if (len < sizeof(*data) + sizeof(*event))
+				return -EINVAL;
+			memcpy(event, data + 1, sizeof(*event));
+			return READ_ONCE(*data) == header ? 0 : -EAGAIN;
+		}
+		size -= len;
+		data += len / sizeof(*data);
+	}
+	return -ENOENT;
+}
+
+/* Passive snapshots only. No DSP RPC or clock requests at either boundary. */
+static void cdsp_boundary(const char *phase, u32 seq)
+{
+	struct cdsp_event event = {};
+	struct {
+		u32 version, latency, stamp;
+		struct { u32 pd, active; } clients[5];
+	} pm;
+	struct {
+		u32 type, count;
+		u64 entered, exited, ticks;
+	} sleep;
+	size_t size;
+	void *p;
+	int ret;
+
+#ifdef CONFIG_XIAOMI_VERMEER_ADSPRPC_COMPAT
+	vermeer_adsprpc_snapshot(phase, seq);
+#endif
+	p = qcom_smem_get(5, 607, &size);
+	if (!IS_ERR_OR_NULL(p) && size >= sizeof(sleep)) {
+		memcpy(&sleep, p, sizeof(sleep));
+		pr_info("K70CDSPSleep: seq=%u phase=%s count=%u entered=%llu exited=%llu ticks=%llu now=%llu\n",
+			seq, phase, sleep.count, sleep.entered, sleep.exited, sleep.ticks,
+			arch_timer_read_counter());
+	}
+
+	p = qcom_smem_get(5, 634, &size);
+	ret = IS_ERR_OR_NULL(p) ? -ENODATA : cdsp_read_event(p, size, &event);
+	if (ret)
+		pr_info("K70CDSPVote: seq=%u phase=%s err=%d\n", seq, phase, ret);
+	else
+		pr_info("K70CDSPVote: seq=%u phase=%s khz=%u ab=%llu ib=%llu latency_raw=%u\n",
+			seq, phase, event.khz, ((u64)event.ab_hi << 32) | event.ab_lo,
+			((u64)event.ib_hi << 32) | event.ib_lo, event.latency);
+
+	p = qcom_smem_get(5, 624, &size);
+	if (IS_ERR_OR_NULL(p) || size < sizeof(pm))
+		return;
+	memcpy(&pm, p, sizeof(pm));
+	pr_info("K70CDSPPM: seq=%u phase=%s version=%u stamp=%u latency_raw=%u active=%u/%u/%u/%u/%u\n",
+		seq, phase, pm.version, pm.stamp, pm.latency, pm.clients[0].active,
+		pm.clients[1].active, pm.clients[2].active, pm.clients[3].active,
+		pm.clients[4].active);
+}
+#endif
+
 /* Observe the validated firmware table before QMP. Never force freqsync here. */
 void vermeer_ddr_boundary(struct vermeer_votes *v, const char *phase)
 {
@@ -537,6 +613,9 @@ void vermeer_ddr_boundary(struct vermeer_votes *v, const char *phase)
 		return;
 	guard(mutex)(&v->lock);
 	vermeer_cpuss_boundary(phase, v->seq + !strcmp(phase, "late"));
+#if IS_BUILTIN(CONFIG_QCOM_SMEM)
+	cdsp_boundary(phase, v->seq + !strcmp(phase, "late"));
+#endif
 	soc = msg_offset(readl(v->base + 4));
 	ddr = msg_offset(readl(v->base + 0x1c));
 	off = vote_offset(v->base);

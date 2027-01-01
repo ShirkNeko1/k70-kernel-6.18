@@ -352,9 +352,13 @@ cat /sys/kernel/debug/qcom_stats/vermeer_sleep
 
 需要核对 DDR 投票时，在清醒状态单独读取调试版的 `/sys/kernel/debug/qcom_stats/drvs_ddr_votes`。当前仅支持 19 行 DDR 表，其他行数不发送投票查询。读取会向 AOP 请求一次即时快照，恢复后的值无法证明睡眠期间是否撤票。不要在挂起过程中轮询。见[20 个 DRV 槽位的采集和比较](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#ddr-投票快照)。
 
-Vermeer 调试版在 s2idle 的 suspend_late 仅读取共享内存中的睡眠计数，resume_early 才向 AOP 请求 DDR 投票。保留完整的 `PM: suspend entry` 到 `PM: suspend exit` 内核日志。用 [suspend_votes.py](vendor/xiaomi/vermeer/scripts/suspend_votes.py) 配对 `K70DRV`。请求可能影响时序，挂起失败回滚也可能产生恢复快照。见[采集和解释方法](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#挂起与恢复的-ddr-投票)。
+Vermeer 调试版在 s2idle 的 suspend_late 被动采样睡眠计数与 CDSP 资源请求，resume_early 才向 AOP 请求 DDR 投票。保留完整的 `PM: suspend entry` 到 `PM: suspend exit` 内核日志。用 [suspend_votes.py](vendor/xiaomi/vermeer/scripts/suspend_votes.py) 配对 `K70DRV`。请求可能影响时序，挂起失败回滚也可能产生恢复快照。见[采集和解释方法](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#挂起与恢复的-ddr-投票)。
 
 启用 `CONFIG_XIAOMI_VERMEER_ADSPRPC_COMPAT=y` 时同时接入 `cdsprmglink-apps-dsp`。调试版的 `K70CDSPRM` 中 feature=12 表示协议版本，feature=2 的 value=1/2 表示请求或撤销 CPU 延迟限制。该限制与 DDR 带宽投票分开记录。
+
+挂起边界的 `K70CDSPRPC` 在 ret=0 时有效。waiting 是仍待回包的兼容请求数，clients 是对应会话位图（位 0 对应会话 1），release 是其中释放进程的请求数，first 是按上下文编号遇到的首个请求的 handle/sc。监听线程长期等待反向调用属于正常情况。关闭设备时可查 `K70CDSPRelease` 的释放返回值 ret、遗留请求总数 pending 和其中仍待回包的数量 waiting。日志有限流，释放成功也不能单独证明固件已撤票。
+
+调试版按相同的 `seq` 和 `phase=late/early` 对照 `K70CDSPSleep`、`K70CDSPVote` 和 `K70CDSPPM`。若 entered 大于 exited，CDSP 正处于睡眠投票区间，比较驻留时间时需将 now 减 entered 加到 ticks 上。Q6 的 ab、ib 为原始字节带宽值，不能直接与 BCM 的 14 位编码比较。latency_raw 是原始延迟字段，Q6 的零值表示未请求限制。active 按固件五个保护域槽位列出客户端数量。缺失或 err 表示无法取得该项，不能按零票处理。两次边界采样都不代表睡眠全过程。
 
 v34 调试版可在同一启动的清醒测试窗口前后各读取一次 `ddr_stats`，随后保存同目录的 `vermeer_sleep`。保留开机至回插后的完整内核日志。以下命令在仓库根执行，文件名代表同一启动的采集结果。
 
