@@ -1974,6 +1974,103 @@ int main(void) {
 }
 """)
 
+    def test_rpmh_icc_rollback_continues(self):
+        src = (ROOT / 'drivers/interconnect/core.c').read_text()
+        start = src.index('static int apply_constraints(')
+        self.assertIn('apply_constraints(path, true)', src)
+        self.execute(r"""
+struct icc_node;
+struct icc_provider { bool inter_set; int (*set)(struct icc_node *,struct icc_node *); };
+struct icc_node { struct icc_provider *provider; int error, calls; };
+struct icc_path { int num_nodes; struct { struct icc_node *node; } reqs[4]; };
+static int commit(struct icc_node *a,struct icc_node *b) {
+    b->calls++;
+    return b->error;
+}
+""" + src[start:src.index('\n}',start)+2] + r"""
+int main(void) {
+    struct icc_provider p[4]={{true,commit},{true,commit},{true,commit},{true,commit}};
+    struct icc_node n[4]={{p},{p+1,-EBUSY},{p+2,-EIO},{p+3}};
+    struct icc_path path={.num_nodes=4};
+    for(int i=0;i<4;i++) path.reqs[i].node=&n[i];
+    assert(apply_constraints(&path,false)==-EBUSY);
+    assert(n[1].calls==1 && !n[2].calls && !n[3].calls);
+    assert(apply_constraints(&path,true)==-EBUSY);
+    assert(n[1].calls==2 && n[2].calls==1 && n[3].calls==1);
+    return 0;
+}
+""")
+
+    def test_rpmh_icc_reject_active(self):
+        src = (ROOT / 'drivers/interconnect/qcom/bcm-voter.c').read_text()
+        icc = (ROOT / 'drivers/interconnect/qcom/icc-rpmh.c').read_text()
+        start = src.index('int qcom_icc_bcm_voter_commit(')
+        set_start = icc.index('int qcom_icc_set(')
+        self.execute(r"""
+#define MAX_VCD 1
+#define MAX_BCMS 1
+#define CONFIG_XIAOMI_VERMEER 1
+#define guard(t) (void)
+static int hooks_lock;
+enum { QCOM_ICC_BUCKET_AMC, QCOM_ICC_BUCKET_WAKE, QCOM_ICC_BUCKET_SLEEP };
+struct qcom_icc_bcm { int enable_mask, vote_x[3], vote_y[3]; int *list, *ws_list; };
+struct tcs_cmd { int value; };
+struct bcm_voter { int commit_list,ws_list; bool preserve_cache; struct tcs_cmd wake_cmds[1]; int dev; };
+struct qcom_icc_provider { struct bcm_voter *voter; };
+struct icc_node { struct qcom_icc_provider *provider; };
+struct hooks {
+    void (*adjust_sleep)(struct bcm_voter *,struct qcom_icc_bcm *);
+    bool (*use_sleep_cache)(struct bcm_voter *);
+    int (*cache_sleep)(int,struct tcs_cmd *,int *);
+};
+static struct hooks *hooks;
+static struct qcom_icc_bcm item;
+static int invalidations, fail=-EBUSY, current_value, applied, pair_fail, wake=42, sleep_value=41;
+#define mutex_lock(l) ((void)0)
+#define mutex_unlock(l) ((void)0)
+#define list_for_each_entry(b,h,m) for(b=*(h)?&item:NULL;b;b=NULL)
+#define list_for_each_entry_safe(b,t,h,m) for(b=*(h)?&item:NULL,t=NULL;b;b=t)
+#define list_del_init(l) (**(l)=0)
+#define list_empty(h) (!*(h))
+#define list_add_tail(l,h) (*(h)=1)
+#define list_sort(...) ((void)0)
+#define bcm_aggregate_mask(b) bcm_aggregate(b)
+#define bcm_aggregate(b) (applied=current_value)
+#define tcs_list_gen(v,b,c,n) do { (n)[0]=(v)->commit_list; (c)[0].value=item.vote_x[b]; } while(0)
+#define rpmh_invalidate(d) (invalidations++)
+#define rpmh_write_batch(d,s,c,n) ((void)(c),fail)
+#define pr_err(...) ((void)0)
+#define to_qcom_provider(p) (p)
+#define IS_ENABLED(x) 1
+#define of_machine_is_compatible(x) 1
+static int vermeer_rpmh_replace_batch(int d,struct tcs_cmd *w,struct tcs_cmd *s,int *n,bool floor) {
+    if (pair_fail) return -ENOMEM;
+    wake=w->value; sleep_value=s->value;
+    return 0;
+}
+""" + src[start:src.index('\n}', start)+2] + icc[set_start:icc.index('\n}',set_start)+2] + r"""
+int main(void) {
+    struct bcm_voter voter={1,1,true};
+    struct qcom_icc_provider p={&voter};
+    struct icc_node node={&p};
+    item.list=&voter.commit_list; item.ws_list=&voter.ws_list;
+    current_value=77;
+    assert(qcom_icc_set(&node,NULL)==-EBUSY);
+    assert(!invalidations && voter.commit_list && wake==42 && sleep_value==41);
+    current_value=23; fail=0; pair_fail=1;
+    item.vote_x[1]=23; item.vote_x[2]=4;
+    assert(qcom_icc_set(&node,NULL)==-ENOMEM);
+    assert(voter.commit_list && wake==42 && sleep_value==41);
+    pair_fail=0;
+    assert(!qcom_icc_set(&node,NULL));
+    assert(applied==23 && !invalidations && !voter.commit_list && wake==23 && sleep_value==4);
+    voter.commit_list=1; item.vote_x[2]=23;
+    assert(!qcom_icc_set(&node,NULL));
+    assert(invalidations==1 && !voter.ws_list && !voter.commit_list);
+    return 0;
+}
+""")
+
     def test_rpmh_control_readback_budget(self):
         src = (ROOT / 'drivers/soc/qcom/rpmh-rsc.c').read_text()
         start = src.index('static bool rpmh_poll_interrupted(')

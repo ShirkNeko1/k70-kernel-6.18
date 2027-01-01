@@ -53,6 +53,8 @@ EXPORT_SYMBOL_GPL(bcm_voter_unregister_hooks);
  * @lock: mutex to protect commit and wake/sleep lists in the voter
  * @commit_list: list containing bcms to be committed to hardware
  * @ws_list: list containing bcms that have different wake/sleep votes
+ * @wake_cmds: Staging space for paired WAKE and SLEEP updates under lock.
+ * @preserve_cache: Keep the previous sleep set until active submission succeeds.
  * @voter_node: list of bcm voters
  * @tcs_wait: mask for which buckets require TCS completion
  */
@@ -63,6 +65,10 @@ struct bcm_voter {
 	struct list_head commit_list;
 	struct list_head ws_list;
 	struct list_head voter_node;
+	bool preserve_cache;
+#ifdef CONFIG_XIAOMI_VERMEER
+	struct tcs_cmd wake_cmds[MAX_BCMS];
+#endif
 	u32 tcs_wait;
 };
 
@@ -341,12 +347,16 @@ int qcom_icc_bcm_voter_commit(struct bcm_voter *voter)
 	if (!commit_idx[0])
 		goto out;
 
-	rpmh_invalidate(voter->dev);
+	if (!voter->preserve_cache)
+		rpmh_invalidate(voter->dev);
 
 	ret = rpmh_write_batch(voter->dev, RPMH_ACTIVE_ONLY_STATE,
 			       cmds, commit_idx);
 	if (ret) {
 		pr_err("Error sending AMC RPMH requests (%d)\n", ret);
+		/* Keep the dirty BCMs for reaggregation on rollback or retry. */
+		if (voter->preserve_cache)
+			goto unlock;
 		goto out;
 	}
 
@@ -368,11 +378,28 @@ int qcom_icc_bcm_voter_commit(struct bcm_voter *voter)
 			list_del_init(&bcm->ws_list);
 	}
 
-	if (list_empty(&voter->commit_list))
+	if (list_empty(&voter->commit_list)) {
+		if (voter->preserve_cache)
+			rpmh_invalidate(voter->dev);
 		goto out;
+	}
 
 	list_sort(NULL, &voter->commit_list, cmp_vcd);
 
+#ifdef CONFIG_XIAOMI_VERMEER
+	if (voter->preserve_cache) {
+		bool mc_floor = hooks && hooks->use_sleep_cache(voter);
+
+		/* Both buckets share the same ordered BCM list and VCD boundaries. */
+		tcs_list_gen(voter, QCOM_ICC_BUCKET_WAKE, voter->wake_cmds, commit_idx);
+		tcs_list_gen(voter, QCOM_ICC_BUCKET_SLEEP, cmds, commit_idx);
+		ret = vermeer_rpmh_replace_batch(voter->dev, voter->wake_cmds, cmds,
+						 commit_idx, mc_floor);
+		if (ret)
+			goto unlock;
+		goto out;
+	}
+#endif
 	tcs_list_gen(voter, QCOM_ICC_BUCKET_WAKE, cmds, commit_idx);
 
 	ret = rpmh_write_batch(voter->dev, RPMH_WAKE_ONLY_STATE, cmds, commit_idx);
@@ -396,6 +423,7 @@ out:
 	list_for_each_entry_safe(bcm, bcm_tmp, &voter->commit_list, list)
 		list_del_init(&bcm->list);
 
+unlock:
 	mutex_unlock(&voter->lock);
 	return ret;
 }
@@ -411,6 +439,8 @@ static int qcom_icc_bcm_voter_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	voter->dev = &pdev->dev;
+	voter->preserve_cache = IS_ENABLED(CONFIG_XIAOMI_VERMEER) &&
+				of_machine_is_compatible("xiaomi,vermeer");
 	voter->np = np;
 
 	if (of_property_read_u32(np, "qcom,tcs-wait", &voter->tcs_wait))

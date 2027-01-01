@@ -325,11 +325,11 @@ static int aggregate_requests(struct icc_node *node)
 	return 0;
 }
 
-static int apply_constraints(struct icc_path *path)
+static int apply_constraints(struct icc_path *path, bool rollback)
 {
 	struct icc_node *next, *prev = NULL;
 	struct icc_provider *p;
-	int ret = -EINVAL;
+	int ret = -EINVAL, first_error = 0;
 	int i;
 
 	for (i = 0; i < path->num_nodes; i++) {
@@ -344,13 +344,17 @@ static int apply_constraints(struct icc_path *path)
 
 		/* set the constraints */
 		ret = p->set(prev, next);
-		if (ret)
-			goto out;
+		if (ret) {
+			/* One failed rollback must not strand other providers. */
+			if (!rollback)
+				return ret;
+			if (!first_error)
+				first_error = ret;
+		}
 
 		prev = next;
 	}
-out:
-	return ret;
+	return first_error ?: ret;
 }
 
 int icc_std_aggregate(struct icc_node *node, u32 tag, u32 avg_bw,
@@ -747,7 +751,7 @@ int icc_set_bw(struct icc_path *path, u32 avg_bw, u32 peak_bw)
 		trace_icc_set_bw(path, node, i, avg_bw, peak_bw);
 	}
 
-	ret = apply_constraints(path);
+	ret = apply_constraints(path, false);
 	if (ret) {
 		pr_debug("interconnect: error applying constraints (%d)\n",
 			 ret);
@@ -758,7 +762,16 @@ int icc_set_bw(struct icc_path *path, u32 avg_bw, u32 peak_bw)
 			path->reqs[i].peak_bw = old_peak;
 			aggregate_requests(node);
 		}
-		apply_constraints(path);
+		if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) &&
+		    of_machine_is_compatible("xiaomi,vermeer")) {
+			int err = apply_constraints(path, true);
+
+			if (err)
+				pr_err_ratelimited("ICC bandwidth rollback failed (%d) after %d\n",
+						   err, ret);
+		} else {
+			apply_constraints(path, false);
+		}
 	}
 
 	mutex_unlock(&icc_bw_lock);

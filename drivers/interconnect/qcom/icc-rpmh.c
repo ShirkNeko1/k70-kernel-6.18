@@ -122,6 +122,7 @@ int qcom_icc_set(struct icc_node *src, struct icc_node *dst)
 {
 	struct qcom_icc_provider *qp;
 	struct icc_node *node;
+	int ret;
 
 	if (!src)
 		node = dst;
@@ -130,8 +131,10 @@ int qcom_icc_set(struct icc_node *src, struct icc_node *dst)
 
 	qp = to_qcom_provider(node->provider);
 
-	qcom_icc_bcm_voter_commit(qp->voter);
-
+	/* Let icc_set_bw() restore the previous requests on a failed commit. */
+	ret = qcom_icc_bcm_voter_commit(qp->voter);
+	if (ret && IS_ENABLED(CONFIG_XIAOMI_VERMEER) && of_machine_is_compatible("xiaomi,vermeer"))
+		return ret;
 	return 0;
 }
 EXPORT_SYMBOL_GPL(qcom_icc_set);
