@@ -17,6 +17,281 @@ def functions(name, start, end):
 
 
 class ServiceTests(unittest.TestCase):
+    def test_ucsi_glink_aborted_transactions(self):
+        src = (ROOT / 'drivers/usb/typec/ucsi/ucsi_glink.c').read_text()
+        code = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <errno.h>
+#include <string.h>
+typedef unsigned char u8;
+struct completion { int done; };
+struct ucsi { int quirks, flags, ntfy; struct completion complete; };
+#define UCSI_PPM_OFFLINE 3
+#define READ_ONCE(v) (v)
+#define UCSI_CONTROL 8
+#define UCSI_SET_NOTIFICATION_ENABLE 5
+#define PMIC_GLINK_OWNER_USBC 32779
+#define MSG_TYPE_REQ_RESP 1
+#define UC_UCSI_READ_BUF_REQ 0x11
+#define UC_UCSI_WRITE_BUF_REQ 0x12
+struct hdr { int owner, type, opcode; };
+struct ucsi_read_buf_req_msg { struct hdr hdr; };
+struct ucsi_write_buf_req_msg { struct hdr hdr; u8 buf[48]; };
+#define mutex_lock(l) assert(!ucsi->state_lock)
+#define mutex_unlock(l) assert(!ucsi->state_lock)
+#define set_bit(n,p) (*(p) |= 1 << (n))
+#define clear_bit(n,p) (*(p) &= ~(1 << (n)))
+struct pmic_glink_ucsi {
+    struct ucsi *ucsi;
+    struct completion read_ack, write_ack, *pending_ack, *drain_ack;
+    bool pd_running, restart, ucsi_registered, removing;
+    unsigned retries, recovery_attempts;
+    int ack_status, state_lock;
+    u8 read_buf[48];
+};
+#define UCSI_FREEZE_CONNECTOR_WORK 4
+#define UCSI_BUF_SIZE 48
+#define SERVREG_SERVICE_STATE_UP 1
+#define lockdep_assert_held(p) ((void)0)
+#define spin_lock_irqsave(l,f) do { assert(!*(l)); *(l)=1; (f)=0; } while (0)
+#define spin_unlock_irqrestore(l,f) do { assert(*(l) && !(f)); *(l)=0; } while (0)
+#define reinit_completion(c) ((c)->done=0)
+#define complete(c) ((c)->done++)
+static int schedules, registrations, unregisters, registration_error;
+struct work_struct { int unused; };
+#define container_of(work,type,member) ((type *)(work))
+#define to_delayed_work(work) (work)
+#define schedule_delayed_work(w,t) (schedules++)
+#define mod_delayed_work(q,w,t) (schedules++)
+#define cancel_work_sync(w) ((void)0)
+#define ucsi_register(c) (registrations++,registration_error)
+#define ucsi_unregister(c) (unregisters++)
+#define dev_err_ratelimited(...) ((void)0)
+#define wait_for_completion_timeout(c,t) ((c)->done)
+#define pmic_glink_send(client,req,len) transmit(ucsi,req)
+static int mode;
+static int transmit(struct pmic_glink_ucsi *u, void *req);
+'''
+        for name in ('restart_locked', 'xfer', 'ack', 'pdr_notify', 'recover', 'register'):
+            index = src.index(' pmic_glink_ucsi_' + name + '(')
+            code += src[src.rindex('\nstatic ', 0, index):src.index('\n}', index)+2]
+        code += r'''
+static int transmit(struct pmic_glink_ucsi *u, void *req) {
+    u8 buf[48]={42};
+    assert(!u->state_lock);
+    switch (mode) {
+    case 1: pmic_glink_ucsi_ack(u,&u->read_ack,buf,-EIO); break;
+    case 2: pmic_glink_ucsi_pdr_notify(u,0); break;
+    case 3: return -EAGAIN;
+    case 4: pmic_glink_ucsi_ack(u,&u->write_ack,NULL,0); break;
+    case 6: break;
+    case 9:
+        pmic_glink_ucsi_ack(u,&u->read_ack,buf,0);
+        break;
+    case 7:
+        assert(((struct ucsi_write_buf_req_msg *)req)->buf[UCSI_CONTROL]==5);
+        assert(u->pending_ack==&u->write_ack);
+        pmic_glink_ucsi_ack(u,&u->write_ack,NULL,0);
+        break;
+    case 8:
+        pmic_glink_ucsi_pdr_notify(u,0);
+        pmic_glink_ucsi_pdr_notify(u,1);
+        break;
+    case 5: pmic_glink_ucsi_ack(u,&u->read_ack,NULL,-EMSGSIZE); break;
+    default: pmic_glink_ucsi_ack(u,&u->read_ack,buf,0);
+    }
+    return 0;
+}
+int main(void) {
+    struct ucsi core={4};
+    struct pmic_glink_ucsi u={.ucsi=&core};
+    int errors[]={0,-EIO,-ECONNRESET,-EAGAIN,-ETIMEDOUT,-EMSGSIZE};
+    assert(pmic_glink_ucsi_xfer(&u,NULL,0,&u.read_ack,false)==-ENOTCONN);
+    for (mode=0; mode<6; mode++) {
+        if (u.restart) {
+            pmic_glink_ucsi_pdr_notify(&u,1);
+            pmic_glink_ucsi_register((void *)&u);
+        }
+        u.pd_running=true;
+        u.read_buf[0]=0;
+        assert(pmic_glink_ucsi_xfer(&u,NULL,0,&u.read_ack,false)==errors[mode]);
+        assert(!u.pending_ack && !u.state_lock);
+        if (mode==4) {
+            assert(u.drain_ack==&u.read_ack);
+            assert(pmic_glink_ucsi_xfer(&u,NULL,0,&u.read_ack,false)==-EAGAIN);
+            pmic_glink_ucsi_ack(&u,&u.write_ack,NULL,0);
+            assert(u.drain_ack==&u.read_ack);
+        }
+        u8 late[48]={13};
+        pmic_glink_ucsi_ack(&u,&u.read_ack,late,0);
+        assert(u.read_buf[0]==(mode ? 0 : 42));
+    }
+    assert(u.ucsi_registered && registrations==2 && unregisters==1);
+    pmic_glink_ucsi_pdr_notify(&u,0);
+    pmic_glink_ucsi_pdr_notify(&u,1);
+    assert(u.restart && u.pd_running && core.flags && core.complete.done);
+    assert(pmic_glink_ucsi_xfer(&u,NULL,0,&u.read_ack,false)==-ENOTCONN);
+    registration_error=-EIO;
+    int before=schedules;
+    for (int i=0; i<4; i++) pmic_glink_ucsi_register((void *)&u);
+    assert(!u.ucsi_registered && unregisters==2 && schedules==before+3);
+    registration_error=0;
+    pmic_glink_ucsi_pdr_notify(&u,0);
+    pmic_glink_ucsi_pdr_notify(&u,1);
+    pmic_glink_ucsi_register((void *)&u);
+    assert(u.ucsi_registered && !u.restart && !u.retries && !core.flags);
+    /* The original read ACK never arrives. Only the probe write succeeds. */
+    mode=6;
+    assert(pmic_glink_ucsi_xfer(&u,NULL,0,&u.read_ack,false)==-ETIMEDOUT);
+    assert(u.restart && u.drain_ack==&u.read_ack);
+    mode=7;
+    pmic_glink_ucsi_register((void *)&u);
+    assert(u.ucsi_registered && !u.restart && !u.drain_ack);
+    mode=0;
+    core.ntfy=1;
+    assert(!pmic_glink_ucsi_xfer(&u,NULL,0,&u.read_ack,false));
+    assert(!u.recovery_attempts);
+    mode=6;
+    assert(pmic_glink_ucsi_xfer(&u,NULL,0,&u.write_ack,false)==-ETIMEDOUT);
+    mode=0;
+    pmic_glink_ucsi_register((void *)&u);
+    assert(u.ucsi_registered && !u.restart && !u.drain_ack);
+    assert(!pmic_glink_ucsi_xfer(&u,NULL,0,&u.read_ack,false));
+    mode=6;
+    assert(pmic_glink_ucsi_xfer(&u,NULL,0,&u.read_ack,false)==-ETIMEDOUT);
+    before=schedules;
+    for (int i=0;i<5;i++) pmic_glink_ucsi_register((void *)&u);
+    assert(u.restart && u.recovery_attempts==3 && schedules==before+2);
+    pmic_glink_ucsi_pdr_notify(&u,0);
+    pmic_glink_ucsi_pdr_notify(&u,1);
+    pmic_glink_ucsi_register((void *)&u);
+    assert(!u.restart && !u.recovery_attempts && u.ucsi_registered);
+    assert(pmic_glink_ucsi_xfer(&u,NULL,0,&u.read_ack,false)==-ETIMEDOUT);
+    mode=8;
+    pmic_glink_ucsi_register((void *)&u);
+    assert(!u.restart && u.ucsi_registered && !u.pending_ack && !u.drain_ack);
+    mode=6;
+    assert(pmic_glink_ucsi_xfer(&u,NULL,0,&u.read_ack,false)==-ETIMEDOUT);
+    mode=9;
+    pmic_glink_ucsi_register((void *)&u);
+    assert(u.restart && u.drain_ack==&u.write_ack && !u.ucsi_registered);
+    u.removing=true;
+    pmic_glink_ucsi_pdr_notify(&u,1);
+    assert(!u.pd_running && !u.drain_ack);
+    core.quirks=0;
+    mode=0;
+    assert(!pmic_glink_ucsi_xfer(&u,NULL,0,&u.read_ack,false));
+    assert(u.read_buf[0]==42);
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / 'ucsi-ack'
+            subprocess.run(['cc', '-Wall', '-Werror', '-x', 'c', '-', '-o', binary],
+                           input=code, text=True, check=True)
+            subprocess.run([binary], check=True)
+
+    def test_usb_connector_suspend_events(self):
+        batt = (ROOT / 'drivers/power/supply/vermeer_battery.c').read_text()
+        ucsi = (ROOT / 'drivers/usb/typec/ucsi/ucsi.c').read_text()
+        code = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+typedef uint32_t u32, __le32;
+struct pmic_glink_hdr { u32 owner, type, opcode; };
+struct notifier_block { int dummy; };
+struct vermeer_batt_dev {
+    bool suspending, service_up, waiting;
+    int wq, pending_notify, notify_work, poll_work, rx_lock, notify_dev;
+    u32 rx_opcode, rx_len;
+    char rx_buf[16];
+};
+struct ucsi_connector { int work; };
+struct ucsi {
+    int ntfy, quirks, flags, dev;
+    struct { int num_connectors; } cap;
+    struct ucsi_connector *connector;
+};
+static struct vermeer_batt_dev b;
+static int wakes, normal, frozen, complete_count;
+#define container_of(n,t,m) (&b)
+#define PM_SUSPEND_PREPARE 1
+#define PM_POST_SUSPEND 2
+#define NOTIFY_DONE 0
+#define BC_NOTIFY_IND 7
+#define BC_USB_STATUS_GET 0x32
+#define READ_ONCE(x) (x)
+#define WRITE_ONCE(x,v) ((x)=(v))
+#define spin_lock_irqsave(l,f) do { assert(!*(l)); *(l)=1; (f)=0; } while (0)
+#define spin_unlock_irqrestore(l,f) do { assert(*(l) && !(f)); *(l)=0; } while (0)
+#define atomic_set(p,v) (*(p)=(v))
+static int atomic_xchg(int *p,int v) { int old=*p; *p=v; return old; }
+#define cancel_delayed_work_sync(p) assert(!b.rx_lock)
+#define cancel_work_sync(p) (assert(!b.rx_lock),atomic_xchg(p,0))
+#define mod_delayed_work(...) ((void)0)
+#define system_freezable_wq 2
+#define queue_work(q,p) do { if ((q)==2) frozen++; *(p)=1; } while (0)
+#define schedule_work(p) (normal++)
+#define pm_wakeup_dev_event(dev,ms,hard) do { assert((ms)==50 && (hard)); wakes++; } while (0)
+#define le32_to_cpu(x) (x)
+static u32 get_unaligned_le32(const void *p) { u32 v; memcpy(&v,p,4); return v; }
+#define min(a,b) ((a)<(b)?(a):(b))
+#define complete(x) (complete_count++)
+#define UCSI_ENABLE_NTFY_CONNECTOR_CHANGE 1
+#define UCSI_FREEZE_CONNECTOR_WORK 4
+#define EVENT_PENDING 0
+#define test_and_set_bit(bit,p) atomic_xchg(p,1)
+#define dev_dbg(...) ((void)0)
+#define dev_warn_ratelimited(...) ((void)0)
+typedef unsigned char u8;
+'''
+        for source, name in [(batt, 'vermeer_batt_pm_notify'), (batt, 'vermeer_batt_callback'),
+                             (ucsi, 'ucsi_connector_change')]:
+            i = source.index(' ' + name + '(')
+            code += source[source.rindex('\n', 0, i):source.index('\n}', i)+2]
+        code += r'''
+int main(void) {
+    struct { struct pmic_glink_hdr hdr; u32 kind; } msg={{32778,2,7},0x30};
+    b.wq=1; b.service_up=true;
+    vermeer_batt_callback(&msg,sizeof(msg),&b);
+    assert(!wakes && b.notify_work);
+    vermeer_batt_pm_notify(NULL,1,NULL);
+    assert(b.pending_notify && !b.notify_work);
+    vermeer_batt_pm_notify(NULL,2,NULL);
+    assert(!b.pending_notify && b.notify_work);
+    b.notify_work=0;
+    vermeer_batt_pm_notify(NULL,1,NULL);
+    msg.kind=0x32;
+    vermeer_batt_callback(&msg,sizeof(msg)-1,&b);
+    assert(!wakes);
+    vermeer_batt_callback(&msg,sizeof(msg),&b);
+    assert(wakes==1 && b.pending_notify && !b.notify_work);
+    msg.hdr.opcode=b.rx_opcode=0x32; b.waiting=true;
+    vermeer_batt_callback(&msg,sizeof(msg),&b);
+    assert(complete_count==1 && wakes==1);
+    vermeer_batt_pm_notify(NULL,2,NULL);
+    assert(!b.pending_notify && b.notify_work && !b.rx_lock);
+    struct ucsi_connector c={0};
+    struct ucsi u={.ntfy=1,.quirks=4,.cap={1},.connector=&c};
+    ucsi_connector_change(&u,0);
+    ucsi_connector_change(&u,2);
+    assert(!frozen && wakes==1);
+    ucsi_connector_change(&u,1);
+    ucsi_connector_change(&u,1);
+    assert(frozen==1 && wakes==2 && !normal);
+    u.quirks=u.flags=0;
+    ucsi_connector_change(&u,1);
+    assert(normal==1 && wakes==2);
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / 'usb-notify'
+            subprocess.run(['cc', '-Wall', '-Werror', '-x', 'c', '-', '-o', binary],
+                           input=code, text=True, check=True)
+            subprocess.run([binary], check=True)
+
     def test_dwc3_system_sleep_irq_order(self):
         usb = ROOT / 'drivers/usb/dwc3'
         core = (usb / 'core.c').read_text()

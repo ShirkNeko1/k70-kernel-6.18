@@ -6,7 +6,9 @@
 #include <linux/auxiliary_bus.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/of.h>
 #include <linux/of_device.h>
+#include <linux/pm_wakeup.h>
 #include <linux/property.h>
 #include <linux/soc/qcom/pdr.h>
 #include <linux/usb/typec_mux.h>
@@ -67,20 +69,107 @@ struct pmic_glink_ucsi {
 	struct mutex lock;	/* protects concurrent access to PMIC Glink interface */
 
 	struct work_struct notify_work;
-	struct work_struct register_work;
+	struct delayed_work register_work;
 	spinlock_t state_lock;
 	bool ucsi_registered;
 	bool pd_running;
+	/* state_lock protects the active Vermeer transaction and its result. */
+	struct completion *pending_ack;
+	struct completion *drain_ack;
+	bool restart;
+	bool removing;
+	unsigned int retries;
+	unsigned int recovery_attempts;
+	int ack_status;
 
 	u8 read_buf[UCSI_BUF_SIZE];
 };
+
+static void pmic_glink_ucsi_restart_locked(struct pmic_glink_ucsi *ucsi)
+{
+	lockdep_assert_held(&ucsi->state_lock);
+	ucsi->restart = true;
+	/* A write ACK can precede the separate UCSI command completion. */
+	set_bit(UCSI_PPM_OFFLINE, &ucsi->ucsi->flags);
+	complete(&ucsi->ucsi->complete);
+}
+
+/*
+ * The caller holds the transport mutex across send and wait. GLINK RX and
+ * service loss run under the client's spinlock and must never take it.
+ */
+static int pmic_glink_ucsi_xfer(struct pmic_glink_ucsi *ucsi, void *req,
+				size_t len, struct completion *ack, bool probe)
+{
+	bool track = ucsi->ucsi->quirks & UCSI_FREEZE_CONNECTOR_WORK;
+	unsigned long flags;
+	int ret;
+
+	lockdep_assert_held(&ucsi->lock);
+	reinit_completion(ack);
+	if (track) {
+		spin_lock_irqsave(&ucsi->state_lock, flags);
+		if (!ucsi->pd_running || (probe && !ucsi->drain_ack)) {
+			spin_unlock_irqrestore(&ucsi->state_lock, flags);
+			return -ENOTCONN;
+		}
+		/* No transaction ID: do not reuse a timed-out request slot. */
+		if (ucsi->restart && !probe) {
+			ret = ucsi->drain_ack ? -EAGAIN : -ENOTCONN;
+			spin_unlock_irqrestore(&ucsi->state_lock, flags);
+			return ret;
+		}
+		ucsi->pending_ack = ack;
+		ucsi->ack_status = -ETIMEDOUT;
+		spin_unlock_irqrestore(&ucsi->state_lock, flags);
+	}
+
+	ret = pmic_glink_send(ucsi->client, req, len);
+	if (ret >= 0) {
+		ret = wait_for_completion_timeout(ack, 5 * HZ) ? 0 : -ETIMEDOUT;
+		if (!track)
+			goto out;
+
+		spin_lock_irqsave(&ucsi->state_lock, flags);
+		/* An ACK can win the lock just after the timer expires. */
+		if (!ucsi->pending_ack)
+			ret = ucsi->ack_status;
+		else if (ret == -ETIMEDOUT && probe) {
+			/* The original reply may have arrived during this probe. */
+			if (!ucsi->drain_ack)
+				ucsi->drain_ack = ack;
+		} else if (ret == -ETIMEDOUT) {
+			ucsi->drain_ack = ack;
+			pmic_glink_ucsi_restart_locked(ucsi);
+			/* Allow a late reply, but never depend on its arrival. */
+			mod_delayed_work(system_freezable_wq, &ucsi->register_work,
+					 msecs_to_jiffies(250));
+		}
+		/* Only a live port, not a successful probe, replenishes retries. */
+		if (!ret && !probe && READ_ONCE(ucsi->ucsi->ntfy)) {
+			ucsi->recovery_attempts = 0;
+			ucsi->retries = 0;
+		}
+		ucsi->pending_ack = NULL;
+		spin_unlock_irqrestore(&ucsi->state_lock, flags);
+	} else if (track) {
+		/* A failed send did not put a request on the wire. */
+		spin_lock_irqsave(&ucsi->state_lock, flags);
+		ucsi->pending_ack = NULL;
+		spin_unlock_irqrestore(&ucsi->state_lock, flags);
+	}
+out:
+	if (ret)
+		dev_err_ratelimited(ucsi->dev, "UCSI %s failed: %d\n",
+				    ack == &ucsi->read_ack ? "read" : "write", ret);
+	return ret;
+}
 
 static int pmic_glink_ucsi_read(struct ucsi *__ucsi, unsigned int offset,
 				void *val, size_t val_len)
 {
 	struct pmic_glink_ucsi *ucsi = ucsi_get_drvdata(__ucsi);
 	struct ucsi_read_buf_req_msg req = {};
-	unsigned long left;
 	int ret;
 
 	req.hdr.owner = PMIC_GLINK_OWNER_USBC;
@@ -88,26 +177,9 @@ static int pmic_glink_ucsi_read(struct ucsi *__ucsi, unsigned int offset,
 	req.hdr.opcode = UC_UCSI_READ_BUF_REQ;
 
 	mutex_lock(&ucsi->lock);
-	memset(ucsi->read_buf, 0, sizeof(ucsi->read_buf));
-	reinit_completion(&ucsi->read_ack);
-
-	ret = pmic_glink_send(ucsi->client, &req, sizeof(req));
-	if (ret < 0) {
-		dev_err(ucsi->dev, "failed to send UCSI read request: %d\n", ret);
-		goto out_unlock;
-	}
-
-	left = wait_for_completion_timeout(&ucsi->read_ack, 5 * HZ);
-	if (!left) {
-		dev_err(ucsi->dev, "timeout waiting for UCSI read response\n");
-		ret = -ETIMEDOUT;
-		goto out_unlock;
-	}
-
-	memcpy(val, &ucsi->read_buf[offset], val_len);
-	ret = 0;
-
-out_unlock:
+	ret = pmic_glink_ucsi_xfer(ucsi, &req, sizeof(req), &ucsi->read_ack, false);
+	if (!ret)
+		memcpy(val, &ucsi->read_buf[offset], val_len);
 	mutex_unlock(&ucsi->lock);
 
 	return ret;
@@ -132,29 +204,13 @@ static int pmic_glink_ucsi_locked_write(struct pmic_glink_ucsi *ucsi, unsigned i
 					const void *val, size_t val_len)
 {
 	struct ucsi_write_buf_req_msg req = {};
-	unsigned long left;
-	int ret;
 
 	req.hdr.owner = PMIC_GLINK_OWNER_USBC;
 	req.hdr.type = MSG_TYPE_REQ_RESP;
 	req.hdr.opcode = UC_UCSI_WRITE_BUF_REQ;
 	memcpy(&req.buf[offset], val, val_len);
 
-	reinit_completion(&ucsi->write_ack);
-
-	ret = pmic_glink_send(ucsi->client, &req, sizeof(req));
-	if (ret < 0) {
-		dev_err(ucsi->dev, "failed to send UCSI write request: %d\n", ret);
-		return ret;
-	}
-
-	left = wait_for_completion_timeout(&ucsi->write_ack, 5 * HZ);
-	if (!left) {
-		dev_err(ucsi->dev, "timeout waiting for UCSI write response\n");
-		return -ETIMEDOUT;
-	}
-
-	return 0;
+	return pmic_glink_ucsi_xfer(ucsi, &req, sizeof(req), &ucsi->write_ack, false);
 }
 
 static int pmic_glink_ucsi_async_control(struct ucsi *__ucsi, u64 command)
@@ -214,25 +270,35 @@ static const struct ucsi_operations pmic_glink_ucsi_ops = {
 	.connector_status = pmic_glink_ucsi_connector_status,
 };
 
-static void pmic_glink_ucsi_read_ack(struct pmic_glink_ucsi *ucsi, const void *data, int len)
+static void pmic_glink_ucsi_ack(struct pmic_glink_ucsi *ucsi, struct completion *ack,
+				const u8 *buf, int status)
 {
-	const struct ucsi_read_buf_resp_msg *resp = data;
+	bool track = ucsi->ucsi->quirks & UCSI_FREEZE_CONNECTOR_WORK;
+	unsigned long flags;
 
-	if (resp->ret_code)
+	if (track) {
+		spin_lock_irqsave(&ucsi->state_lock, flags);
+		if (ucsi->drain_ack == ack) {
+			/* Discard stale data and re-read the port after recovery. */
+			ucsi->drain_ack = NULL;
+			pmic_glink_ucsi_restart_locked(ucsi);
+			mod_delayed_work(system_freezable_wq, &ucsi->register_work, 0);
+			goto unlock;
+		}
+		if (ucsi->pending_ack != ack)
+			goto unlock;
+		ucsi->pending_ack = NULL;
+		ucsi->ack_status = status;
+	} else if (status) {
 		return;
+	}
 
-	memcpy(ucsi->read_buf, resp->buf, UCSI_BUF_SIZE);
-	complete(&ucsi->read_ack);
-}
-
-static void pmic_glink_ucsi_write_ack(struct pmic_glink_ucsi *ucsi, const void *data, int len)
-{
-	const struct ucsi_write_buf_resp_msg *resp = data;
-
-	if (resp->ret_code)
-		return;
-
-	complete(&ucsi->write_ack);
+	if (!status && buf)
+		memcpy(ucsi->read_buf, buf, UCSI_BUF_SIZE);
+	complete(ack);
+unlock:
+	if (track)
+		spin_unlock_irqrestore(&ucsi->state_lock, flags);
 }
 
 static void pmic_glink_ucsi_notify(struct work_struct *work)
@@ -247,21 +313,116 @@ static void pmic_glink_ucsi_notify(struct work_struct *work)
 		return;
 	}
 
-	ucsi_notify_common(ucsi->ucsi, cci);
+	if (!(ucsi->ucsi->quirks & UCSI_FREEZE_CONNECTOR_WORK)) {
+		ucsi_notify_common(ucsi->ucsi, cci);
+		return;
+	}
+
+	/*
+	 * Serialize CCI dispatch with service loss. The registration worker
+	 * drains this work before opening a new transport session.
+	 */
+	spin_lock_irq(&ucsi->state_lock);
+	if (!ucsi->restart && ucsi->pd_running)
+		ucsi_notify_common(ucsi->ucsi, cci);
+	spin_unlock_irq(&ucsi->state_lock);
+}
+
+/*
+ * A timed-out read cannot satisfy a write ACK and vice versa. With the
+ * old ports removed, probe the opposite opcode, ignoring any read data.
+ * The ordinary UCSI initialization still has to reset the PPM and query
+ * the connectors. Never replay an interrupted role or power command.
+ */
+static int pmic_glink_ucsi_recover(struct pmic_glink_ucsi *ucsi, bool lost_read)
+{
+	struct ucsi_write_buf_req_msg disable = {};
+	struct ucsi_read_buf_req_msg read = {};
+	int ret;
+
+	mutex_lock(&ucsi->lock);
+	if (lost_read) {
+		disable.hdr.owner = PMIC_GLINK_OWNER_USBC;
+		disable.hdr.type = MSG_TYPE_REQ_RESP;
+		disable.hdr.opcode = UC_UCSI_WRITE_BUF_REQ;
+		disable.buf[UCSI_CONTROL] = UCSI_SET_NOTIFICATION_ENABLE;
+		ret = pmic_glink_ucsi_xfer(ucsi, &disable, sizeof(disable),
+					   &ucsi->write_ack, true);
+	} else {
+		read.hdr.owner = PMIC_GLINK_OWNER_USBC;
+		read.hdr.type = MSG_TYPE_REQ_RESP;
+		read.hdr.opcode = UC_UCSI_READ_BUF_REQ;
+		ret = pmic_glink_ucsi_xfer(ucsi, &read, sizeof(read), &ucsi->read_ack, true);
+	}
+	mutex_unlock(&ucsi->lock);
+	return ret;
 }
 
 static void pmic_glink_ucsi_register(struct work_struct *work)
 {
-	struct pmic_glink_ucsi *ucsi = container_of(work, struct pmic_glink_ucsi, register_work);
+	struct pmic_glink_ucsi *ucsi = container_of(to_delayed_work(work),
+						   struct pmic_glink_ucsi, register_work);
+	bool track = ucsi->ucsi->quirks & UCSI_FREEZE_CONNECTOR_WORK;
 	unsigned long flags;
-	bool pd_running;
+	bool pd_running, restart;
+	int ret;
 
 	spin_lock_irqsave(&ucsi->state_lock, flags);
 	pd_running = ucsi->pd_running;
+	restart = ucsi->restart;
 	spin_unlock_irqrestore(&ucsi->state_lock, flags);
 
+	/*
+	 * DOWN followed by UP can coalesce into one execution. Keep the
+	 * transport closed until every user of the old ports has drained.
+	 */
+	if (track && restart) {
+		cancel_work_sync(&ucsi->notify_work);
+		if (ucsi->ucsi_registered) {
+			ucsi_unregister(ucsi->ucsi);
+			ucsi->ucsi_registered = false;
+		}
+		spin_lock_irqsave(&ucsi->state_lock, flags);
+		if (ucsi->drain_ack) {
+			bool lost_read = ucsi->drain_ack == &ucsi->read_ack;
+
+			if (ucsi->recovery_attempts >= 3) {
+				spin_unlock_irqrestore(&ucsi->state_lock, flags);
+				return;
+			}
+			ucsi->recovery_attempts++;
+			spin_unlock_irqrestore(&ucsi->state_lock, flags);
+			ret = pmic_glink_ucsi_recover(ucsi, lost_read);
+			spin_lock_irqsave(&ucsi->state_lock, flags);
+			/* DOWN or the original ACK may have raced the probe. */
+			if (ucsi->drain_ack && ret) {
+				if (ucsi->recovery_attempts < 3)
+					mod_delayed_work(system_freezable_wq, &ucsi->register_work,
+							 msecs_to_jiffies(1000));
+				spin_unlock_irqrestore(&ucsi->state_lock, flags);
+				return;
+			}
+			ucsi->drain_ack = NULL;
+		}
+		clear_bit(UCSI_PPM_OFFLINE, &ucsi->ucsi->flags);
+		ucsi->restart = false;
+		pd_running = ucsi->pd_running;
+		spin_unlock_irqrestore(&ucsi->state_lock, flags);
+	}
+
 	if (!ucsi->ucsi_registered && pd_running) {
-		ucsi_register(ucsi->ucsi);
+		ret = ucsi_register(ucsi->ucsi);
+		if (track && ret) {
+			spin_lock_irqsave(&ucsi->state_lock, flags);
+			if (ucsi->pd_running && !ucsi->restart && !ucsi->drain_ack &&
+			    ucsi->retries < 3) {
+				ucsi->retries++;
+				mod_delayed_work(system_freezable_wq, &ucsi->register_work,
+						 msecs_to_jiffies(250 * ucsi->retries));
+			}
+			spin_unlock_irqrestore(&ucsi->state_lock, flags);
+			return;
+		}
 		ucsi->ucsi_registered = true;
 	} else if (ucsi->ucsi_registered && !pd_running) {
 		ucsi_unregister(ucsi->ucsi);
@@ -275,13 +436,35 @@ static void pmic_glink_ucsi_callback(const void *data, size_t len, void *priv)
 	const struct pmic_glink_hdr *hdr = data;
 
 	switch (le32_to_cpu(hdr->opcode)) {
-	case UC_UCSI_READ_BUF_REQ:
-		pmic_glink_ucsi_read_ack(ucsi, data, len);
+	case UC_UCSI_READ_BUF_REQ: {
+		const struct ucsi_read_buf_resp_msg *resp = data;
+
+		if (len < sizeof(*resp))
+			pmic_glink_ucsi_ack(ucsi, &ucsi->read_ack, NULL, -EMSGSIZE);
+		else
+			pmic_glink_ucsi_ack(ucsi, &ucsi->read_ack, resp->buf,
+					    resp->ret_code ? -EIO : 0);
 		break;
-	case UC_UCSI_WRITE_BUF_REQ:
-		pmic_glink_ucsi_write_ack(ucsi, data, len);
+	}
+	case UC_UCSI_WRITE_BUF_REQ: {
+		const struct ucsi_write_buf_resp_msg *resp = data;
+		int status = len < sizeof(*resp) ? -EMSGSIZE : (resp->ret_code ? -EIO : 0);
+
+		pmic_glink_ucsi_ack(ucsi, &ucsi->write_ack, NULL, status);
 		break;
+	}
 	case UC_UCSI_USBC_NOTIFY_IND:
+		if (ucsi->ucsi->quirks & UCSI_FREEZE_CONNECTOR_WORK) {
+			unsigned long flags;
+
+			spin_lock_irqsave(&ucsi->state_lock, flags);
+			if (ucsi->pd_running && ucsi->drain_ack && !ucsi->pending_ack &&
+			    ucsi->recovery_attempts >= 3) {
+				ucsi->recovery_attempts = 0;
+				mod_delayed_work(system_freezable_wq, &ucsi->register_work, 0);
+			}
+			spin_unlock_irqrestore(&ucsi->state_lock, flags);
+		}
 		schedule_work(&ucsi->notify_work);
 		break;
 	}
@@ -293,9 +476,25 @@ static void pmic_glink_ucsi_pdr_notify(void *priv, int state)
 	unsigned long flags;
 
 	spin_lock_irqsave(&ucsi->state_lock, flags);
-	ucsi->pd_running = (state == SERVREG_SERVICE_STATE_UP);
+	ucsi->pd_running = !ucsi->removing && state == SERVREG_SERVICE_STATE_UP;
+	if (!ucsi->pd_running && (ucsi->ucsi->quirks & UCSI_FREEZE_CONNECTOR_WORK)) {
+		pmic_glink_ucsi_restart_locked(ucsi);
+		ucsi->drain_ack = NULL;
+		ucsi->recovery_attempts = 0;
+		ucsi->retries = 0;
+	}
+	if (!ucsi->pd_running && ucsi->pending_ack) {
+		ucsi->ack_status = -ECONNRESET;
+		complete(ucsi->pending_ack);
+		ucsi->pending_ack = NULL;
+	}
 	spin_unlock_irqrestore(&ucsi->state_lock, flags);
-	schedule_work(&ucsi->register_work);
+	if (READ_ONCE(ucsi->removing))
+		return;
+	if (ucsi->ucsi->quirks & UCSI_FREEZE_CONNECTOR_WORK)
+		mod_delayed_work(system_freezable_wq, &ucsi->register_work, 0);
+	else
+		schedule_delayed_work(&ucsi->register_work, 0);
 }
 
 static void pmic_glink_ucsi_destroy(void *data)
@@ -304,7 +503,7 @@ static void pmic_glink_ucsi_destroy(void *data)
 
 	/* Drain the work items before ucsi_destroy() frees the ucsi instance */
 	cancel_work_sync(&ucsi->notify_work);
-	cancel_work_sync(&ucsi->register_work);
+	cancel_delayed_work_sync(&ucsi->register_work);
 
 	/* Protect to make sure we're not in a middle of a transaction from a glink callback */
 	mutex_lock(&ucsi->lock);
@@ -342,7 +541,7 @@ static int pmic_glink_ucsi_probe(struct auxiliary_device *adev,
 	dev_set_drvdata(dev, ucsi);
 
 	INIT_WORK(&ucsi->notify_work, pmic_glink_ucsi_notify);
-	INIT_WORK(&ucsi->register_work, pmic_glink_ucsi_register);
+	INIT_DELAYED_WORK(&ucsi->register_work, pmic_glink_ucsi_register);
 	init_completion(&ucsi->read_ack);
 	init_completion(&ucsi->write_ack);
 	spin_lock_init(&ucsi->state_lock);
@@ -360,6 +559,15 @@ static int pmic_glink_ucsi_probe(struct auxiliary_device *adev,
 	match = of_match_device(pmic_glink_ucsi_of_quirks, dev->parent);
 	if (match)
 		ucsi->ucsi->quirks = *(unsigned long *)match->data;
+
+	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) &&
+	    of_machine_is_compatible("xiaomi,vermeer") &&
+	    of_device_is_compatible(dev->parent->of_node, "qcom,sm8550-pmic-glink")) {
+		ret = devm_device_init_wakeup(dev);
+		if (ret)
+			return ret;
+		ucsi->ucsi->quirks |= UCSI_FREEZE_CONNECTOR_WORK;
+	}
 
 	ucsi_set_drvdata(ucsi->ucsi, ucsi);
 
@@ -407,9 +615,17 @@ static void pmic_glink_ucsi_remove(struct auxiliary_device *adev)
 {
 	struct pmic_glink_ucsi *ucsi = dev_get_drvdata(&adev->dev);
 
+	if (ucsi->ucsi->quirks & UCSI_FREEZE_CONNECTOR_WORK) {
+		/* Abort waits before disabling the work that delivers completion. */
+		spin_lock_irq(&ucsi->state_lock);
+		WRITE_ONCE(ucsi->removing, true);
+		spin_unlock_irq(&ucsi->state_lock);
+		pmic_glink_ucsi_pdr_notify(ucsi, SERVREG_SERVICE_STATE_DOWN);
+	}
+
 	/* Callbacks can queue work until devres releases the client */
 	disable_work_sync(&ucsi->notify_work);
-	disable_work_sync(&ucsi->register_work);
+	disable_delayed_work_sync(&ucsi->register_work);
 
 	/* register_work may have unregistered the instance already */
 	if (ucsi->ucsi_registered) {

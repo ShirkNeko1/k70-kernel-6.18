@@ -9,6 +9,7 @@
 #include <linux/completion.h>
 #include <linux/property.h>
 #include <linux/device.h>
+#include <linux/pm_wakeup.h>
 #include <linux/module.h>
 #include <linux/delay.h>
 #include <linux/slab.h>
@@ -84,6 +85,10 @@ int ucsi_sync_control_common(struct ucsi *ucsi, u64 command, u32 *cci,
 		ret = -ETIMEDOUT;
 
 out_clear_bit:
+	/* Service loss can complete the wait without a firmware response. */
+	if ((ucsi->quirks & UCSI_FREEZE_CONNECTOR_WORK) &&
+	    test_bit(UCSI_PPM_OFFLINE, &ucsi->flags))
+		ret = -ECONNRESET;
 	if (ack)
 		clear_bit(ACK_PENDING, &ucsi->flags);
 	else
@@ -1513,8 +1518,19 @@ void ucsi_connector_change(struct ucsi *ucsi, u8 num)
 
 	con = &ucsi->connector[num - 1];
 
-	if (!test_and_set_bit(EVENT_PENDING, &ucsi->flags))
+	if (test_and_set_bit(EVENT_PENDING, &ucsi->flags))
+		return;
+
+	/*
+	 * Only defer connector handling. The transport still has to deliver
+	 * COMMAND_COMPLETE and ACK_COMPLETE while the freezer drains work.
+	 */
+	if (ucsi->quirks & UCSI_FREEZE_CONNECTOR_WORK) {
+		pm_wakeup_dev_event(ucsi->dev, 50, true);
+		queue_work(system_freezable_wq, &con->work);
+	} else {
 		schedule_work(&con->work);
+	}
 }
 EXPORT_SYMBOL_GPL(ucsi_connector_change);
 
@@ -1784,9 +1800,15 @@ static int ucsi_register_port(struct ucsi *ucsi, struct ucsi_connector *con)
 
 	cap->fwnode = ucsi_find_fwnode(con);
 	con->usb_role_sw = fwnode_usb_role_switch_get(cap->fwnode);
-	if (IS_ERR(con->usb_role_sw))
+	if (IS_ERR(con->usb_role_sw)) {
+		if (ucsi->quirks & UCSI_FREEZE_CONNECTOR_WORK) {
+			fwnode_handle_put(cap->fwnode);
+			destroy_workqueue(con->wq);
+			con->wq = NULL;
+		}
 		return dev_err_probe(ucsi->dev, PTR_ERR(con->usb_role_sw),
 			"con%d: failed to get usb role switch\n", con->num);
+	}
 
 	/* Delay other interactions with the con until registration is complete */
 	mutex_lock(&con->lock);
@@ -1795,8 +1817,11 @@ static int ucsi_register_port(struct ucsi *ucsi, struct ucsi_connector *con)
 	command = UCSI_GET_CONNECTOR_CAPABILITY;
 	command |= UCSI_CONNECTOR_NUMBER(con->num);
 	ret = ucsi_send_command(ucsi, command, &con->cap, sizeof(con->cap));
-	if (ret < 0)
+	if (ret < 0) {
+		if (ucsi->quirks & UCSI_FREEZE_CONNECTOR_WORK)
+			goto out;
 		goto out_unlock;
+	}
 
 	if (UCSI_CONCAP(con, OPMODE_DRP))
 		cap->data = TYPEC_PORT_DRD;
@@ -1844,6 +1869,8 @@ static int ucsi_register_port(struct ucsi *ucsi, struct ucsi_connector *con)
 	con->port = typec_register_port(ucsi->dev, cap);
 	if (IS_ERR(con->port)) {
 		ret = PTR_ERR(con->port);
+		if (ucsi->quirks & UCSI_FREEZE_CONNECTOR_WORK)
+			con->port = NULL;
 		goto out;
 	}
 
@@ -1921,6 +1948,12 @@ out:
 out_unlock:
 	mutex_unlock(&con->lock);
 
+	/* The caller unwinds only connectors with a registered port. */
+	if (ret && !con->port && (ucsi->quirks & UCSI_FREEZE_CONNECTOR_WORK)) {
+		ucsi_unregister_port_psy(con);
+		usb_role_switch_put(con->usb_role_sw);
+	}
+
 	if (ret && con->wq) {
 		destroy_workqueue(con->wq);
 		con->wq = NULL;
@@ -1963,6 +1996,8 @@ static void ucsi_unregister_port(struct ucsi_connector *con)
 	con->pd = NULL;
 	typec_unregister_port(con->port);
 	con->port = NULL;
+	if (con->ucsi->quirks & UCSI_FREEZE_CONNECTOR_WORK)
+		usb_role_switch_put(con->usb_role_sw);
 }
 
 static u64 ucsi_get_supported_notifications(struct ucsi *ucsi)
@@ -2292,6 +2327,8 @@ int ucsi_register(struct ucsi *ucsi)
 		UCSI_BCD_GET_MINOR(ucsi->version),
 		UCSI_BCD_GET_SUBMINOR(ucsi->version));
 
+	if (ucsi->quirks & UCSI_FREEZE_CONNECTOR_WORK)
+		ucsi->work_count = 0;
 	queue_delayed_work(system_long_wq, &ucsi->work, 0);
 
 	ucsi_debugfs_register(ucsi);
@@ -2328,6 +2365,12 @@ void ucsi_unregister(struct ucsi *ucsi)
 	}
 
 	kfree(ucsi->connector);
+	if (ucsi->quirks & UCSI_FREEZE_CONNECTOR_WORK) {
+		/* A frozen change may have been cancelled before its ACK. */
+		ucsi->connector = NULL;
+		ucsi->ntfy = 0;
+		clear_bit(EVENT_PENDING, &ucsi->flags);
+	}
 }
 EXPORT_SYMBOL_GPL(ucsi_unregister);
 

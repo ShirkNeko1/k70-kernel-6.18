@@ -26,6 +26,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/platform_device.h>
+#include <linux/pm_wakeup.h>
 #include <linux/power_supply.h>
 #include <linux/slab.h>
 #include <linux/soc/qcom/pdr.h>
@@ -324,6 +325,7 @@ struct vermeer_batt_dev {
 	struct device *chg_dev;
 	struct power_supply *batt_psy;
 	struct power_supply *usb_psy;
+	struct device *notify_dev;
 	struct pmic_glink_client *client;
 	struct workqueue_struct *wq;
 
@@ -1115,21 +1117,27 @@ static int vermeer_batt_pm_notify(struct notifier_block *nb,
 				  unsigned long action, void *data)
 {
 	struct vermeer_batt_dev *bc = container_of(nb, struct vermeer_batt_dev, pm_nb);
+	unsigned long flags;
 
 	switch (action) {
 	case PM_SUSPEND_PREPARE:
+		spin_lock_irqsave(&bc->rx_lock, flags);
 		WRITE_ONCE(bc->suspending, true);
+		spin_unlock_irqrestore(&bc->rx_lock, flags);
 		cancel_delayed_work_sync(&bc->poll_work);
-		cancel_work_sync(&bc->notify_work);
+		if (cancel_work_sync(&bc->notify_work))
+			atomic_set(&bc->pending_notify, 1);
 		break;
 	case PM_POST_SUSPEND:
+		spin_lock_irqsave(&bc->rx_lock, flags);
 		WRITE_ONCE(bc->suspending, false);
-		if (READ_ONCE(bc->service_up) && bc->wq) {
-			if (atomic_xchg(&bc->pending_notify, 0))
-				queue_work(bc->wq, &bc->notify_work);
+		if (READ_ONCE(bc->service_up) && bc->wq &&
+		    atomic_xchg(&bc->pending_notify, 0))
+			queue_work(bc->wq, &bc->notify_work);
+		spin_unlock_irqrestore(&bc->rx_lock, flags);
+		if (READ_ONCE(bc->service_up) && bc->wq)
 			mod_delayed_work(bc->wq, &bc->poll_work,
 					 msecs_to_jiffies(2000));
-		}
 		break;
 	}
 	return NOTIFY_DONE;
@@ -1178,10 +1186,21 @@ static void vermeer_batt_callback(const void *data, size_t len, void *priv)
 
 	opcode = le32_to_cpu(hdr->opcode);
 	if (opcode == BC_NOTIFY_IND) {
+		/*
+		 * Match the downstream USB notification wake window. A normal
+		 * battery update must not abort an otherwise idle suspend.
+		 */
+		if (len == sizeof(*hdr) + sizeof(__le32) &&
+		    get_unaligned_le32(hdr + 1) == BC_USB_STATUS_GET)
+			pm_wakeup_dev_event(bc->notify_dev, 50, true);
+
+		/* Serialize enqueue with prepare/cancel and post/replay. */
+		spin_lock_irqsave(&bc->rx_lock, flags);
 		if (READ_ONCE(bc->suspending))
 			atomic_set(&bc->pending_notify, 1);
 		else if (bc->wq)
 			queue_work(bc->wq, &bc->notify_work);
+		spin_unlock_irqrestore(&bc->rx_lock, flags);
 		return;
 	}
 
@@ -2401,8 +2420,14 @@ static int vermeer_battmgr_aux_probe(struct auxiliary_device *adev,
 				     const struct auxiliary_device_id *id)
 {
 	struct pmic_glink_client *client;
+	int ret;
 
 	vermeer_ensure_supplies();
+
+	/* The client is removed before its wakeup source is released. */
+	ret = devm_device_init_wakeup(&adev->dev);
+	if (ret)
+		return ret;
 
 	client = devm_pmic_glink_client_alloc(&adev->dev, PMIC_GLINK_OWNER_BATTMGR,
 					      vermeer_batt_callback,
@@ -2413,6 +2438,7 @@ static int vermeer_battmgr_aux_probe(struct auxiliary_device *adev,
 		return PTR_ERR(client);
 	}
 
+	g_bc.notify_dev = &adev->dev;
 	g_bc.client = client;
 	pr_info("aux_probe attached to pmic_glink.power-supply\n");
 	pmic_glink_client_register(client);
