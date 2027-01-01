@@ -617,20 +617,23 @@ DV_DECODER = "c2.qti.dv.decoder"
 # In the no-KGSL path select Venus NV12 (0x7fa30c04) instead of YV12.
 # Leave GPU detection, UBWC and the driver-side P010 format alone.
 PLAYBACK_LIBS = {
-    # In onGetReconfigInfo reuse the output debug-log guard to select
-    # RGBA_1010102 only for P010 -> Venus NV12. The driver retains P010.
+    # Reuse the onGetReconfigInfo debug guard. Only for Venus NV12
+    # output, select RGBA8888 for linear Venus NV12 input or retain the
+    # P010 -> RGBA1010102 path. Leave the decoder's own buffers unchanged.
     "libqcodec2_imgtxrfilter.so": (
         "d55985cbb80298a726d32629ba5ceb288e7f00f985b01ecb71e0b49ac94e4cf0",
-        "d617053bce73e2635a0aeb6081f486942f43b9f247168501a013f54ea2b8d0a7",
-        ((0x1b7c0, 0xb9400108, 0x7100d81f),  # cmp w0, #54
+        "f2f3600295fac2e972326d2013a7910b588cb73a96f4817c86ff5f8dd7de57c9",
+        ((0x1b7ac, 0xb0000168, 0x52818089),  # mov w9, #0xc04
+         (0x1b7b4, 0xf941dd08, 0x72aff469),  # movk w9, #0x7fa3, lsl #16
+         (0x1b7c0, 0xb9400108, 0x6b0902df),  # cmp w22, w9
          (0x1b7c4, 0x53187d09, 0x54000101),  # b.ne 1b7e4
-         (0x1b7c8, 0x7100013f, 0x52818089),  # mov w9, #0xc04
-         (0x1b7cc, 0x53186109, 0x72aff469),  # movk w9, #0x7fa3, lsl #16
-         (0x1b7d0, 0x1a9f17ea, 0x6b0902df),  # cmp w22, w9
-         (0x1b7d4, 0x1a8903e9, 0x54000081),  # b.ne 1b7e4
-         (0x1b7d8, 0x2a0a0129, 0x52800576),  # mov w22, #43
-         (0x1b7dc, 0x34000049, 0xb9001ab6),  # str w22, [x21, #24]
-         (0x1b7e0, 0x37000668, 0xd503201f))),
+         (0x1b7c8, 0x7100013f, 0x6b09001f),  # cmp w0, w9
+         (0x1b7cc, 0x53186109, 0x52800028),  # mov w8, #1
+         (0x1b7d0, 0x1a9f17ea, 0x1a960116),  # csel w22, w8, w22, eq
+         (0x1b7d4, 0x1a8903e9, 0x7100d81f),  # cmp w0, #54
+         (0x1b7d8, 0x2a0a0129, 0x52800568),  # mov w8, #43
+         (0x1b7dc, 0x34000049, 0x1a960116),  # csel w22, w8, w22, eq
+         (0x1b7e0, 0x37000668, 0xb9001ab6))),  # str w22, [x21, #24]
     "libqcodec2_v4l2codec.so": (
         "440e2f2593d8cf62eb6af58d9ef5b356c8d42873d773aa285385cef3a0b50539",
         "6c2fe67f87807f8596aeb9cd162cc926bdae8d57a4056ccd9590b88e54a0f3c9",

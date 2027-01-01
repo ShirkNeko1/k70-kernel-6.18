@@ -21,6 +21,8 @@ static uint32_t wallDst[1280 * 2656];
 static unsigned wallSize = sizeof(wallDst);
 static uint16_t portSrc[1152 * (1920 + 960)];
 static uint32_t portDst[1088 * 1920];
+static bool sdr;
+static unsigned sdrSize;
 static unsigned portDstRows = 1920, portDstStride = 1088 * 4;
 extern "C" int test_stat(int fd, struct stat *s)
 {
@@ -30,11 +32,17 @@ extern "C" int test_stat(int fd, struct stat *s)
     return 0;
 }
 
-unsigned Graphic::format() const { return this == &input ? ::format : (wallpaper || portrait1080) ? 0x2b : 0x7fa30c04; }
+unsigned Graphic::format() const
+{
+    if (this == &input) return ::format;
+    if (sdr) return 1;
+    return (wallpaper || portrait1080) ? 0x2b : 0x7fa30c04;
+}
 unsigned Graphic::width() const { return portrait1080 ? 1080 : wallpaper ? 1224 : 1920; }
 unsigned Graphic::height() const { return portrait1080 ? 1920 : wallpaper ? 2656 : 1080; }
 unsigned Graphic::stride() const
 {
+    if (sdr) return this == &input ? (portrait1080 ? 1152 : 1920) : portDstStride;
     if (portrait1080) return this == &input ? 1152 * 2 : portDstStride;
     return this == &input ? pitch : wallpaper ? 5120 : 1920;
 }
@@ -45,6 +53,7 @@ unsigned Graphic::sliceHeight() const
 }
 unsigned Graphic::allocSize() const
 {
+    if (sdr) return this == &input ? sdrSize : sizeof(wallDst);
     if (portrait1080) return this == &input ? sizeof(portSrc) : sizeof(portDst);
     if (wallpaper) return this == &input ? sizeof(wallSrc) : wallSize;
     return this == &input && ::format == 0x36 ? 2 * size : size;
@@ -55,6 +64,7 @@ int Graphic::fd() const { return this == &input ? 10 : 11; }
 extern "C" void *test_map(void *, size_t n, int, int, int fd, long)
 {
     ++maps;
+    if (sdr) return fd == 10 ? static_cast<void *>(wallSrc) : static_cast<void *>(wallDst);
     if (portrait1080) {
         assert(n == (fd == 10 ? sizeof(portSrc) : sizeof(portDst)));
         return fd == 10 ? static_cast<void *>(portSrc) : static_cast<void *>(portDst);
@@ -74,6 +84,16 @@ extern "C" int test_unmap(void *, size_t) { return 0; }
 extern "C" int test_ioctl(int, int, ...) { ++syncs; return 0; }
 extern "C" void *test_open(const char *, int) { ++delegated; return nullptr; }
 extern "C" int *__errno() { static int error; return &error; }
+extern "C" int NV12ToABGR(const uint8_t *y, int ys, const uint8_t *uv, int uvs,
+                          uint8_t *out, int os, int w, int h)
+{
+    assert(sdr && y == reinterpret_cast<uint8_t *>(wallSrc) && out == reinterpret_cast<uint8_t *>(wallDst));
+    assert(w == (portrait1080 ? 1080 : 1920) && h == (portrait1080 ? 1920 : 1080));
+    assert(ys == (portrait1080 ? 1152 : 1920) && uvs == ys);
+    assert(uv == y + ys * (portrait1080 ? 1920 : 1088));
+    assert(os == (portrait1080 ? 1088 : 1920) * 4);
+    return 0;
+}
 extern "C" int ABGRToNV12(const uint8_t *, int, uint8_t *, int, uint8_t *, int, int, int)
 {
     assert(false);
@@ -277,5 +297,22 @@ int main()
                 assert(wallDst[y * 1280 + x] == expected);
             }
         }
+    }
+
+    // Venus NV12 decoded to an EGL-compatible RGBA texture.
+    wallpaper = false;
+    sdr = true;
+    format = 0x7fa30c04;
+    for (bool portrait : {false, true}) {
+        portrait1080 = portrait;
+        portDstStride = (portrait ? 1088 : 1920) * 4;
+        sdrSize = portrait ? 1152 * (1920 + 960) : 1920 * (1088 + 540);
+        int before = syncs;
+        assert(!converter.process(&input, &output) && syncs == before + 4);
+        same_inode = true;
+        assert(converter.process(&input, &output) == -1 && syncs == before + 4);
+        same_inode = false;
+        --sdrSize;
+        assert(converter.process(&input, &output) == -1 && syncs == before + 4);
     }
 }

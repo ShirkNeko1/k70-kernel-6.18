@@ -4,6 +4,14 @@
 
 这里按 Git 历史从新到旧索引修改过根目录中文指南的提交。日期取自提交作者。排查时先搜索错误原文或组件名，再用提交号查看当时的文档和实现。旧命令、默认值和实机结果只适用于相应版本。
 
+## 未提交 · 哔哩哔哩 HEVC 视频停在首帧
+
+国行 OS4.0.2.0.XNKCNXM、Vermeer v2、哔哩哔哩 9.24.0 实机复现。横屏 1920×1080 和竖屏 1080×1920 的 QTI HEVC 解码器均输出 Venus NV12，SurfaceTexture 逐帧创建 EGLImage 失败（0x300c，格式 2141391876），随后播放器报告 updateTexImage 错误。设备已加载 `e5cc6d5edd93` 的帧历史锁修复。`9a4f7894816e` 的转换只对 P010 改选 RGB，8 位 NV12 仍直接传到纹理消费者。
+
+扩展 QC2 的格式选择和转换，保留 P010 路径。核对实机 VNDK v33 的 libyuv 导出。同版 vendor 两个播放库哈希校验通过，QEMU 执行修改后的格式选择指令通过 8 组输入输出组合，6 项 Python 播放测试通过。本轮未编译，新增 C++ 测试和镜像校验未执行。
+
+同版 ROM、Vermeer v2 和哔哩哔哩 9.24.0 复测，设备过滤器哈希与修改后一致。两轮 HEVC 播放的 1920×1080 和 1280×720 首帧均输出 RGBA8888，播放器按时间戳上报 30 fps，未再见 EGLImage 创建失败或 updateTexImage 错误。一次低帧率提示出现在停止播放和音频暂停之后。未测实际呈现帧率，竖屏、色差和高帧率负载待复测。
+
 ## `516f3e02f36a` · 修复 SHM Bridge 下人脸解锁失败（`shmfix1`）并按 `HW_COMPOSER` 门控安全预览 ACL
 
 - **根因与修改**（`include/linux/vermeer_display.h`、`drivers/dma-buf/heaps/system_heap.c`、`drivers/platform/xiaomi/vermeer/smcinvoke/compat.c`、`vendor/xiaomi/vermeer/scripts/face_unlock.py`、`test_qtee_bridge.py`、`test_camera_video.py`）：

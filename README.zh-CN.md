@@ -290,6 +290,10 @@ Vermeer 仅在现有 TCPMSS 路径 MTU 钳制规则处理从 `bt-pan` 进入的 
 
 国行 OS4.0.2.0.XNKCNXM 使用默认 DDK 构建时需提供同版 `vendor.img`，以便启用 QTI 杜比视界和 HEVC 解码器，并沿用原厂 HDR 显示声明。用相册分别打开未加密的杜比视界、HEVC HDR10+ 和普通 HEVC 文件，检查首帧、拖动进度条和音画同步。返回桌面后检查动态壁纸和控制中心背景模糊。播放报错时，在已授权的调试机上保存复现时的 `adb logcat -d`，按时间查看 `MediaCodec`、`CCodec`、`QC2` 和 `gralloc` 的首条错误。视频和动态壁纸的兼容路径将线性 P010 转为 RGBA1010102，保留视频图层的 10 位精度。默认使用系统原有主屏合成格式。要测试 PQ 视频的 10 位合成，请在 `vendor.img` 同目录提供同版原厂 `/system_ext/lib64/libsurfaceflinger.so`，使用 DDK 模式重新构建。未提供时不会切换主屏格式。检查天空等渐变区域的色块、画面是否连续更新和返回桌面后的显示。首次开机解锁和再次亮屏时都要检查壁纸。杜比视界直接输出 P010 时仍可能绿屏。解码与屏幕 HDR 输出需分开验证，详见[板级说明](vendor/xiaomi/vermeer/README.zh-CN.md)。
 
+### 哔哩哔哩有声但画面停在首帧
+
+在国行 OS4.0.2.0.XNKCNXM 的 DDK 版本上分别播放横屏和竖屏 HEVC 视频，检查连续画面、颜色、音画同步和拖动进度条后的恢复。若仍卡住，在已授权设备上用 `adb logcat -d | grep -E 'Output Format at frame|Failed to create image|updateTexImage|ijk_ext_render'` 核对同一次播放。解码器输出 Venus NV12 属于预期行为。若应用仍在创建 EGLImage 时报告 `fmt=2141391876`，检查 QC2 过滤器和转换库是否同时生效。
+
 ### 图形界面随机卡住
 
 画面停住但声音仍正常时，记录操作和时间，检查 SystemUI 与前台应用的 ANR。已授权的调试设备可以用 `ps -AT -o PID,TID,STAT,WCHAN,COMM` 和 `cat /proc/<线程号>/stack` 对照同一时段的线程。关注 PRIME 导入在 `dma_buf_map_attachment` 等待 fence、`msm-vm-bind` 在 `dma_buf_unmap_attachment_unlocked` 等锁，以及其他进程在 GEM 句柄创建或释放时阻塞。单次短暂的 fence 等待不足以判断死锁。另查内核日志中的 `GMU OOB`、`hangcheck` 和地址转换故障。

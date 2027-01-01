@@ -31,6 +31,7 @@ int pthread_cond_broadcast(qc2_cond_t *);
 void *dlopen(const char *, int);
 void *dlsym(void *, const char *);
 int dlclose(void *);
+int NV12ToABGR(const uint8_t *, int, const uint8_t *, int, uint8_t *, int, int, int);
 int ABGRToNV12(const uint8_t *, int, uint8_t *, int, uint8_t *, int, int, int);
 }
 
@@ -469,7 +470,10 @@ static void convertP010(const uint8_t *src, uint8_t *dst, size_t width,
 int QC2ImageConverter::process(Graphic *src, Graphic *dst)
 {
     constexpr unsigned rgba8888 = 1, flexible420 = 0x23, venusNV12 = 0x7fa30c04;
-    const bool rgb = src && dst && src->format() == 0x36 && dst->format() == 0x2b;
+    const bool nv12ToRgb = src && dst && src->format() == venusNV12 &&
+                           dst->format() == rgba8888;
+    const bool rgb = nv12ToRgb || (src && dst && src->format() == 0x36 &&
+                                   dst->format() == 0x2b);
     if (!src || !dst || (!rgb && dst->format() != venusNV12) ||
         src->width() != dst->width() || src->height() != dst->height() ||
         src->offset() || dst->offset())
@@ -479,7 +483,7 @@ int QC2ImageConverter::process(Graphic *src, Graphic *dst)
     // linear NV12. Do not infer this layout for other flexible YUV buffers.
     const bool camera = src->format() == flexible420;
     const bool p010 = src->format() == 0x36;
-    if (!camera && !p010 && src->format() != rgba8888)
+    if (!camera && !p010 && !nv12ToRgb && src->format() != rgba8888)
         return stock(this, src, dst);
 
     const size_t width = src->width(), height = src->height();
@@ -495,10 +499,11 @@ int QC2ImageConverter::process(Graphic *src, Graphic *dst)
         return -1;
     const size_t srcPitch = (width + 127) & ~size_t(127);
     if (rgb) {
-        // Route-B allocator aligns P010 to 128 px / 32 rows, while linear
-        // RGBA1010102 aligns to 64 px (256 bytes) / 16 rows.
+        // Route-B allocator aligns NV12 and P010 to 128 px / 32 rows, while linear
+        // 32-bit RGBA aligns to 64 px (256 bytes) / 16 rows.
         const size_t dstPitch64 = (width + 63) & ~size_t(63);
-        if (rows != ((height + 31) & ~size_t(31)) || stride != 2 * srcPitch ||
+        if (rows != ((height + 31) & ~size_t(31)) ||
+            stride != (p010 ? 2 : 1) * srcPitch ||
             (y != dstPitch64 && y != srcPitch))
             return stock(this, src, dst);
         if (rows > SIZE_MAX / stride || height / 2 > SIZE_MAX / stride - rows ||
@@ -520,12 +525,12 @@ int QC2ImageConverter::process(Graphic *src, Graphic *dst)
     }
 
     const int in = src->fd(), out = dst->fd();
-    if ((camera || p010) && in >= 0 && out >= 0) {
-        // Duplicate DMA-BUFs need no NV12 copy. Never narrow P010 in place.
+    if ((camera || p010 || nv12ToRgb) && in >= 0 && out >= 0) {
+        // Duplicate DMA-BUFs need no NV12 copy. Never convert in place.
         struct stat a, b;
         if (in == out || (!fstat(in, &a) && !fstat(out, &b) && a.st_ino &&
                           a.st_dev == b.st_dev && a.st_ino == b.st_ino))
-            return p010 ? -1 : 0;
+            return camera ? 0 : -1;
     }
     auto input = static_cast<uint8_t *>(mmap(nullptr, inSize, PROT_READ, MAP_SHARED, in, 0));
     if (input == reinterpret_cast<void *>(-1))
@@ -535,7 +540,11 @@ int QC2ImageConverter::process(Graphic *src, Graphic *dst)
     if (output != reinterpret_cast<void *>(-1)) {
         if (sync(in, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ)) {
             if (sync(out, DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE)) {
-                if (p010) {
+                if (nv12ToRgb) {
+                    // libyuv ABGR is RGBA in memory. UV follows padded Y rows.
+                    result = NV12ToABGR(input, stride, input + stride * rows, stride,
+                                        output, dstStride, width, height);
+                } else if (p010) {
                     convertP010(input, output, width, height, rows, rgb ? srcPitch : y, rgb, y);
                     result = 0;
                 } else if (camera) {

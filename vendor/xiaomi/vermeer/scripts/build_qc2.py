@@ -15,7 +15,7 @@ UTILS = [f'_ZNK3qc29QC2Buffer7Graphic{len(name)}{name}Ev' for name in ACCESSORS]
 LIBS = {
     'libqcodec2_imgtxrfilter.so': ['QC2Codec_GetPlugin'],
     'libqcodec2_utils.so': [PROCESS, *UTILS],
-    'libyuv.so': ['ABGRToNV12'],
+    'libyuv.so': ['ABGRToNV12', 'NV12ToABGR'],
     'libdl.so': ['dlopen', 'dlsym', 'dlclose'],
     'libc.so': [
         '__errno', 'fstat', 'memcpy', 'mmap', 'munmap', 'ioctl',
