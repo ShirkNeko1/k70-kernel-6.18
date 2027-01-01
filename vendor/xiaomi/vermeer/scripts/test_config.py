@@ -58,6 +58,10 @@ class ConfigTests(unittest.TestCase):
         for size in (0, 4095, (32 << 20) + 4096):
             with self.assertRaisesRegex(ValueError, 'overlay size'):
                 verify_overlay_capacity(config, size)
+        config['CONFIG_BLK_DEV_RAM_SIZE'] = '65536'
+        verify_overlay_capacity(config, 64 << 20)
+        with self.assertRaisesRegex(ValueError, 'overlay size'):
+            verify_overlay_capacity(config, (64 << 20) + 4096)
         config['CONFIG_BLK_DEV_RAM_SIZE'] = '8192'
         with self.assertRaisesRegex(ValueError, 'overlay size'):
             verify_overlay_capacity(config, 28 << 20)

@@ -1,0 +1,96 @@
+--- a/src/compiler/glsl/float64.glsl
++++ b/src/compiler/glsl/float64.glsl
+@@ -531,9 +531,9 @@
+       __shift64ExtraRightJamming(
+          zFrac0, zFrac1, zFrac2, -zExp, zFrac0, zFrac1, zFrac2);
+       zExp = 0;
+       if (roundNearestEven) {
+-         increment = zFrac2 < 0u;
++         increment = int(zFrac2) < 0;
+       } else {
+          if (zSign != 0u) {
+             increment = (FLOAT_ROUNDING_MODE == FLOAT_ROUND_DOWN) &&
+                (zFrac2 != 0u);
+@@ -545,9 +545,9 @@
+    }
+
+    if (increment) {
+       __add64(zFrac0, zFrac1, 0u, 1u, zFrac0, zFrac1);
+-      zFrac1 &= ~((zFrac2 + uint(zFrac2 == 0u)) & uint(roundNearestEven));
++      zFrac1 &= ~uint(roundNearestEven && zFrac2 == 0x80000000u);
+    } else {
+       zExp = mix(zExp, 0, (zFrac0 | zFrac1) == 0u);
+    }
+    return __packFloat64(zSign, zExp, zFrac0, zFrac1);
+--- a/src/compiler/nir/nir_opt_algebraic.py
++++ b/src/compiler/nir/nir_opt_algebraic.py
+@@ -1266,11 +1266,8 @@
+
+        (('fadd', ('b2f{}'.format(s), ('flt', 0.0, 'a@{}'.format(s))), ('fneg', ('b2f{}'.format(s), ('flt', 'a@{}'.format(s), 0.0)))), ('fsign', a), match_fsign_cond),
+        (('iadd', ('b2i{}'.format(s), ('flt', 0, 'a@{}'.format(s))), ('ineg', ('b2i{}'.format(s), ('flt', 'a@{}'.format(s), 0)))), ('f2i{}'.format(s), ('fsign', a)), match_fsign_cond),
+
+-       # float? -> float? -> floatS ==> float? -> floatS
+-       (('~f2f{}'.format(s), ('f2f', a)), ('f2f{}'.format(s), a)),
+-
+        # int? -> float? -> floatS ==> int? -> floatS
+        (('~f2f{}'.format(s), ('u2f', a)), ('u2f{}'.format(s), a)),
+        (('~f2f{}'.format(s), ('i2f', a)), ('i2f{}'.format(s), a)),
+
+@@ -1280,8 +1277,11 @@
+
+        # HLSL's sign function returns an integer
+        (('i2f{}'.format(s), ('f2i', ('fsign', 'a@{}'.format(s)))), ('fsign', a)),
+     ])
++
++    if s != 64:
++        optimizations.append((('~f2f{}'.format(s), ('f2f', a)), ('f2f{}'.format(s), a)))
+
+     if s == 32:
+         optimizations.extend([(('bcsel', a, ('b2f(is_used_once)', 'b@{}'.format(s)), ('b2f', 'c@{}'.format(s))), ('b2f', ('bcsel', a, b, c)))])
+
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -487,9 +487,10 @@
+    features->shaderStorageBufferArrayDynamicIndexing = true;
+    features->shaderStorageImageArrayDynamicIndexing = true;
+    features->shaderClipDistance = true;
+    features->shaderCullDistance = true;
+-   features->shaderFloat64 = false;
++   features->shaderFloat64 =
++      (uint32_t)pdevice->dev_id.chip_id == 0x43050a01;
+    features->shaderInt64 = true;
+    features->shaderInt16 = true;
+    features->sparseBinding = pdevice->has_sparse;
+    features->sparseResidencyBuffer = pdevice->has_sparse_prr;
+--- a/src/freedreno/vulkan/tu_shader.cc
++++ b/src/freedreno/vulkan/tu_shader.cc
+@@ -148,11 +148,8 @@
+
+ static void
+ tu_init_softfloat64(struct tu_device *dev)
+ {
+-   if (dev->float64_shader)
+-      return;
+-
+    mtx_lock(&dev->softfloat_mutex);
+    if (!dev->float64_shader) {
+       dev->float64_shader = tu_spirv_to_nir_library(dev, float64_spv_source,
+                                                     ARRAY_SIZE(float64_spv_source));
+@@ -185,8 +182,17 @@
+ tu_nir_lower_softfloat64(struct tu_device *dev, nir_shader *nir)
+ {
+    tu_init_softfloat64(dev);
+
++   NIR_PASS(_, nir, nir_lower_frexp);
++   NIR_PASS(_, nir, nir_lower_doubles, NULL, nir_lower_dmod);
++   NIR_PASS(_, nir, nir_lower_doubles, NULL,
++            (nir_lower_doubles_options)(nir_lower_ddiv | nir_lower_dsub |
++                                        nir_lower_dceil));
++   NIR_PASS(_, nir, nir_lower_doubles, NULL,
++            (nir_lower_doubles_options)(nir_lower_drcp | nir_lower_dsqrt |
++                                        nir_lower_drsq));
++   NIR_PASS(_, nir, nir_lower_alu_to_scalar, NULL, NULL);
+    NIR_PASS(_, nir, nir_lower_doubles, dev->float64_shader,
+             nir_lower_fp64_full_software);
+
+    /* Cleanup the result before linking to minimize shader size. */

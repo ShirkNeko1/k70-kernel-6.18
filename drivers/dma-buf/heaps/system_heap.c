@@ -19,6 +19,7 @@
 #include <linux/iommu.h>
 #include <linux/mm.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/printk.h>
 #include <linux/scatterlist.h>
 #include <linux/slab.h>
@@ -27,6 +28,7 @@
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/vermeer_diag.h>
 #include <linux/vermeer_display.h>
+#include <linux/vermeer_gpu.h>
 #include <asm/tlbflush.h>
 #include <asm/cacheflush.h>
 #include <linux/uaccess.h>
@@ -1090,7 +1092,8 @@ static int __init system_heap_create(void)
 		vermeer_ice_note("qheaps(rc=%d); ", qrc);
 	}
 
-	vermeer_secure_heaps_register();
+	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) && of_machine_is_compatible("xiaomi,vermeer"))
+		vermeer_secure_heaps_register();
 	k70_membuf_uapi_init();
 
 	return 0;
@@ -1262,6 +1265,7 @@ struct k70_secure_buffer {
 	u32 vmids[K70_SEC_MAX_VMIDS];
 	u32 perms[K70_SEC_MAX_VMIDS];
 	u64 src_mask;
+	bool pixel_rw;
 };
 
 /*
@@ -1284,8 +1288,14 @@ static int k70_secure_pick_vmids(u64 heap_flags, const u32 *def, int nr_def,
 {
 	int n = 0;
 
+	if (hweight64(heap_flags & K70_SEC_FLAG_ALL) > K70_SEC_MAX_VMIDS ||
+	    ((heap_flags & K70_SEC_FLAG_CP_PIXEL) && (heap_flags & K70_SEC_FLAG_CP_PIXEL_RO)))
+		return -EINVAL;
+
 	if (!(heap_flags & K70_SEC_FLAG_ALL)) {
-		for (n = 0; n < nr_def && n < K70_SEC_MAX_VMIDS; n++) {
+		if (nr_def > K70_SEC_MAX_VMIDS)
+			return -EINVAL;
+		for (n = 0; n < nr_def; n++) {
 			out[n] = def[n];
 			out_perms[n] = K70_PERM_RW;
 		}
@@ -1336,8 +1346,8 @@ static int k70_secure_assign(struct k70_secure_buffer *buffer, u64 *src_mask,
 		ret = qcom_scm_assign_mem(sg_phys(sg), sg->length, src_mask,
 					  vm, nr);
 		if (ret) {
-			pr_err("K70SEC: assign sg%d phys=0x%llx len=%u nr=%d rc=%d\n",
-			       i, (u64)sg_phys(sg), sg->length, nr, ret);
+			pr_err_ratelimited("K70SEC: assign sg%d len=%u nr=%d rc=%d\n",
+					   i, sg->length, nr, ret);
 			return ret;
 		}
 	}
@@ -1384,6 +1394,10 @@ static int k70_secure_attach(struct dma_buf *dmabuf,
 	struct k70_secure_buffer *buffer = dmabuf->priv;
 	struct k70_secure_attachment *a;
 	int ret;
+
+	if (vermeer_gpu_secure_device(attachment->dev) &&
+	    (!buffer->pixel_rw || buffer->src_mask != BIT_ULL(K70_VMID_CP_PIXEL)))
+		return -EACCES;
 
 	a = kzalloc(sizeof(*a), GFP_KERNEL);
 	if (!a)
@@ -1604,70 +1618,6 @@ int k70_dmabuf_copy_vmperm(struct dma_buf *dmabuf, int **vmids, int **perms,
 EXPORT_SYMBOL_GPL(k70_dmabuf_copy_vmperm);
 #endif
 
-/*
- * The Kalama TZ rejects some ACL combinations with -EINVAL.  Explore the
- * plausible protected-vmid sets until one is accepted and remember the
- * owners in buffer->src_mask (reclaim uses the same owner set).
- */
-static int k70_secure_retry(struct k70_secure_buffer *buffer, u32 *primary,
-			    int nr_primary)
-{
-	static const u32 sets[][K70_SEC_MAX_VMIDS] = {
-		{ K70_VMID_CP_PIXEL },
-		{ K70_VMID_CP_NON_PIXEL },
-		{ K70_VMID_CP_CAMERA },
-		{ K70_VMID_CP_CAMERA, K70_VMID_CP_PIXEL },
-		{ K70_VMID_CP_CAMERA, K70_VMID_CP_NON_PIXEL },
-		{ K70_VMID_HLOS, K70_VMID_CP_CAMERA },
-	};
-	static const int set_nr[] = { 1, 1, 1, 2, 2, 2 };
-	struct qcom_scm_vmperm vm[K70_SEC_MAX_VMIDS];
-	int s, i, ret = -EINVAL;
-
-	(void)primary;
-	(void)nr_primary;
-
-	for (s = 0; s < ARRAY_SIZE(set_nr); s++) {
-		for (i = 0; i < set_nr[s]; i++) {
-			vm[i].vmid = sets[s][i];
-			vm[i].perm = (sets[s][i] == K70_VMID_HLOS) ?
-				     K70_PERM_RWX : K70_PERM_RW;
-		}
-		buffer->src_mask = BIT(K70_VMID_HLOS);
-		ret = k70_secure_assign(buffer, &buffer->src_mask, vm,
-					set_nr[s]);
-		pr_info("K70SEC: retry set%d nr=%d rc=%d owners=0x%llx\n",
-			s, set_nr[s], ret, buffer->src_mask);
-		if (!ret) {
-			buffer->nr_vmids = set_nr[s];
-			for (i = 0; i < set_nr[s]; i++) {
-				buffer->vmids[i] = vm[i].vmid;
-				buffer->perms[i] = vm[i].perm;
-			}
-			return 0;
-		}
-	}
-
-	/*
-	 * Diagnostic only: does the SCM ACL path work at all?  A HLOS->HLOS
-	 * reassign must succeed; it is not a usable protected owner set, so the
-	 * allocation still fails (and the pages stay with HLOS).
-	 */
-	{
-		struct qcom_scm_vmperm hlos = {
-			.vmid = K70_VMID_HLOS,
-			.perm = K70_PERM_RWX,
-		};
-
-		buffer->src_mask = BIT(K70_VMID_HLOS);
-		ret = k70_secure_assign(buffer, &buffer->src_mask, &hlos, 1);
-		pr_info("K70SEC: diag hlos-only rc=%d\n", ret);
-		buffer->src_mask = BIT(K70_VMID_HLOS);
-	}
-
-	return -EINVAL;
-}
-
 static struct dma_buf *k70_secure_heap_do_allocate(struct dma_heap *heap,
 						   unsigned long len,
 						   u32 fd_flags, u64 heap_flags,
@@ -1753,6 +1703,8 @@ static struct dma_buf *k70_secure_heap_do_allocate(struct dma_heap *heap,
 		goto err_free_sg;
 	}
 
+	buffer->pixel_rw = nr_vmids == 1 && vmids[0] == K70_VMID_CP_PIXEL &&
+			   perms[0] == K70_PERM_RW;
 	buffer->nr_vmids = nr_vmids;
 	memcpy(buffer->vmids, vmids, sizeof(vmids[0]) * nr_vmids);
 	memcpy(buffer->perms, perms, sizeof(perms[0]) * nr_vmids);
@@ -1762,26 +1714,16 @@ static struct dma_buf *k70_secure_heap_do_allocate(struct dma_heap *heap,
 
 	ret = k70_secure_assign(buffer, &buffer->src_mask, vm, nr_vmids);
 	if (ret) {
-		if (heap_flags & (K70_SEC_FLAG_CP_CAMERA_PREVIEW |
-				  K70_SEC_FLAG_CP_PIXEL_RO)) {
-			k70_xpu_restore_pages(&buffer->table);
-			pr_err("K70SEC: strict assign failed heap=%s flags=0x%llx rc=%d\n",
-			       dma_heap_get_name(heap), heap_flags, ret);
-			goto err_put_dmabuf;
-		}
-		/* Explore the TZ-accepted ACL combinations (see k70_secure_retry). */
-		ret = k70_secure_retry(buffer, vmids, nr_vmids);
-		if (ret) {
-			k70_xpu_restore_pages(&buffer->table);
-			pr_err("K70SEC: assign failed heap=%s len=%lu rc=%d\n",
-			       dma_heap_get_name(heap), len, ret);
-			goto err_put_dmabuf;
-		}
+		/*
+		 * Never retry with a different set of owners. Consumers choose
+		 * a translation domain based on the requested ACL.
+		 */
+		k70_xpu_restore_pages(&buffer->table);
+		pr_err_ratelimited("K70SEC: assign failed heap=%s rc=%d\n",
+				   dma_heap_get_name(heap), ret);
+		goto err_put_dmabuf;
 	}
 
-	pr_info("K70SEC: alloc heap=%s len=%lu phys=0x%llx vmids=%u,%u owners=0x%llx\n",
-		dma_heap_get_name(heap), len, (u64)sg_phys(buffer->table.sgl),
-		vmids[0], nr_vmids > 1 ? vmids[1] : 0, buffer->src_mask);
 	return dmabuf;
 
 err_put_dmabuf:

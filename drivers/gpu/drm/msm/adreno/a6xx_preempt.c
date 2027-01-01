@@ -250,6 +250,8 @@ void a6xx_preempt_trigger(struct msm_gpu *gpu)
 	unsigned long flags;
 	struct msm_ringbuffer *ring;
 	unsigned int cntl;
+	u32 record;
+	int ret;
 	bool sysprof;
 
 	if (gpu->nr_rings == 1)
@@ -273,7 +275,7 @@ void a6xx_preempt_trigger(struct msm_gpu *gpu)
 
 	cntl = A6XX_CP_CONTEXT_SWITCH_CNTL_LEVEL(a6xx_gpu->preempt_level);
 
-	if (a6xx_gpu->skip_save_restore)
+	if (a6xx_gpu->skip_save_restore && !a740_secure_record(a6xx_gpu, 0))
 		cntl |= A6XX_CP_CONTEXT_SWITCH_CNTL_SKIP_SAVE_RESTORE;
 
 	if (a6xx_gpu->uses_gmem)
@@ -327,13 +329,27 @@ void a6xx_preempt_trigger(struct msm_gpu *gpu)
 	/* Set the keepalive bit to keep the GPU ON until preemption is complete */
 	a6xx_preempt_keepalive_vote(gpu, true);
 
-	a6xx_fenced_write(a6xx_gpu,
-		REG_A6XX_CP_CONTEXT_SWITCH_SMMU_INFO, a6xx_gpu->preempt_smmu_iova[ring->id],
-		BIT(1), true);
+	record = a740_secure_record(a6xx_gpu, ring->id);
 
-	a6xx_fenced_write(a6xx_gpu,
-		REG_A6XX_CP_CONTEXT_SWITCH_PRIV_NON_SECURE_RESTORE_ADDR,
-		a6xx_gpu->preempt_iova[ring->id], BIT(1), true);
+	ret = a6xx_fenced_write(a6xx_gpu, REG_A6XX_CP_CONTEXT_SWITCH_SMMU_INFO,
+				a6xx_gpu->preempt_smmu_iova[ring->id], BIT(1), true);
+	if (!ret || !record)
+		ret = a6xx_fenced_write(a6xx_gpu,
+					REG_A6XX_CP_CONTEXT_SWITCH_PRIV_NON_SECURE_RESTORE_ADDR,
+					a6xx_gpu->preempt_iova[ring->id], BIT(1), true);
+	if (record) {
+		if (!ret)
+			ret = a6xx_fenced_write(a6xx_gpu,
+						REG_A6XX_CP_CONTEXT_SWITCH_PRIV_SECURE_RESTORE_ADDR,
+						record, BIT(1), true);
+		if (ret || vermeer_gpu_records_faulted()) {
+			/* Never trigger with a stale or partially updated restore address. */
+			set_preempt_state(a6xx_gpu, PREEMPT_FAULTED);
+			a6xx_preempt_keepalive_vote(gpu, false);
+			kthread_queue_work(gpu->worker, &gpu->recover_work);
+			return;
+		}
+	}
 
 	a6xx_gpu->next_ring = ring;
 

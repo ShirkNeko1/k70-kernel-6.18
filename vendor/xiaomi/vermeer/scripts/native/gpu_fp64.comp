@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#version 450
+layout(local_size_x=16) in;
+layout(std430, binding=0) buffer Values { double data[]; };
+void main()
+{
+    uint i = gl_GlobalInvocationID.x * 34;
+    double x = data[i];
+    double y = data[i+1];
+    data[i+2] = x+y;
+    data[i+3] = x-y;
+    data[i+4] = x*y;
+    data[i+5] = x/y;
+    data[i+6] = sqrt(x);
+    data[i+7] = inversesqrt(x);
+    data[i+8] = floor(y);
+    data[i+9] = x < y ? double(int(y)) : -y;
+    data[i+10] = ceil(y);
+    data[i+11] = fract(y);
+    data[i+12] = trunc(y);
+    data[i+13] = roundEven(y);
+    data[i+14] = mod(y, 2.0lf);
+    data[i+15] = double(float(y));
+    dvec2 v = dvec2(x, y);
+    dvec2 r = min(v, v.yx) + dvec2(0.5lf, 1.0lf);
+    data[i+16] = r.x;
+    data[i+17] = r.y;
+    int e;
+    double m = frexp(x, e);
+    data[i+18] = m;
+    data[i+19] = double(e);
+    data[i+20] = ldexp(m,e);
+    data[i+21] = fma(x,2.0lf,y);
+    data[i+22] = dot(dvec2(x,y),dvec2(2.0lf,1.0lf));
+    data[i+23] = abs(y);
+    data[i+24] = sign(y);
+    data[i+25] = max(x,y);
+    data[i+26] = modf(y,m);
+    data[i+27] = m;
+    data[i+28] = clamp(y,-2.0lf,2.0lf);
+    data[i+29] = double(uint(abs(y)));
+    data[i+30] = 1.0lf / y;
+    data[i+31] = mix(x,y,y>0.0lf);
+    data[i+32] = isinf(x)?1.0lf:0.0lf;
+    data[i+33] = isnan(y)?1.0lf:0.0lf;
+}

@@ -211,7 +211,7 @@ def preserve_video_stabilization(camera):
     return result
 
 
-def build(source, output):
+def build(source, output, dispatch_includes=()):
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output.parent) as tmp:
         work = Path(tmp)
@@ -221,11 +221,11 @@ def build(source, output):
                 'malloc', 'calloc', 'free', 'posix_memalign',
                 'memcpy', 'memmove', 'memset', 'memcmp', 'strcmp', 'strncmp',
                 'pthread_mutex_lock', 'pthread_mutex_unlock', 'pthread_create', 'pthread_join',
-                'access',
+                'access', 'getuid', 'getprogname', 'strrchr',
             ])
             build_stub(work, 'libdl.so', 'LIBC', ['dlopen', 'dlsym', 'dladdr'])
             deps = [work / 'libc.so', work / 'libdl.so']
-            flags = []
+            flags = ['-fvisibility=hidden', *(f'-I{p}' for p in dispatch_includes)] if dispatch_includes else []
             exports = list(OPENCL_EXPORTS)
         else:
             prefix = output.stem.removeprefix('lib')

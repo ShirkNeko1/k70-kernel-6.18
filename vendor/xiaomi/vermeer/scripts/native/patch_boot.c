@@ -158,7 +158,7 @@ static void vendor_boot(void)
 {
 	size_t size, extra_len, d, t, c, pos, ramdisk, count, i;
 	unsigned char *base = load("backup/vendor_boot", 96 * MIB, &size);
-	unsigned char *extra = load("overlay.lz4", 33 * MIB, &extra_len);
+	unsigned char *extra = load("overlay.lz4", 66 * MIB, &extra_len);
 	unsigned char *out = calloc(1, size);
 	uint32_t *h = (void *)base, *new = (void *)out;
 	struct fragment *table, entry = { .type = 1, .name = "vermeer" };

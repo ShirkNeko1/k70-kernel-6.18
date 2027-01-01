@@ -1,0 +1,17 @@
+Optional Vermeer OpenCL backend
+
+clvk and its clspv compiler, SPIRV-Tools and SPIRV-Headers are distributed
+under the Apache License 2.0. LLVM, Clang, libclc and libc++ use the Apache
+License 2.0 with LLVM Exceptions. The license text follows this notice.
+
+https://github.com/kpet/clvk/tree/4e82a06274786c957b15153e88a57f03f9dd9aaa
+https://github.com/google/clspv
+https://github.com/KhronosGroup/SPIRV-Tools
+https://github.com/KhronosGroup/SPIRV-Headers
+https://github.com/llvm/llvm-project
+https://github.com/termux/termux-packages/tree/master/packages/clvk
+
+Based on the Termux aarch64 packages clvk 0.0.20261207.172423 and libc++ 30.
+Vermeer changes the two shared object names, the libc++ dependency name
+and clvk's runtime search path for private, adjacent installation. See
+vendor/xiaomi/vermeer/scripts/clvk.py for exact input and output digests.

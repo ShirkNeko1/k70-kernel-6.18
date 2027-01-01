@@ -459,6 +459,24 @@ put_iova_spaces(struct drm_gem_object *obj, struct drm_gpuvm *vm,
 	}
 }
 
+/*
+ * The secure display domain is currently the only protected address space.
+ * Do not map these pages into ordinary GPU page tables, even for GET_IOVA.
+ */
+static bool msm_gem_vm_allows(struct drm_gem_object *obj, struct drm_gpuvm *vm)
+{
+#ifdef CONFIG_DRM_MSM_KMS
+	struct msm_drm_private *priv = obj->dev->dev_private;
+
+	if (msm_gem_is_secure(obj))
+		return priv->kms && vm && vm == priv->kms->sec_vm;
+#else
+	if (msm_gem_is_secure(obj))
+		return false;
+#endif
+	return true;
+}
+
 static struct drm_gpuva *get_vma_locked(struct drm_gem_object *obj,
 					struct drm_gpuvm *vm, u64 range_start,
 					u64 range_end)
@@ -466,6 +484,9 @@ static struct drm_gpuva *get_vma_locked(struct drm_gem_object *obj,
 	struct drm_gpuva *vma;
 
 	msm_gem_assert_locked(obj);
+
+	if (!msm_gem_vm_allows(obj, vm))
+		return ERR_PTR(-EACCES);
 
 	vma = lookup_vma(obj, vm);
 
@@ -1146,6 +1167,9 @@ static void msm_gem_free_object(struct drm_gem_object *obj)
 static int msm_gem_object_mmap(struct drm_gem_object *obj, struct vm_area_struct *vma)
 {
 	struct msm_gem_object *msm_obj = to_msm_bo(obj);
+
+	if (msm_gem_is_secure(obj))
+		return -EACCES;
 
 	vm_flags_set(vma, VM_PFNMAP | VM_DONTEXPAND | VM_DONTDUMP);
 	vma->vm_page_prot = msm_gem_pgprot(msm_obj, vm_get_page_prot(vma->vm_flags));

@@ -30,12 +30,13 @@ objects=(
     drivers/interconnect/debugfs-client.o drivers/interconnect/core.o
     drivers/clk/qcom/{gcc,dispcc,gpucc}-sm8550.o
     drivers/cpufreq/freq_table.o
-    drivers/gpu/drm/msm/{msm_kms,msm_gpu,msm_gpu_devfreq,msm_ringbuffer,msm_gem_submit,msm_gem_vma}.o
-    drivers/gpu/drm/msm/adreno/a6xx_gpu.o
+    drivers/gpu/drm/msm/{msm_kms,msm_gpu,msm_gpu_devfreq,msm_ringbuffer,msm_fb,msm_gem,msm_gem_submit,msm_gem_vma}.o
+    drivers/iommu/arm/arm-smmu/arm-smmu.o
+    drivers/gpu/drm/msm/adreno/{a6xx_gpu,a6xx_preempt}.o
     drivers/gpu/drm/drm_atomic_helper.o drivers/gpu/drm/msm/disp/dpu1/{dpu_encoder_phys_cmd,dpu_plane}.o
     drivers/md/dm.o drivers/gpu/drm/msm/dsi/dsi_host.o
     drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.o
-    block/blk-core.o block/partitions/core.o drivers/block/brd.o
+    block/blk-core.o block/partitions/core.o drivers/block/brd.o drivers/dma-buf/heaps/system_heap.o
     drivers/input/touchscreen/goodix_berlin_core.o
     drivers/media/platform/qcom/camss/camss-csid-gen3.o
     drivers/media/platform/qcom/camss/camss-csiphy-3ph-1-0.o
@@ -49,7 +50,7 @@ objects=(
 )
 make -s O="$tmp" ARCH=arm64 LLVM=1 "${objects[@]}"
 llvm-nm -A -u "${objects[@]/#/$tmp/}" > "$tmp/imports"
-if grep -E '[[:space:]]U vermeer_' "$tmp/imports"; then
+if grep -E '[[:space:]]U (vermeer_|k70_dmabuf_)' "$tmp/imports"; then
     echo 'Shared objects reference a Vermeer driver while the board is disabled' >&2
     exit 1
 fi

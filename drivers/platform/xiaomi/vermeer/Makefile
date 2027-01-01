@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-only
 obj-$(CONFIG_SND_SOC_QDSP6_APM_DAI) += audio.o
 obj-y += boot.o mount.o storage.o display.o reboot.o compat.o
+ifeq ($(CONFIG_ARM_SMMU)$(CONFIG_ARM_SMMU_QCOM)$(CONFIG_QCOM_SCM)$(CONFIG_DMABUF_HEAPS_SYSTEM),yyyy)
+obj-y += gpu-secure.o
+endif
 ifeq ($(CONFIG_F2FS_FS),y)
 obj-y += mifs.o
 endif

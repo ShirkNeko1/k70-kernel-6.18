@@ -10,6 +10,8 @@
 #include "msm_mmu.h"
 #include <linux/kref.h>
 #include <linux/dma-resv.h>
+#include <linux/dma-buf.h>
+#include <linux/vermeer_display.h>
 #include "drm/drm_exec.h"
 #include "drm/drm_gpuvm.h"
 #include "drm/gpu_scheduler.h"
@@ -261,6 +263,16 @@ struct msm_gem_object {
 	atomic_t vma_ref;
 };
 #define to_msm_bo(x) container_of(x, struct msm_gem_object, base)
+
+/*
+ * PRIME keeps the attachment and exporter alive for the object's lifetime.
+ * The exporter check does not sleep, including under file->table_lock.
+ */
+static inline bool msm_gem_is_secure(const struct drm_gem_object *obj)
+{
+	return IS_ENABLED(CONFIG_XIAOMI_VERMEER) && drm_gem_is_imported(obj) &&
+		k70_dmabuf_is_secure(obj->import_attach->dmabuf);
+}
 
 void msm_gem_vma_get(struct drm_gem_object *obj);
 void msm_gem_vma_put(struct drm_gem_object *obj);

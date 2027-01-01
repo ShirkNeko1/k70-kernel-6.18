@@ -224,7 +224,7 @@ git diff --stat "$ACK" -- arch/arm64/configs drivers/platform/xiaomi vendor/xiao
 | `board.config` | 平台总开关、LTO、命令行、GENI 串口、故障处理和版本基础值 |
 | `soc.config` | SM8550 时钟、SMMU、互连、远端处理器和 GLINK |
 | `power.config` | PMIC、电池、充电、热控、Mi Thermal、RPMh、WALT |
-| `storage.config` | UFS、Boot Control 所需的 SCSI 通用字符设备、HWKM、TZMem 共享内存桥、SMCInvoke、MiMD 所用的内存 cgroup v1、zram 和承载 EROFS 的 32 MiB RAM 盘 |
+| `storage.config` | UFS、Boot Control 所需的 SCSI 通用字符设备、HWKM、TZMem 共享内存桥、SMCInvoke、MiMD 所用的内存 cgroup v1、zram 和承载 EROFS 的 64 MiB RAM 盘 |
 | `connectivity.config` | PCIe、WCN7850、MHI、QRTR、蓝牙和 NFC |
 | `usb.config` | USB PHY、UCSI、RNDIS 和 USB 网卡 |
 | `input.config` | Goodix 触控和指纹、按键、红外发射和触觉反馈 |
@@ -293,6 +293,10 @@ Vermeer 仅在现有 TCPMSS 路径 MTU 钳制规则处理从 `bt-pan` 进入的 
 ### 哔哩哔哩有声但画面停在首帧
 
 在国行 OS4.0.2.0.XNKCNXM 的 DDK 版本上分别播放横屏和竖屏 HEVC 视频，检查连续画面、颜色、音画同步和拖动进度条后的恢复。若仍卡住，在已授权设备上用 `adb logcat -d | grep -E 'Output Format at frame|Failed to create image|updateTexImage|ijk_ext_render'` 核对同一次播放。解码器输出 Venus NV12 属于预期行为。若应用仍在创建 EGLImage 时报告 `fmt=2141391876`，检查 QC2 过滤器和转换库是否同时生效。
+
+### OpenCL GPU 计算与 Vulkan
+
+OS4.0.2.0 的拆分 DDK 构建可用 `VERMEER_CLVK_DIR` 加入 arm64 clvk 和在线编译器。输入版本、相机隔离及限制见[板级说明](vendor/xiaomi/vermeer/README.zh-CN.md#可选的-clvk-后端)。省略时沿用相机适配层，无 KGSL 的普通进程枚举到零平台。用[探针](vendor/xiaomi/vermeer/scripts/README.zh-CN.md#gpu-探测和回归)配合 `--require-opencl` 验证计算回读。另用[离屏测试](vendor/xiaomi/vermeer/scripts/README.zh-CN.md#vulkan-离屏渲染)核对普通像素回读、Android 安全堆与 Vulkan 受保护提交，再查同次启动的 SurfaceFlinger。可用 `VERMEER_TURNIP_DIR` 集成[自编译的 Android arm64 Turnip](vendor/xiaomi/vermeer/hal/turnip/README.zh-CN.md)。该 HAL 提供 A740 的实验性双精度着色器路径，用同一目录的 `hal_fp64` 检查实际回读。SID 2 调试模式可接受一次用户态填充请求，命令和地址由内核生成。通用 Vulkan 受保护队列和 SurfaceFlinger 受保护合成仍不可用。
 
 ### 图形界面随机卡住
 

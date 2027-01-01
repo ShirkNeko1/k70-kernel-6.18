@@ -1152,6 +1152,15 @@ vm_bind_job_lookup_ops(struct msm_vm_bind_job *job, struct drm_msm_vm_bind *args
 		op->obj = obj;
 		cnt++;
 
+		/*
+		 * Reject the whole batch before preparing any page-table changes.
+		 * VM_BIND only targets the client's unprotected GPU VM.
+		 */
+		if (msm_gem_is_secure(obj)) {
+			ret = -EACCES;
+			goto out_unlock;
+		}
+
 		if (size_add(op->range, op->obj_offset) > obj->size) {
 			ret = UERR(EINVAL, dev, "invalid range: %016llx + %016llx > %016zx\n",
 				   op->range, op->obj_offset, obj->size);

@@ -464,7 +464,7 @@ static int vermeer_mount_assets(void)
 	if (!source)
 		return -ENOENT;
 	size = i_size_read(file_inode(source));
-	if (size < SZ_4K || size > SZ_32M || !IS_ALIGNED(size, SZ_4K))
+	if (size < SZ_4K || size > SZ_64M || !IS_ALIGNED(size, SZ_4K))
 		return -EINVAL;
 	buffer = kvmalloc(SZ_1M, GFP_KERNEL);
 	if (!buffer)

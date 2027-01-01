@@ -16,6 +16,8 @@ import uuid
 import xml.etree.ElementTree as ET
 
 import wlan
+import clvk
+import turnip
 import boot_modules
 from overlay_labels import labels, verify_labels
 from camera_compat import (SUPERNIGHT_DISABLED, SUPERNIGHT_MASK, WIDE_FIXED, WIDE_MODES, allow_hdr_video,
@@ -39,7 +41,7 @@ CAMERA_EGL_FIXED_SHA256 = "4e739cedf2fd0db183e13f4b74cde9049dbf469ecb3d3edcc91f4
 
 
 # Keep in sync with storage.config and the ram15 staging limit in mount.c.
-RAM15_SIZE = 32 * 1024 * 1024
+RAM15_SIZE = 64 * 1024 * 1024
 
 SF_NAME = "libsurfaceflinger.so"
 SF_STOCK = "ffb46ce362375a795a7960373ce82ed48ef399a36b048c77cc3c3ca28abdfc29"
@@ -1196,7 +1198,8 @@ def pack_overlay(root, image):
     # A random filesystem UUID invalidates the kernel .incbin on every run.
     fsid = uuid.uuid5(uuid.NAMESPACE_URL, "android://xiaomi/vermeer/vendor-overlay")
     # Give the larger image with the optional system_ext library more headroom.
-    compression = (["-zzstd,level=19", "-C262144"] if (root / SF_NAME).is_file()
+    large = (root / SF_NAME).is_file() or (root / "lib64/libclvk.so").is_file()
+    compression = (["-zzstd,level=19", "-C262144"] if large
                    else ["-zzstd,level=12", "-C4096"])
     result = subprocess.run(["mkfs.erofs", *compression, "-T0", f"-U{fsid}", image, root],
                             stderr=subprocess.PIPE)
@@ -1212,7 +1215,7 @@ def pack_overlay(root, image):
 
 
 def main(out, aod, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2, modules, vendor_image,
-         allow_userdata_format, rom_layout, userdata_fscompress):
+         allow_userdata_format, rom_layout, userdata_fscompress, clvk_dir=None, turnip_dir=None):
     sources = {Path(m).name: out / "vendor-modules" / m for m in modules}
     if len(sources) != len(modules):
         raise ValueError("Duplicate vendor module names")
@@ -1232,7 +1235,12 @@ def main(out, aod, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2
                      vendor_image, allow_userdata_format, rom_layout, userdata_fscompress)
         snpe = root / "lib64" / SNPE_LIB
         snpe.write_bytes(disable_snpe_spin(snpe.read_bytes()))
-        if vendor_image and OS402 in (root / 'build.prop').read_text().splitlines():
+        os402 = vendor_image and OS402 in (root / 'build.prop').read_text().splitlines()
+        if turnip_dir:
+            turnip.install(root, turnip_dir, os402)
+        if clvk_dir and not os402:
+            raise ValueError('clvk requires the OS4.0.2.0 vendor image')
+        if os402:
             display = root / "libnativedisplay.so"
             display.write_bytes(split_frame_history_lock(display.read_bytes()))
             egl = root / "libEGL.so"
@@ -1264,7 +1272,8 @@ def main(out, aod, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2
             os.chown(sensor, 0, 0)
             sensor.chmod(0o644)
             allocator = root / 'allocator-service'
-            allocator.write_bytes(patch_allocator_secure_cam(allow_hdr_video(allocator.read_bytes())))
+            select_heap = turnip.gpu_allocator if turnip_dir else patch_allocator_secure_cam
+            allocator.write_bytes(select_heap(allow_hdr_video(allocator.read_bytes())))
             install_face_unlock(root)
             mapper4 = root / MAPPER4_LIB
             mapper4.write_bytes(patch_mapper4_hdr(mapper4.read_bytes()))
@@ -1315,10 +1324,17 @@ def main(out, aod, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2
                 # Inherit the camera node's vendor_file label and mode.
                 subprocess.run(['cp', '-a', root / 'com.qti.node.gpu.so', target], check=True)
                 target.write_bytes((out / 'hal' / name).read_bytes())
-            opencl = root / 'lib64' / OPENCL_LIB
-            # Inherit libSNPE.so's same_process_hal_file label, ownership and mode.
-            subprocess.run(['cp', '-a', root / 'lib64/libSNPE.so', opencl], check=True)
-            opencl.write_bytes((out / 'hal' / OPENCL_LIB).read_bytes())
+            # Keep the camera-only output independent of optional package inputs.
+            source = clvk.build(clvk_dir, out / 'hal') if clvk_dir else out / 'hal'
+            if clvk_dir:
+                notice = root / 'clvk-NOTICE'
+                subprocess.run(['cp', '-a', root / 'hevc-init.rc', notice], check=True)
+                notice.write_bytes((source / notice.name).read_bytes())
+            for name in ([OPENCL_LIB, *clvk.PACKAGES] if clvk_dir else [OPENCL_LIB]):
+                target = root / 'lib64' / name
+                # Inherit libSNPE.so's same_process_hal_file label and mode.
+                subprocess.run(['cp', '-a', snpe, target], check=True)
+                target.write_bytes((source / name).read_bytes())
         install_modules(root, sources, out / "vendor-modules")
         expected_labels = labels(root)
         image = root.parent / dest.name
@@ -1340,6 +1356,8 @@ if __name__ == "__main__":
     parser.add_argument("--aod", type=Path, required=True)
     parser.add_argument("--qc2", type=Path, required=True)
     parser.add_argument("--vendor-image", type=Path)
+    parser.add_argument("--clvk-dir", type=Path)
+    parser.add_argument("--turnip-dir", type=Path)
     parser.add_argument("--rom-layout", action="store_true")
     parser.add_argument("--userdata-fscompress", action="store_true",
                         help="Request F2FS compression when Android creates userdata")

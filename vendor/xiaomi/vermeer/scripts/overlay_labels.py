@@ -34,3 +34,4 @@ def verify_labels(image, expected=None):
                              if actual.get(k) != expected.get(k))
             raise ValueError(f'{image}: SELinux label changed at {changed[0]}')
         print(f'Checked {len(actual)} SELinux labels in {image.name}')
+        return actual

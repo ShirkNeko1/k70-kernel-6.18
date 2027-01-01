@@ -2,6 +2,8 @@
 """Round-trip checks for Vermeer boot artifacts, without a connected phone."""
 import argparse
 import boot_modules
+import clvk
+import turnip
 import ctypes
 import hashlib
 import json
@@ -195,7 +197,7 @@ def verify_chi_selector_binding(kernel):
 
 
 def verify_overlay_compat(overlay, out, kernel, vendor_image=None, allow_userdata_format=False,
-                          userdata_fscompress=False):
+                          userdata_fscompress=False, clvk_dir=None, turnip_dir=None):
     if userdata_fscompress and (not vendor_image or overlay != out / "gki-ddk-assets/vendor-overlay.erofs"):
         raise ValueError("fscompress requires a matching vendor image and DDK overlay")
     if overlay == out / "gki-ddk-assets/vendor-overlay.erofs":
@@ -231,6 +233,8 @@ def verify_overlay_compat(overlay, out, kernel, vendor_image=None, allow_userdat
             if props.splitlines().count(prop) != 1:
                 raise ValueError(f"Unexpected overlay property: {prop.decode()}")
     if OS402.encode() not in props.splitlines():
+        if clvk_dir:
+            raise ValueError('clvk requires OS4.0.2.0')
         return
     if vendor_image and overlay == out / "gki-ddk-assets/vendor-overlay.erofs":
         if hashlib.sha256(read_vendor_file(overlay, AOD_SENSOR)).hexdigest() != AOD_FIXED:
@@ -316,7 +320,8 @@ def verify_overlay_compat(overlay, out, kernel, vendor_image=None, allow_userdat
                   if line.startswith(b"MIVISuperNightSupportMask=")]
     if supernight != [SUPERNIGHT_DISABLED.encode()]:
         raise ValueError("Unexpected OS4 MIVI SuperNight mask")
-    if hashlib.sha256(read_vendor_file(overlay, "/allocator-service")).hexdigest() != SECURE_CAM_SHA256:
+    expected = turnip.GPU_ALLOCATOR_SHA256 if turnip_dir else SECURE_CAM_SHA256
+    if hashlib.sha256(read_vendor_file(overlay, "/allocator-service")).hexdigest() != expected:
         raise ValueError("Unexpected OS4 HDR video / secure camera allocator")
     if (not read_vendor_file(overlay, "/" + FACE_SHIM_NAME).startswith(b"\x7fELF") or
             not read_vendor_file(overlay, "/" + FACE_WRAP_NAME).startswith(b"\x7fELF") or
@@ -356,7 +361,10 @@ def verify_overlay_compat(overlay, out, kernel, vendor_image=None, allow_userdat
             raise ValueError("Unexpected OS4 4K HDR10+ chiusecaseselector")
     for name in (*LIBRARIES, OPENCL_LIB, "libvermeer_qc2.so"):
         binary = subprocess.check_output(["dump.erofs", "--cat", "--path=/lib64/" + name, overlay])
-        if binary != (out / "hal" / name).read_bytes():
+        source = out / "hal"
+        if name == OPENCL_LIB and clvk_dir:
+            source /= "clvk"
+        if binary != (source / name).read_bytes():
             raise ValueError(f"Unexpected OS4 camera adapter: {name}")
     if b"persist.vendor.camera.LDC.debug=192" in props.splitlines():
         raise ValueError("OS4 overlay disables camera lens distortion correction")
@@ -443,6 +451,8 @@ def main():
     parser.add_argument("--base", type=Path)
     parser.add_argument("--stock-init", type=Path)
     parser.add_argument("--vendor-image", type=Path)
+    parser.add_argument("--clvk-dir", type=Path)
+    parser.add_argument("--turnip-dir", type=Path)
     parser.add_argument("--allow-userdata-format", action="store_true")
     parser.add_argument("--userdata-fscompress", action="store_true")
     parser.add_argument("--boot-size", type=int, required=True)
@@ -488,9 +498,15 @@ def main():
         raise ValueError("fscompress requires built-in F2FS compression and LZ4")
     verify_overlay_capacity(config, len(overlay))
     verify_wlan(dtb, config)
-    verify_labels(args.overlay)
+    labels = verify_labels(args.overlay)
+    if args.turnip_dir:
+        turnip.verify(labels, args.turnip_dir, args.overlay, read_vendor_file)
+    clvk.verify(labels, args.clvk_dir, args.overlay, read_vendor_file)
+    if args.clvk_dir and read_vendor_file(args.overlay, '/clvk-NOTICE') != (
+            args.out / 'hal/clvk/clvk-NOTICE').read_bytes():
+        raise ValueError('Unexpected clvk notice')
     verify_overlay_compat(args.overlay, args.out, kernel, args.vendor_image, args.allow_userdata_format,
-                          args.userdata_fscompress)
+                          args.userdata_fscompress, args.clvk_dir, args.turnip_dir)
     if (config.get("CONFIG_LOGO", "n") != "n" or config.get("CONFIG_FONT_8x16") != "y" or
             b"VERMEER   /   KERNEL BOOT LOG\0" not in kernel):
         raise ValueError("Missing Vermeer boot log or unexpected kernel logo")

@@ -158,12 +158,13 @@ static void update_shadow_rptr(struct msm_gpu *gpu, struct msm_ringbuffer *ring)
 	}
 }
 
-static void a6xx_flush(struct msm_gpu *gpu, struct msm_ringbuffer *ring)
+static int a6xx_flush(struct msm_gpu *gpu, struct msm_ringbuffer *ring)
 {
 	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
 	struct a6xx_gpu *a6xx_gpu = to_a6xx_gpu(adreno_gpu);
 	uint32_t wptr;
 	unsigned long flags;
+	int ret = -EBUSY;
 
 	update_shadow_rptr(gpu, ring);
 
@@ -178,7 +179,8 @@ static void a6xx_flush(struct msm_gpu *gpu, struct msm_ringbuffer *ring)
 	/* Update HW if this is the current ring and we are not in preempt*/
 	if (!a6xx_in_preempt(a6xx_gpu)) {
 		if (a6xx_gpu->cur_ring == ring)
-			a6xx_fenced_write(a6xx_gpu, REG_A6XX_CP_RB_WPTR, wptr, BIT(0), false);
+			ret = a6xx_fenced_write(a6xx_gpu, REG_A6XX_CP_RB_WPTR,
+						wptr, BIT(0), false);
 		else
 			ring->restore_wptr = true;
 	} else {
@@ -186,6 +188,7 @@ static void a6xx_flush(struct msm_gpu *gpu, struct msm_ringbuffer *ring)
 	}
 
 	spin_unlock_irqrestore(&ring->preempt_lock, flags);
+	return ret;
 }
 
 static void get_stats_counter(struct msm_ringbuffer *ring, u32 counter,
@@ -404,6 +407,7 @@ static void a6xx_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
 static void a6xx_emit_set_pseudo_reg(struct msm_ringbuffer *ring,
 		struct a6xx_gpu *a6xx_gpu, struct msm_gpu_submitqueue *queue)
 {
+	u32 record = a740_secure_record(a6xx_gpu, ring->id);
 	u64 preempt_postamble;
 
 	OUT_PKT7(ring, CP_SET_PSEUDO_REG, 12);
@@ -420,9 +424,9 @@ static void a6xx_emit_set_pseudo_reg(struct msm_ringbuffer *ring,
 	OUT_RING(ring, upper_32_bits(
 		a6xx_gpu->preempt_iova[ring->id]));
 
-	/* user context buffer save, seems to be unnused by fw */
-	OUT_RING(ring, NON_PRIV_SAVE_ADDR);
-	OUT_RING(ring, 0);
+	/* Gen7's privileged save slots are distinct. No user IB in secure mode. */
+	OUT_RING(ring, record ? SECURE_SAVE_ADDR : NON_PRIV_SAVE_ADDR);
+	OUT_RING(ring, record);
 	OUT_RING(ring, 0);
 
 	OUT_RING(ring, COUNTER);
@@ -1180,7 +1184,61 @@ static int a6xx_zap_shader_init(struct msm_gpu *gpu)
 			   A6XX_CP_APRIV_CNTL_CDREAD | \
 			   A6XX_CP_APRIV_CNTL_CDWRITE)
 
-static int hw_init(struct msm_gpu *gpu)
+/*
+ * Vermeer A740 bring-up only, before preemption starts. Only the fill word
+ * can come from userspace, never a command, address or size.
+ * Match Gen7's BR/BV synchronization on both sides of the ZAP transition.
+ */
+static int a740_secure_test(struct msm_gpu *gpu, const struct vermeer_gpu_job *job)
+{
+	struct msm_ringbuffer *ring = gpu->rb[0];
+	const u32 errors = A6XX_RBBM_INT_0_MASK_TSBWRITEERROR |
+			   A6XX_RBBM_INT_0_MASK_CP_HW_ERROR |
+			   A6XX_RBBM_INT_0_MASK_CP_AHB_ERROR |
+			   A6XX_RBBM_INT_0_MASK_RBBM_HANG_DETECT |
+			   A6XX_RBBM_INT_0_MASK_SWFUSEVIOLATION;
+	int ret;
+
+	if (gpu_read(gpu, REG_A6XX_RBBM_INT_0_STATUS) & errors)
+		return -EIO;
+
+	OUT_PKT7(ring, CP_THREAD_CONTROL, 1);
+	OUT_RING(ring, CP_THREAD_CONTROL_0_SYNC_THREADS |
+		       CP_THREAD_CONTROL_0_CONCURRENT_BIN_DISABLE);
+	OUT_PKT7(ring, CP_SET_SECURE_MODE, 1);
+	OUT_RING(ring, 1);
+
+	/* Retain the one-word boot test. A fill always covers one page. */
+	for (u32 block = 0; block < (job->records ? PAGE_SIZE / 64 : 1); block++) {
+		unsigned int words = job->records ? 16 : 1;
+
+		OUT_PKT7(ring, CP_MEM_WRITE, words + 2);
+		OUT_RING(ring, A5XX_CP_MEM_WRITE_ADDR_LO(job->addr + block * 64));
+		OUT_RING(ring, A5XX_CP_MEM_WRITE_ADDR_HI(0));
+		for (unsigned int i = 0; i < words; i++)
+			OUT_RING(ring, job->value);
+	}
+	OUT_PKT7(ring, CP_WAIT_MEM_WRITES, 0);
+	OUT_PKT7(ring, CP_WAIT_FOR_IDLE, 0);
+
+	OUT_PKT7(ring, CP_THREAD_CONTROL, 1);
+	OUT_RING(ring, CP_THREAD_CONTROL_0_CONCURRENT_BIN_DISABLE);
+	OUT_PKT7(ring, CP_SET_SECURE_MODE, 1);
+	OUT_RING(ring, 0);
+	OUT_PKT7(ring, CP_THREAD_CONTROL, 1);
+	OUT_RING(ring, CP_THREAD_CONTROL_0_SYNC_THREADS);
+	OUT_PKT7(ring, CP_THREAD_CONTROL, 1);
+	OUT_RING(ring, CP_SET_THREAD_BOTH);
+
+	ret = a6xx_flush(gpu, ring);
+	if (ret)
+		return ret;
+	if (!a6xx_idle(gpu, ring))
+		return -ETIMEDOUT;
+	return gpu_read(gpu, REG_A6XX_RBBM_INT_0_STATUS) & errors ? -EIO : 0;
+}
+
+static int hw_init(struct msm_gpu *gpu, const struct vermeer_gpu_job *job)
 {
 	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
 	struct a6xx_gpu *a6xx_gpu = to_a6xx_gpu(adreno_gpu);
@@ -1216,13 +1274,15 @@ static int hw_init(struct msm_gpu *gpu)
 	if (adreno_is_a619_holi(adreno_gpu))
 		a6xx_sptprac_enable(gmu);
 
-	/*
-	 * Disable the trusted memory range - we don't actually supported secure
-	 * memory rendering at this point in time and we don't want to block off
-	 * part of the virtual memory space.
-	 */
-	gpu_write64(gpu, REG_A6XX_RBBM_SECVID_TSB_TRUSTED_BASE, 0x00000000);
-	gpu_write(gpu, REG_A6XX_RBBM_SECVID_TSB_TRUSTED_SIZE, 0x00000000);
+	/* Only the SID 2 scratch and private records, below ADRENO_VM_START. */
+	gpu_write64(gpu, REG_A6XX_RBBM_SECVID_TSB_TRUSTED_BASE, job->base);
+	gpu_write(gpu, REG_A6XX_RBBM_SECVID_TSB_TRUSTED_SIZE, job->size);
+	if (job->addr &&
+	    (gpu_read64(gpu, REG_A6XX_RBBM_SECVID_TSB_TRUSTED_BASE) != job->base ||
+	     gpu_read(gpu, REG_A6XX_RBBM_SECVID_TSB_TRUSTED_SIZE) != job->size)) {
+		ret = -EIO;
+		goto out;
+	}
 
 	if (!adreno_is_a7xx(adreno_gpu)) {
 		/* Turn on 64 bit addressing for all blocks */
@@ -1502,12 +1562,25 @@ static int hw_init(struct msm_gpu *gpu)
 		OUT_PKT7(gpu->rb[0], CP_SET_SECURE_MODE, 1);
 		OUT_RING(gpu->rb[0], 0x00000000);
 
-		a6xx_flush(gpu, gpu->rb[0]);
+		if (a6xx_flush(gpu, gpu->rb[0]) && gpu->check_hw_init) {
+			ret = -EIO;
+			goto out;
+		}
 		if (!a6xx_idle(gpu, gpu->rb[0])) {
 			vermeer_ice_note("hw_sec(timeout); ");
-			return -EINVAL;
+			if (!gpu->check_hw_init)
+				return -EINVAL;
+			ret = -EINVAL;
+			goto out;
 		}
 		vermeer_ice_note("hw_sec(ok); ");
+		if (job->addr)
+			ret = a740_secure_test(gpu, job);
+		if (job->records && vermeer_gpu_records_faulted())
+			ret = -EIO;
+	} else if (job->addr) {
+		/* Never use the direct register fallback for a secure submission. */
+		goto out;
 	} else if (ret == -ENODEV) {
 		/*
 		 * This device does not use zap shader (but print a warning
@@ -1519,7 +1592,7 @@ static int hw_init(struct msm_gpu *gpu)
 			"Zap shader not enabled - using SECVID_TRUST_CNTL instead\n");
 		gpu_write(gpu, REG_A6XX_RBBM_SECVID_TRUST_CNTL, 0x0);
 		ret = 0;
-	} else {
+	} else if (!gpu->check_hw_init) {
 		return ret;
 	}
 
@@ -1527,8 +1600,11 @@ out:
 	if (adreno_has_gmu_wrapper(adreno_gpu))
 		return ret;
 
-	/* Last step - yield the ringbuffer */
-	a7xx_preempt_start(gpu);
+	/* A failed Vermeer init must not enqueue a yield or submit work. */
+	if (!gpu->check_hw_init)
+		a7xx_preempt_start(gpu);
+	else if (!ret)
+		ret = a7xx_preempt_start(gpu);
 
 	/*
 	 * Tell the GMU that we are done touching the GPU and it can start power
@@ -1554,13 +1630,21 @@ static int a6xx_hw_init(struct msm_gpu *gpu)
 {
 	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
 	struct a6xx_gpu *a6xx_gpu = to_a6xx_gpu(adreno_gpu);
+	struct vermeer_gpu_job job = {};
 	int ret;
 
+	if (gpu->check_hw_init && adreno_is_a740(adreno_gpu) && gpu->hw_apriv &&
+	    !a6xx_gpu->hung && !gpu->active_submits && !adreno_has_gmu_wrapper(adreno_gpu))
+		vermeer_gpu_prepare(&job, gpu->nr_rings, PREEMPT_RECORD_SIZE(adreno_gpu));
+
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	WRITE_ONCE(a6xx_gpu->secure_records, job.records);
+#endif
 	mutex_lock(&a6xx_gpu->gmu.lock);
-	ret = hw_init(gpu);
+	ret = hw_init(gpu, &job);
 	mutex_unlock(&a6xx_gpu->gmu.lock);
 
-	return ret;
+	return job.addr ? vermeer_gpu_test_end(ret) : ret;
 }
 
 static void a6xx_dump(struct msm_gpu *gpu)
@@ -2316,6 +2400,13 @@ static int a6xx_gmu_pm_suspend(struct msm_gpu *gpu)
 	mutex_unlock(&a6xx_gpu->gmu.lock);
 	if (ret)
 		return ret;
+
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	if (xchg(&a6xx_gpu->secure_records, 0))
+		vermeer_gpu_records_stop(a6xx_gpu->hung || a6xx_gpu->gmu.hung ||
+					 a6xx_in_preempt(a6xx_gpu) ||
+					 !pm_runtime_suspended(a6xx_gpu->gmu.dev));
+#endif
 
 	if (a6xx_gpu->shadow_bo)
 		for (i = 0; i < gpu->nr_rings; i++)

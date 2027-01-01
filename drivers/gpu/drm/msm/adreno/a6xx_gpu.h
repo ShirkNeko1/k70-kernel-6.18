@@ -5,6 +5,7 @@
 #define __A6XX_GPU_H__
 
 
+#include <linux/vermeer_gpu.h>
 #include "adreno_gpu.h"
 #include "a6xx_enums.xml.h"
 #include "a7xx_enums.xml.h"
@@ -62,6 +63,9 @@ struct a6xx_gpu {
 	struct msm_ringbuffer *next_ring;
 
 	struct drm_gem_object *preempt_bo[MSM_GPU_MAX_RINGS];
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	u32 secure_records;
+#endif
 	void *preempt[MSM_GPU_MAX_RINGS];
 	uint64_t preempt_iova[MSM_GPU_MAX_RINGS];
 	struct drm_gem_object *preempt_smmu_bo[MSM_GPU_MAX_RINGS];
@@ -219,6 +223,17 @@ struct a7xx_cp_smmu_info {
 extern const struct adreno_gpu_funcs a6xx_gpu_funcs;
 extern const struct adreno_gpu_funcs a6xx_gmuwrapper_funcs;
 extern const struct adreno_gpu_funcs a7xx_gpu_funcs;
+
+static inline u32 a740_secure_record(struct a6xx_gpu *gpu, unsigned int ring)
+{
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	u32 base = READ_ONCE(gpu->secure_records);
+
+	if (base && ring < VERMEER_GPU_RINGS)
+		return base + ring * VERMEER_RECORD_SIZE;
+#endif
+	return 0;
+}
 
 static inline bool a6xx_has_gbif(struct adreno_gpu *gpu)
 {

@@ -36,6 +36,24 @@ aod_client := $(out)/hal/vermeer-aod
 qc2_lib := $(out)/hal/libvermeer_qc2.so
 ldc_libs := $(out)/hal/libalLDC.so $(out)/hal/libalAILDC.so
 opencl_lib := $(out)/hal/libOpenCL.so
+ifneq ($(strip $(VERMEER_CLVK_DIR)),)
+ifneq ($(GKI_DDK_COMPAT)$(split),11)
+$(error VERMEER_CLVK_DIR requires a split DDK build)
+endif
+ifeq ($(strip $(VENDOR_IMAGE)),)
+$(error VERMEER_CLVK_DIR requires the OS4.0.2.0 vendor image)
+endif
+clvk_args := --clvk-dir "$(abspath $(VERMEER_CLVK_DIR))"
+endif
+ifneq ($(strip $(VERMEER_TURNIP_DIR)),)
+ifneq ($(GKI_DDK_COMPAT)$(split),11)
+$(error VERMEER_TURNIP_DIR requires a split DDK build)
+endif
+ifeq ($(strip $(VENDOR_IMAGE)),)
+$(error VERMEER_TURNIP_DIR requires the OS4.0.2.0 vendor image)
+endif
+turnip_args := --turnip-dir "$(abspath $(VERMEER_TURNIP_DIR))"
+endif
 wifi_hal_src := $(board)/hal/wifi/vermeer_wifi_hal.cpp
 BT_SHIM_LIB ?= $(out)/hal/vendor.qti.hardware.btconfigstore@1.0.so
 BTAUDIO_FIX_LIB ?= $(out)/hal/audio.primary.kalama.so
@@ -104,11 +122,11 @@ overlay: $(overlay)
 	@ln -sfnT "$(assets)/vermeer.dtb" "$(variant)/vermeer.dtb"
 $(overlay): $(release_files) $(COMPOSER3_SERVICE) $(DISPLAYFEATURE_SERVICE) $(WIFI_HAL_LIB) $(BT_SHIM_LIB) $(BTAUDIO_FIX_LIB) $(qc2_lib) $(aod_client) $(ldc_libs) $(opencl_lib) $(VENDOR_IMAGE) \
 		$(if $(VENDOR_IMAGE),$(wildcard $(dir $(VENDOR_IMAGE))odm.img $(dir $(VENDOR_IMAGE))libsurfaceflinger.so $(dir $(VENDOR_IMAGE))init.miui.ext.rc $(dir $(VENDOR_IMAGE))perfservice.rc $(dir $(VENDOR_IMAGE))libarcsoft_qnnhtp.so $(dir $(VENDOR_IMAGE))com.xiaomi.plugin.offlinepostproc.so $(dir $(VENDOR_IMAGE))com.qti.chiusecaseselector.so $(dir $(VENDOR_IMAGE))mivivendorstreamconfig.json)) \
-		$(board)/scripts/overlay.py $(board)/scripts/overlay_labels.py $(board)/scripts/wlan.py $(board)/scripts/hdr_recording.py $(board)/scripts/native/pq_target.S $(board)/scripts/camera_compat.py $(board)/scripts/native/camera_patch.c $(board)/build/modules.mk $(board)/build/images.mk \
+		$(board)/scripts/overlay.py $(board)/scripts/clvk.py $(board)/scripts/turnip.py $(board)/hal/camera/opencl_dispatch.c $(board)/scripts/overlay_labels.py $(board)/scripts/wlan.py $(board)/scripts/hdr_recording.py $(board)/scripts/native/pq_target.S $(board)/scripts/camera_compat.py $(board)/scripts/native/camera_patch.c $(board)/build/modules.mk $(board)/build/images.mk \
 		$(board)/init/restore-wqhd.rc \
 		$(assets)/vendor-overlay.erofs $(assets)/audio_policy_configuration.xml \
 		$(assets) | erofs-tools
-	python3 "$(board)/scripts/overlay.py" $(userdata_args) $(if $(rom_layout),--rom-layout) --composer "$(COMPOSER3_SERVICE)" \
+	python3 "$(board)/scripts/overlay.py" $(clvk_args) $(turnip_args) $(userdata_args) $(if $(rom_layout),--rom-layout) --composer "$(COMPOSER3_SERVICE)" \
 		--displayfeature "$(DISPLAYFEATURE_SERVICE)" \
 		--aod "$(aod_client)" --qc2 "$(qc2_lib)" --wifi-hal "$(WIFI_HAL_LIB)" --bt-shim "$(BT_SHIM_LIB)" --btaudio-fix "$(BTAUDIO_FIX_LIB)" \
 		$(if $(VENDOR_IMAGE),--vendor-image "$(VENDOR_IMAGE)") "$(out)" $(release_modules)
@@ -145,7 +163,7 @@ endif
 	@mv $(foreach v,$(init_variants),"$(out)/boot-pack/$(init_$(v))") "$(out)/"
 
 define verify_init
-	PYTHONPATH="$(root)" python3 "$(board)/scripts/verify_boot.py" "$(out)" $(userdata_args) \
+	PYTHONPATH="$(root)" python3 "$(board)/scripts/verify_boot.py" "$(out)" $(clvk_args) $(turnip_args) $(userdata_args) \
 		$(if $(VENDOR_IMAGE),--vendor-image "$(VENDOR_IMAGE)") \
 		$(if $(rom_layout),--stock-init "$(INIT_BOOT_BASE)") $(args_$(1)) \
 		$(if $(args_$(1)),--symvers "$(symvers)") \

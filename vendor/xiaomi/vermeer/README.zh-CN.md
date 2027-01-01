@@ -17,7 +17,7 @@ Kiwi 共存与恢复测试要使用同轮内核、CNSS2 和 qcacld 模块。Wi-F
 
 ## 构建与核验
 
-打包覆盖层时，erofs-utils 1.9 的 Zstd 初始化会固定输出两条关于 fitblk 和未对齐压缩的提示。`overlay.py` 仅在 mkfs 成功时略去这两条原文，其他诊断照常输出。失败时保留完整标准错误。含可选 SurfaceFlinger 库时使用 256 KiB Zstd 压缩簇。生成后报告 ram15 剩余容量，超过 32 MiB 时终止打包。
+打包覆盖层时，erofs-utils 1.9 的 Zstd 初始化会固定输出两条关于 fitblk 和未对齐压缩的提示。`overlay.py` 仅在 mkfs 成功时略去这两条原文，其他诊断照常输出。失败时保留完整标准错误。含可选 SurfaceFlinger 库或 clvk 时使用 256 KiB Zstd 压缩簇。生成后报告 ram15 剩余容量，超过 64 MiB 时终止打包。
 
 在仓库根目录执行，替换为对应的官方全量 OTA。每个版本使用独立输出目录。
 
@@ -104,7 +104,7 @@ RC0 使用 SM8550 DesignWare 分离窗口，DBI 从 `0x60000000` 开始，ATU �
 - 拆分 DDK 的 `USERDATA_FSCOMPRESS=1` 只在配套 vendor 覆盖层的 `/data` 记录中请求 `fscompress`。该项属于第五列的 Android 文件系统管理标志，第四列仍按原厂的回收策略生成。`verify-boot` 检查两条记录及内置 F2FS 压缩和 LZ4 支持。该开关默认关闭，独立于 `ALLOW_USERDATA_FORMAT`。现有卷和 Recovery 的独立 fstab 不会因此改变。
 - [TWRP 压缩建卷](../../../README.zh-CN.md#vermeer-twrp-压缩建卷)不随安装或开机自动执行。板级驱动固定校验 Recovery 程序、fstab 和 twrp.flags，只接受携带硬件封装 AES-XTS 上下文、或内核 F2FS GC 迁移已加密文件密文时标记 `bi_skip_dm_default_key` 且无加密上下文、并按 4 KiB 对齐的 userdata 写入，保留原始写入、丢弃块和整盘保护。工具独立校验底层设备号、完整映射范围、`wrappedkey_v0`、扇区大小和超级块，使用 `-t 0` 避免在 Recovery 发出丢弃请求。
 - EROFS 解包需要保留属主、权限及 `security.selinux`。脚本在已有 inode 上更新文件，新增文件继承同类文件标签，最后由 `fsck.erofs` 检查。依赖见 [工具说明](../../../tools/erofs/README.md)。
-- 拆分模式把覆盖层加入 vendor_boot 的 platform ramdisk。独立模式在最后一次链接时嵌入内核。内核将其暂存到 `ram15`，当前容量上限为 32 MiB。`GKI_DDK_COMPAT=0` 使用基础 EROFS，无法代表当前模块组合。
+- 拆分模式把覆盖层加入 vendor_boot 的 platform ramdisk。独立模式在最后一次链接时嵌入内核。内核将其暂存到 `ram15`，当前容量上限为 64 MiB。`GKI_DDK_COMPAT=0` 使用基础 EROFS，无法代表当前模块组合。
 
 ## Android 服务与硬件验证
 
@@ -207,7 +207,7 @@ OS4.0.2.0.XNKCNXM 的 DDK 构建在打包时处理现有覆盖层中的 `/libnat
 
 OS4.0.2.0.XNKCNXM 的相机覆盖层保留前置普通视频 HDR 和后置 HDR10+ 档位，移除 CamX 的前置 HDR10+ 显示模式列表（原键拼写为 `VideoHdrAvailableConfigurationsForFontCamera`）。复测前置 1080p/30 时检查普通 HDR 预览、录制、保存和切换镜头，确认没有 HDR10+ 标识。
 
-OS4.0.2.0.XNKCNXM 的相机覆盖层保留 `numPCRsBeforeStreamOn=1` 和 `enablePreviewFusion=TRUE`，并将 DXG、CMS 两组 `wideBinningModeSwitchThre` 的启用字段置零，保留 SAT 变焦阈值，避免后置 4K 录像跨镜头时进入会冻结 SOF 的传感器模式切换。同一份 `camxoverridesettings.txt`（挂载到 ODM 和 vendor 两处）还将 `MIVISuperNightSupportMask` 从 `0x3C1F0F1F` 置为 `0x0`：Route-B 无 `/dev/kgsl-3d0` 与 CDSP，`libmi_supernight_raw.so` 无 CPU 回退，屏蔽 stub GPU 后仍会在默认拍照走 RAW 夜景直通（主摄过曝和过量噪点）或 `0.6×` `RAW16` `3280×2464` 步幅越界 fault（`BPS0` `iova=0xfd5f6bcc0`）；若改为清除 `Sat.FeatureMask` 的夜景位（`0x176 → 0x076`），`1.5×`/`1.9×` 又会触发 `miaisll` 空指针崩溃或 `IdealRaw2YuvInstance0` 拒收 YUV 帧。在偏暗室内光线（触发 `AIScene:49`、`luxIndex >= 275`、`darkRatio >= 0.18`）下，`xiaomi.mivi.supernight.mode` 虽保持 `0`，但 `1.5×`/`1.9×`/`2×` 仍会由应用携带 `xiaomi.supernight.enabled=1`，导致 `com.xiaomi.plugin.offlinepostproc.so` 的 `ChiOfflinePlugin::isEnabled()`（`0xb98c`）误启用 `IdealRaw2YuvInstance0` 并在 `validateRequest()` 中拒收 `YUV420_NV12` 帧；构建时在校验输入与输出 SHA-256 后将该处 `ldrb w21, [x8]` 改为 `mov w21, wzr`（仅屏蔽 `xiaomi.supernight.enabled` 分支，保留 `xiaomi.mivi.supernight.mode`、RAW HDR、虚化夜景和 AIUR 检查），并经 `mount.c` 校验原版哈希与 SELinux 标签后绑定至 `/odm/lib64/camera/plugins/com.xiaomi.plugin.offlinepostproc.so`。实机可逆 bind-mount A/B 复测确认偏暗室内 `1.5×`（`AIScene:49`）、`1.9×`（`AIScene:49`）、`2×`（`AIScene:49`）以及 `1×`、`0.6×`、`5×` 均为 `smallPicture:false`、无新增 `validateRequest failed!` 或 tombstone（无 RAW 多帧降噪下 `0.6×` 边缘降噪效果一般属预期权衡）；专用夜景模式（`0x800A`）、HDR 触发、`10×`、前摄及整包刷入后回归待复测。覆盖层在构建时校验 `/lib64/libSNPE.so` 的输入与输出 SHA-256，并将 CPU 线程池两处工作线程构造中的 2000 ms 自旋超时写为零，避免无 CDSP/KGSL 的 Route-B 回退到 SNPE CPU 推理时以 `sched_yield` 持续占满全核，工作线程空闲时直接通过条件变量休眠，`verify-boot` 会校验这些结果。用双指和变焦轮盘分别从 1× 缓慢滑到 0.6× 再返回，检查跨镜头时的最大帧间隔、视角跳变、曝光衔接和录像连续性。
+OS4.0.2.0.XNKCNXM 的相机覆盖层保留 `numPCRsBeforeStreamOn=1` 和 `enablePreviewFusion=TRUE`，并将 DXG、CMS 两组 `wideBinningModeSwitchThre` 的启用字段置零，保留 SAT 变焦阈值，避免后置 4K 录像跨镜头时进入会冻结 SOF 的传感器模式切换。同一份 `camxoverridesettings.txt`（挂载到 ODM 和 vendor 两处）还将 `MIVISuperNightSupportMask` 从 `0x3C1F0F1F` 置为 `0x0`：Route-B 无 `/dev/kgsl-3d0`，`libmi_supernight_raw.so` 无 CPU 回退，屏蔽 stub GPU 后仍会在默认拍照走 RAW 夜景直通（主摄过曝和过量噪点）或 `0.6×` `RAW16` `3280×2464` 步幅越界 fault（`BPS0` `iova=0xfd5f6bcc0`）；若改为清除 `Sat.FeatureMask` 的夜景位（`0x176 → 0x076`），`1.5×`/`1.9×` 又会触发 `miaisll` 空指针崩溃或 `IdealRaw2YuvInstance0` 拒收 YUV 帧。在偏暗室内光线（触发 `AIScene:49`、`luxIndex >= 275`、`darkRatio >= 0.18`）下，`xiaomi.mivi.supernight.mode` 虽保持 `0`，但 `1.5×`/`1.9×`/`2×` 仍会由应用携带 `xiaomi.supernight.enabled=1`，导致 `com.xiaomi.plugin.offlinepostproc.so` 的 `ChiOfflinePlugin::isEnabled()`（`0xb98c`）误启用 `IdealRaw2YuvInstance0` 并在 `validateRequest()` 中拒收 `YUV420_NV12` 帧；构建时在校验输入与输出 SHA-256 后将该处 `ldrb w21, [x8]` 改为 `mov w21, wzr`（仅屏蔽 `xiaomi.supernight.enabled` 分支，保留 `xiaomi.mivi.supernight.mode`、RAW HDR、虚化夜景和 AIUR 检查），并经 `mount.c` 校验原版哈希与 SELinux 标签后绑定至 `/odm/lib64/camera/plugins/com.xiaomi.plugin.offlinepostproc.so`。实机可逆 bind-mount A/B 复测确认偏暗室内 `1.5×`（`AIScene:49`）、`1.9×`（`AIScene:49`）、`2×`（`AIScene:49`）以及 `1×`、`0.6×`、`5×` 均为 `smallPicture:false`、无新增 `validateRequest failed!` 或 tombstone（无 RAW 多帧降噪下 `0.6×` 边缘降噪效果一般属预期权衡）；专用夜景模式（`0x800A`）、HDR 触发、`10×`、前摄及整包刷入后回归待复测。覆盖层在构建时校验 `/lib64/libSNPE.so` 的输入与输出 SHA-256，并将 CPU 线程池两处工作线程构造中的 2000 ms 自旋超时写为零，避免在 Route-B 回退到 SNPE CPU 推理时以 `sched_yield` 持续占满全核，工作线程空闲时直接通过条件变量休眠，`verify-boot` 会校验这些结果。用双指和变焦轮盘分别从 1× 缓慢滑到 0.6× 再返回，检查跨镜头时的最大帧间隔、视角跳变、曝光衔接和录像连续性。
 
 后置 HDR10+ 4K/30 使用的 P010 分配请求仅允许精确 usage `0x10000040430322` 走线性布局，其他格式和受保护缓冲区仍沿用原厂路径。该白名单由 `allocator-service` 的输入与输出 SHA-256 约束，播放所用的 P010 另按下文的两项用途检查。预览 LDC 在输入缓存后按三条横向 stripe 并行处理不小于 640×480 的帧，小帧保留单线程路径，主机测试覆盖均匀大帧和双平面步幅。
 
@@ -219,13 +219,44 @@ OS4.0.2.0.XNKCNXM 的相机覆盖层保留 `numPCRsBeforeStreamOn=1` 和 `enable
 
 `verify-boot` 将两个库与本轮编译结果逐字节比较。同一版本的 `camera.xiaomi.so` 在构建时检查输入与输出 SHA-256，保留应用请求的录像防抖参数。小尺寸录像的兼容路径在会话参数 `com.xiaomi.sessionparams.EnableVideoHDR` 非零时保留原始 `0x8004` 模式，其他会话继续按帧率选择模式。校验还会检查 HAL 哈希与本轮 QC2 库。实机检查 0.6× 横竖屏预览、成片四边直线及颜色，切换 1× 和防畸变开关后复测，并检查首次与再次启动的预览帧间隔。
 
+#### OS4.0.2.0 的 CDSP 和 GPU 诊断
+
+默认 [media.config](../../../arch/arm64/configs/vermeer/media.config) 启用 `CONFIG_QCOM_FASTRPC=y` 和 `CONFIG_XIAOMI_VERMEER_ADSPRPC_COMPAT=y`。两项都要核对 `OUT_DIR/vermeer.requested` 和 `.config`。[兼容桥](../../../drivers/platform/xiaomi/vermeer/adsprpc_compat.c) 为原厂 `libcdsprpc.so` 提供 `/dev/adsprpc-smd` 和 `/dev/adsprpc-smd-secure`，仅处理 CDSP 域 3。启用时保留原厂 `vendor.qti.cdsprpc-service.rc`，关闭兼容桥时才用禁用脚本覆盖。
+
+在已授权的调试机上核对 `getprop init.svc.vendor.cdsprpcd`、`ls -lZ /dev/adsprpc-smd*` 和 `/vendor/lib/rfsa/adsp` 下的相机 DSP 库。服务运行只能证明进程已启动。复现相机或推理问题时，按客户端检查 `remote_handle64_open` 请求的库、返回值和后续调用。CDSP 可用性、OpenCL 设备枚举和 Vulkan 受保护渲染需分别验证，见[独立探针和回归步骤](scripts/README.zh-CN.md#gpu-探测和回归)。
+
+#### 可选的 Turnip arm64 驱动
+
+OS4.0.2.0 拆分 DDK 构建可以通过 `VERMEER_TURNIP_DIR` 选择[补丁版 HAL 和测试程序](hal/turnip/README.zh-CN.md)。省略时保留预编译驱动。构建与校验须使用相同目录。内核将 GPU 的 SID 2 放入独立的 CP_PIXEL 页表，调试版执行一页映射与解除映射检查。调试版额外的 `gpu_secure.test=1` 只允许一次固定命令，默认关闭。另一个互斥开关 `gpu_secure.submit=1` 可测试单次用户态填充和每环的安全抢占地址，默认关闭。可选驱动镜像按精确用途分配 CP_PIXEL 颜色附件。两项调试功能都不能证明 Vulkan 受保护队列或 SurfaceFlinger 合成可用。候选 HAL 在匹配的 A740 上用 GPU 执行双精度软件运算，使用 `hal_fp64` 检查精度。
+
+#### 可选的 clvk 后端
+
+此选项只供国行 OS4.0.2.0.XNKCNXM、拆分 DDK、arm64 客户端验证。主机需有 `dpkg-deb` 和含 LLVM 许可说明的 ACK 工具链。单独准备 [Termux aarch64 主仓](https://packages.termux.dev/apt/termux-main/) 的两份包，先核对签名索引和包摘要，再分别按下表命名。构建离线进行，[clvk.py](scripts/clvk.py) 固定输入和修改后的 ELF 摘要，找不到该版包或摘要不符时停止，不要直接替换为新版本。
+
+| 输入文件 | 来源文件 | 用途 |
+| --- | --- | --- |
+| `clvk.deb` | `pool/main/c/clvk/clvk_0.0.20261207.172423_aarch64.deb` | 带 clspv 在线编译的 [clvk](https://github.com/kpet/clvk/tree/4e82a06274786c957b15153e88a57f03f9dd9aaa) |
+| `libc++.deb` | `pool/main/libc/libc++/libc++_30_aarch64.deb` | 独立的 C++ 运行库 |
+
+```bash
+args=(ROM_DIR=/path/to/os402/rom-inputs OUT_DIR=out/clvk1-debug-sukisu
+      VERMEER_CLVK_DIR=/path/to/packages KBUILD_BUILD_VERSION=clvk1
+      VERMEER_DEBUG_SU=1 VERMEER_DEBUG=1 VERMEER_BOOT_LOG=1 VERMEER_KASAN=1)
+make -f build.mk -j"$(nproc)" "${args[@]}"
+make -f build.mk "${args[@]}" verify-boot verify-modules
+```
+
+沿用原设备的 `USERDATA_FSCOMPRESS` 等构建参数。每种模式使用独立输出目录。省略 `VERMEER_CLVK_DIR` 使用原适配库。启用时 `OUT_DIR/hal/clvk/` 包含分派库 `libOpenCL.so`、`libclvk.so` 和 `libcvk_cxx.so`。后二者改用独立 SONAME，clvk 通过 `$ORIGIN` 加载配套依赖。三者随覆盖层安装至 `/vendor/lib64`，继承 `libSNPE.so` 标签。覆盖层含 `clvk-NOTICE`。保持 vendor_boot 96 MiB 上限，超限时构建报错。旧版 32 MiB 的 ram15 无法承载含编译器的覆盖层。
+
+[分派库](hal/camera/opencl_dispatch.c) 按进程选择后端。UID 1047、程序名 `com.android.camera` 和可见 KGSL 的进程继续使用原适配库。其他进程在加载成功且核心入口齐备时使用 clvk。专有扩展不可用时拒绝调用，防止两个运行时混用句柄。库加载失败时保留原适配路径。不能用预编译 Adreno 程序、QCOM 私有扩展或应用声明的依赖推断兼容性。实机须另测应用链接器命名空间、SNPE 模型、相机预览、变焦拍照及切换录像。clvk 不改变 Turnip 的受保护内存、光线追踪管线、网格着色器、渲染通道变换、视频解码和 FP64 支持。
+
 #### OS4.0.2.0 的 OpenCL 枚举和 ArcSoft 超分
 
 覆盖层将适配库绑定到 `/vendor/lib64/libOpenCL.so`，沿用 `libSNPE.so` 的 `same_process_hal_file` 标签。`verify-boot` 将覆盖层中的库与本轮编译产物逐字节比较。能探测到 `/dev/kgsl-3d0` 时，枚举和上下文创建沿用原厂 `libCB.so` 路径。
 
-在无 KGSL 的 Route-B 上，用普通进程直接加载该库，预期 `clGetPlatformIDs` 和 `clIcdGetPlatformIDsKHR` 返回 `CL_PLATFORM_NOT_FOUND_KHR`（-1001）且平台数为 0。`clGetDeviceIDs` 返回 `CL_DEVICE_NOT_FOUND`（-1）且设备数为 0，`clCreateContext` 和 `clCreateContextFromType` 返回空指针及同一错误。若仍枚举到 Adreno，核对实际加载路径、库的 SHA-256 和启动日志中的 `bound OpenCL MFSR adapter rc=0`。直接调用 `libCB.so` 或 `libgsl.so` 不经过此适配层。
+未启用 clvk 时，在无 KGSL 的 Route-B 上，用普通进程直接加载该库，预期 `clGetPlatformIDs` 和 `clIcdGetPlatformIDsKHR` 返回 `CL_PLATFORM_NOT_FOUND_KHR`（-1001）且平台数为 0。`clGetDeviceIDs` 返回 `CL_DEVICE_NOT_FOUND`（-1）且设备数为 0，`clCreateContext` 和 `clCreateContextFromType` 返回空指针及同一错误。若仍枚举到 Adreno，核对实际加载路径、库的 SHA-256 和启动日志中的 `bound OpenCL MFSR adapter rc=0`。直接调用 `libCB.so` 或 `libgsl.so` 不经过此适配层。
 
-无 KGSL 时，仅允许 `dladdr` 识别出的三个直接调用方初始化原厂运行时。ArcSoft 超分使用 `/odm/lib64/libarcsoft_mf_superresolution.so`。录像管线的 CPU 适配层仍需通过 `/vendor/lib64/com.qti.node.gpu.stock.so` 和 `/vendor/lib64/com.mi.node.gpu3rd.stock.so` 创建 CHI 节点。若切换录像时出现 `CHIGPU` 获取平台失败（-1001）和 `InternalZSLYuv2Jpeg` 节点创建失败，核查相机提供服务映射的这两份原厂库及 OpenCL 适配库。例外仅对直接调用生效，同进程的其他插件仍看不到伪 GPU。
+相机适配路径无 KGSL 时，仅允许 `dladdr` 识别出的三个直接调用方初始化原厂运行时。ArcSoft 超分使用 `/odm/lib64/libarcsoft_mf_superresolution.so`。录像管线的 CPU 适配层仍需通过 `/vendor/lib64/com.qti.node.gpu.stock.so` 和 `/vendor/lib64/com.mi.node.gpu3rd.stock.so` 创建 CHI 节点。若切换录像时出现 `CHIGPU` 获取平台失败（-1001）和 `InternalZSLYuv2Jpeg` 节点创建失败，核查相机提供服务映射的这两份原厂库及 OpenCL 适配库。例外仅对直接调用生效，同进程的其他插件仍看不到伪 GPU。
 
 保留 `CameraMode::canDoSr()` 的变焦判断。只有大小和 SHA-256 匹配的两个 MFSR 程序使用 CPU 做 Y 平面金字塔去噪、细节融合与上采样。无 KGSL 时，未识别的 NDRange 提交返回 `CL_INVALID_OPERATION`。转发到 `libCB.so` 时沿用原厂分派层的全局锁约定，三个内核参数设置接口直接转发。实机需对比 1.3×、1.4×、2×、5×、10× 的成片亮度、色彩、细节、Y/UV 对齐与处理时间，并检查白平衡、去模糊、RAW 降噪、HDR、夜景及连拍，留意算法初始化失败、卡处理中和相机服务重启。
 
@@ -325,7 +356,7 @@ DDK 覆盖层的 `media_codecs_sw.xml` 同时挂载到 vendor 的三份媒体清
 
 #### 可选的 PQ 主屏合成测试
 
-将原厂 `/system_ext/lib64/libsurfaceflinger.so` 放到所选 `vendor.img` 旁。仅支持上述 ROM，文件 SHA-256 为 `ffb46ce362375a795a7960373ce82ed48ef399a36b048c77cc3c3ca28abdfc29`。不提供此文件时使用原有路径，提供了不匹配的文件则停止构建。启用后 EROFS 使用 32 KiB 压缩簇和 Zstd 级别 19，保留 ram15 的 32 MiB 限制。启动时仅当实际 system_ext 目标库的长度、哈希和 SELinux 标签匹配才绑定覆盖文件。不要单独将此显示库用于缺少 AB30 支持的内核。
+将原厂 `/system_ext/lib64/libsurfaceflinger.so` 放到所选 `vendor.img` 旁。仅支持上述 ROM，文件 SHA-256 为 `ffb46ce362375a795a7960373ce82ed48ef399a36b048c77cc3c3ca28abdfc29`。不提供此文件时使用原有路径，提供了不匹配的文件则停止构建。启用后 EROFS 使用 256 KiB 压缩簇和 Zstd 级别 19，保留 ram15 的 64 MiB 限制。启动时仅当实际 system_ext 目标库的长度、哈希和 SELinux 标签匹配才绑定覆盖文件。不要单独将此显示库用于缺少 AB30 支持的内核。
 
 `Output::pickColorProfile` 使用当前可见图层的 HDR 数据空间。实体屏有 BT.2020 PQ 时请求 RGBA1010102，退出后请求 RGBA8888。虚拟屏和初始化流程保持原样。判断条件适用于所有 PQ 图层，包括使用 PQ 的壁纸。Vermeer 的 SM8550 DPU 仅为原本支持 ARGB2101010 的平面增加线性 ABGR2101010，保留原压缩和旋转限制。
 

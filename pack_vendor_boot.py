@@ -98,7 +98,7 @@ RECOVERY_FILES["vermeer-boot-busybox"] = RECOVERY.parent / "anykernel/tools/busy
 
 
 def fragment(overlay):
-    if (not 4096 <= len(overlay) <= 32 << 20 or len(overlay) % PAGE or
+    if (not 4096 <= len(overlay) <= 64 << 20 or len(overlay) % PAGE or
             overlay[1024:1028] != b"\xe2\xe1\xf5\xe0"):
         raise ValueError("Expected an EROFS image fitting ram15")
     cpio = bytearray()

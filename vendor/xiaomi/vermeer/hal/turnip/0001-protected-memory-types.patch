@@ -1,0 +1,154 @@
+diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
+--- a/src/freedreno/vulkan/tu_device.h
++++ b/src/freedreno/vulkan/tu_device.h
+@@ -200,6 +200,30 @@
+ VK_DEFINE_HANDLE_CASTS(tu_physical_device, vk.base, VkPhysicalDevice,
+                        VK_OBJECT_TYPE_PHYSICAL_DEVICE)
+
++/* A protected resource must never select a normal or CPU-visible type.
++ * Keep the transient/lazy restriction independent of protection.
++ */
++static inline uint32_t
++tu_resource_memory_types(const struct tu_physical_device *pdev,
++                         bool protected_resource, bool transient)
++{
++   const uint32_t count = transient ? pdev->memory.type_count :
++                                      pdev->memory.non_lazy_type_count;
++   uint32_t mask = 0;
++   for (uint32_t i = 0; i < count; i++) {
++      const VkMemoryPropertyFlags flags = pdev->memory.types[i];
++      if (!!(flags & VK_MEMORY_PROPERTY_PROTECTED_BIT) != protected_resource)
++         continue;
++      if (protected_resource &&
++          (flags & (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
++                    VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
++                    VK_MEMORY_PROPERTY_HOST_CACHED_BIT)))
++         continue;
++      mask |= 1u << i;
++   }
++   return mask;
++}
++
+ struct tu_knl;
+
+ struct tu_instance
+diff --git a/src/freedreno/vulkan/tu_buffer.cc b/src/freedreno/vulkan/tu_buffer.cc
+--- a/src/freedreno/vulkan/tu_buffer.cc
++++ b/src/freedreno/vulkan/tu_buffer.cc
+@@ -135,7 +135,9 @@
+    pMemoryRequirements->memoryRequirements = (VkMemoryRequirements) {
+       .size = MAX2(align64(size, alignment), size),
+       .alignment = alignment,
+-      .memoryTypeBits = (1 << device->physical_device->memory.non_lazy_type_count) - 1,
++      .memoryTypeBits = tu_resource_memory_types(
++         device->physical_device,
++         pInfo->pCreateInfo->flags & VK_BUFFER_CREATE_PROTECTED_BIT, false),
+    };
+
+    vk_foreach_struct(sType, ext, pMemoryRequirements->pNext) {
+diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
+--- a/src/freedreno/vulkan/tu_image.cc
++++ b/src/freedreno/vulkan/tu_image.cc
+@@ -1204,10 +1204,9 @@
+    /* Only expose the lazy memory type for images with TRANSIENT_ATTACHMENT
+     * usage.
+     */
+-   uint32_t type_count =
+-      (image->vk.usage & VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT) ?
+-      dev->physical_device->memory.type_count :
+-      dev->physical_device->memory.non_lazy_type_count;
++   const uint32_t memory_types = tu_resource_memory_types(
++      dev->physical_device, image->vk.create_flags & VK_IMAGE_CREATE_PROTECTED_BIT,
++      image->vk.usage & VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT);
+
+    pMemoryRequirements->memoryRequirements = (VkMemoryRequirements) {
+       /* Due to how we fake the sparse tile size, the real size may not be
+@@ -1216,7 +1215,7 @@
+        */
+       .size = align64(image->total_size, alignment),
+       .alignment = alignment,
+-      .memoryTypeBits = (1 << type_count) - 1,
++      .memoryTypeBits = memory_types,
+    };
+
+    vk_foreach_struct(sType, ext, pMemoryRequirements->pNext) {
+diff --git a/src/freedreno/vulkan/tu_formats.cc b/src/freedreno/vulkan/tu_formats.cc
+--- a/src/freedreno/vulkan/tu_formats.cc
++++ b/src/freedreno/vulkan/tu_formats.cc
+@@ -503,6 +503,14 @@
+    uint32_t maxMipLevels;
+    uint32_t maxArraySize;
+    BITMASK_ENUM(VkSampleCountFlagBits) sampleCounts = VK_SAMPLE_COUNT_1_BIT;
++
++   if ((info->flags & VK_IMAGE_CREATE_PROTECTED_BIT) &&
++       (!physical_device->vk.supported_features.protectedMemory ||
++        !tu_resource_memory_types(physical_device, true,
++                                  info->usage & VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT))) {
++      *pImageFormatProperties = {};
++      return VK_ERROR_FORMAT_NOT_SUPPORTED;
++   }
+
+    tu_physical_device_get_format_properties(physical_device, info->format,
+                                             &format_props, NULL);
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -24,6 +24,7 @@
+ #include "util/u_debug.h"
+ #include "util/u_process.h"
+ #include "vk_android.h"
++#include "vk_common_entrypoints.h"
+ #include "vk_debug_utils.h"
+ #include "vk_physical_device.h"
+ #include "vk_shader_module.h"
+@@ -3700,6 +3701,25 @@
+       reinterpret_cast<uintptr_t>(mem), 0 /* heap_index */);
+ }
+
++#if DETECT_OS_ANDROID && defined(VK_USE_PLATFORM_ANDROID_KHR)
++VKAPI_ATTR VkResult VKAPI_CALL
++tu_GetAndroidHardwareBufferPropertiesANDROID(
++   VkDevice _device, const struct AHardwareBuffer *buffer,
++   VkAndroidHardwareBufferPropertiesANDROID *props)
++{
++   VK_FROM_HANDLE(tu_device, device, _device);
++   AHardwareBuffer_Desc desc;
++   AHardwareBuffer_describe(buffer, &desc);
++   /* A dma-buf fd alone cannot tell the common path that gralloc requested
++    * protection. Never report normal memory for a protected allocation.
++    */
++   if (desc.usage & AHARDWAREBUFFER_USAGE_PROTECTED_CONTENT)
++      return vk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
++
++   return vk_common_GetAndroidHardwareBufferPropertiesANDROID(_device, buffer, props);
++}
++#endif
++
+ VKAPI_ATTR VkResult VKAPI_CALL
+ tu_AllocateMemory(VkDevice _device,
+                   const VkMemoryAllocateInfo *pAllocateInfo,
+@@ -3770,6 +3790,17 @@
+       }
+    } else if (mem->vk.ahardware_buffer) {
+ #if DETECT_OS_ANDROID
++      AHardwareBuffer_Desc desc;
++      AHardwareBuffer_describe(mem->vk.ahardware_buffer, &desc);
++      const bool protected_ahb = desc.usage & AHARDWAREBUFFER_USAGE_PROTECTED_CONTENT;
++      const uint32_t types =
++         tu_resource_memory_types(device->physical_device, protected_ahb, false);
++      if (!(types & (1u << pAllocateInfo->memoryTypeIndex)) ||
++          protected_ahb) {
++         vk_device_memory_destroy(&device->vk, pAllocator, &mem->vk);
++         return vk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
++      }
++
+       const native_handle_t *handle = AHardwareBuffer_getNativeHandle(mem->vk.ahardware_buffer);
+       assert(handle->numFds > 0);
+       size_t size = lseek(handle->data[0], 0, SEEK_END);
+@@ -4496,5 +4527,5 @@
+    assert(handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT);
+    pMemoryFdProperties->memoryTypeBits =
+-      (1 << device->physical_device->memory.non_lazy_type_count) - 1;
++      tu_resource_memory_types(device->physical_device, false, false);
+    return VK_SUCCESS;
+ }

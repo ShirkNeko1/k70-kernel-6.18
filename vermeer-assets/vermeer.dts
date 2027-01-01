@@ -3155,6 +3155,12 @@
 			phandle = <0x1d>;
 		};
 
+		gpu-secure {
+			compatible = "xiaomi,vermeer-gpu-secure";
+			iommus = <0x88 0x02 0x00>;
+			qcom,iommu-vmid = <0x0a>;
+		};
+
 		gpu@3d00000 {
 			compatible = "qcom,adreno-43050a01", "qcom,adreno";
 			reg = <0x00 0x3d00000 0x00 0x40000 0x00 0x3d9e000 0x00 0x1000 0x00 0x3d61000 0x00 0x800>;

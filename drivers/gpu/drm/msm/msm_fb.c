@@ -259,6 +259,7 @@ static struct drm_framebuffer *msm_framebuffer_init(struct drm_device *dev,
 		unsigned int width = mode_cmd->width / (i ? info->hsub : 1);
 		unsigned int height = mode_cmd->height / (i ? info->vsub : 1);
 		unsigned int min_size;
+		bool secure, camera;
 
 		min_size = (height - 1) * mode_cmd->pitches[i]
 			 + width * info->cpp[i]
@@ -274,12 +275,16 @@ static struct drm_framebuffer *msm_framebuffer_init(struct drm_device *dev,
 			goto fail;
 		}
 
-		if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) && bos[i]->import_attach &&
-		    k70_dmabuf_is_secure(bos[i]->import_attach->dmabuf)) {
-			msm_fb->secure = true;
-			if (k70_dmabuf_is_secure_cam(bos[i]->import_attach->dmabuf))
-				msm_fb->secure_cam = true;
+		/* All planes share one translation mode and one security domain. */
+		secure = msm_gem_is_secure(bos[i]);
+		camera = secure && k70_dmabuf_is_secure_cam(bos[i]->import_attach->dmabuf);
+
+		if (i && (secure != msm_fb->secure || camera != msm_fb->secure_cam)) {
+			ret = -EACCES;
+			goto fail;
 		}
+		msm_fb->secure = secure;
+		msm_fb->secure_cam = camera;
 
 		msm_fb->base.obj[i] = bos[i];
 	}

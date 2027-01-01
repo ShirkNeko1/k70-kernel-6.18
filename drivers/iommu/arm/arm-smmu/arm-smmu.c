@@ -36,6 +36,7 @@
 #include <linux/slab.h>
 #include <linux/string_choices.h>
 #include <linux/vermeer_display.h>
+#include <linux/vermeer_gpu.h>
 
 #include <linux/fsl/mc.h>
 
@@ -868,6 +869,16 @@ static int arm_smmu_init_domain_context(struct arm_smmu_domain *smmu_domain,
 		}
 		domain->geometry.aperture_start = pool[0];
 		domain->geometry.aperture_end = end;
+	}
+
+	if (vermeer_gpu_secure_device(dev)) {
+		if (fmt != ARM_64_LPAE_S1 || domain->type != IOMMU_DOMAIN_DMA) {
+			ret = -EINVAL;
+			goto out_clear_smmu;
+		}
+		ret = vermeer_gpu_secure_init(dev, &pgtbl_cfg, domain, cfg->cbndx);
+		if (ret)
+			goto out_clear_smmu;
 	}
 
 	pgtbl_ops = alloc_io_pgtable_ops(fmt, &pgtbl_cfg, smmu_domain);
@@ -1865,6 +1876,9 @@ static int arm_smmu_def_domain_type(struct device *dev)
 {
 	struct arm_smmu_master_cfg *cfg = dev_iommu_priv_get(dev);
 	const struct arm_smmu_impl *impl = cfg->smmu->impl;
+
+	if (vermeer_gpu_secure_device(dev))
+		return IOMMU_DOMAIN_DMA;
 
 	if (using_legacy_binding)
 		return IOMMU_DOMAIN_IDENTITY;
