@@ -1862,6 +1862,118 @@ int main(void)
 }
 """)
 
+    def test_rpmh_clock_busy_recovery(self):
+        src = (ROOT / 'drivers/clk/qcom/clk-rpmh.c').read_text()
+        rsc = (ROOT / 'drivers/soc/qcom/rpmh-rsc.c').read_text()
+        deferred = rsc[rsc.index('bool vermeer_rpmh_defer_retry('):rsc.index('static void rpmh_wait_pm_unregister(')]
+        def body(name):
+            start = src.index(name)
+            return src[start:src.index('\n}', start)+2]
+        self.execute(r"""
+typedef uint32_t u32;
+enum rpmh_state { RPMH_SLEEP_STATE, RPMH_WAKE_ONLY_STATE, RPMH_ACTIVE_ONLY_STATE };
+struct tcs_cmd { u32 addr, data; };
+struct work_struct { int queued; };
+struct notifier_block { int x; };
+enum { PM_SUSPEND_PREPARE, PM_HIBERNATION_PREPARE, PM_RESTORE_PREPARE,
+       PM_POST_SUSPEND, PM_POST_HIBERNATION, PM_POST_RESTORE, NOTIFY_OK, NOTIFY_DONE };
+struct list_head { struct list_head *next; };
+enum vermeer_rpmh_retry_action { VERMEER_RETRY_SUBMIT, VERMEER_RETRY_CHECK, VERMEER_RETRY_RESUBMIT, VERMEER_RETRY_CANCEL };
+struct vermeer_rpmh_retry { struct list_head pending; struct work_struct work; u32 post_seq; bool stopped; };
+struct rsc_drv { struct notifier_block wait_pm; struct list_head post_retries; u32 post_seq; bool freezing,cleanup; int lock; };
+static struct rsc_drv rsc;
+#define dev_get_drvdata(x) (&rsc)
+#define list_empty(l) (!(l)->next)
+#define list_add_tail(l,h) do { assert(!(h)->next); (h)->next=(l); (l)->next=(h); } while(0)
+#define list_del_init(l) do { if ((l)->next) (l)->next->next=NULL; (l)->next=NULL; } while(0)
+#define list_for_each_entry_safe(i,t,h,m) for ((i)=(void *)(h)->next,(t)=NULL;(i);(i)=(t))
+#define lockdep_assert_held(x) ((void)0)
+#define wake_up(x) ((void)0)
+struct clk_hw { int dummy; };
+struct clk_rpmh {
+    struct clk_hw hw;
+    struct clk_rpmh *peer;
+    u32 state,aggr_state,last_sent_aggr_state,valid_state_mask,res_addr,res_on_val,unit;
+    bool recover_busy,off_pending;
+    struct vermeer_rpmh_retry retry_off;
+};
+#define BIT(x) (1U<<(x))
+#define to_clk_rpmh(hw) ((struct clk_rpmh *)(hw))
+#define container_of(p,t,m) ((t *)((char *)(p)-offsetof(t,m)))
+#define mutex_lock(l) ((void)0)
+#define mutex_unlock(l) ((void)0)
+#define guard(t) (void)
+#define dev_err(...) ((void)0)
+#define dev_err_ratelimited(...) assert(0)
+#define WARN(...) assert(0)
+#define queue_work(q,w) do { assert(!rsc.freezing); (w)->queued++; } while(0)
+#define BCM_TCS_CMD_VOTE_MASK 1023U
+#define BCM_TCS_CMD(c,e,x,y) (y)
+#define min(x,y) ((x)<(y)?(x):(y))
+#define clk_hw_is_prepared(h) true
+static int rpmh_clk_lock;
+static u32 votes[3];
+static bool busy;
+static int clk_rpmh_send(struct clk_rpmh *c, enum rpmh_state state,
+                         struct tcs_cmd *cmd, bool wait) {
+    if (busy && state==RPMH_ACTIVE_ONLY_STATE) return -EBUSY;
+    votes[state]=cmd->data;
+    return 0;
+}
+""" + deferred + ''.join(body(n) for n in (
+            'static inline bool has_state_changed(', 'static void clk_rpmh_restore_cache(',
+            'static int clk_rpmh_send_aggregate_command(', 'static int clk_rpmh_aggregate_state_send_command(',
+            'static int clk_rpmh_prepare(', 'static void clk_rpmh_unprepare(',
+            'static int clk_rpmh_bcm_send_locked(', 'static int clk_rpmh_bcm_send_cmd(',
+            'static void clk_rpmh_retry_off(', 'static int clk_rpmh_bcm_set_rate('
+        )) + r"""
+int main(void) {
+    struct clk_rpmh c={.recover_busy=true,.valid_state_mask=7,.res_on_val=1};
+    struct clk_rpmh peer={.recover_busy=true,.valid_state_mask=6,.res_on_val=1,.peer=&c};
+    c.peer=&peer;
+    busy=true;
+    assert(clk_rpmh_prepare(&c.hw)==-EBUSY);
+    assert(!c.state && !peer.aggr_state && !votes[0] && !votes[1] && !votes[2]);
+    busy=false; assert(!clk_rpmh_prepare(&c.hw));
+    rpmh_wait_pm_notify(&rsc.wait_pm,PM_SUSPEND_PREPARE,NULL);
+    busy=true; clk_rpmh_unprepare(&c.hw);
+    assert(!c.retry_off.work.queued && !list_empty(&c.retry_off.pending));
+    clk_rpmh_retry_off(&c.retry_off.work);
+    assert(!c.retry_off.work.queued && c.off_pending);
+    rpmh_wait_pm_notify(&rsc.wait_pm,PM_POST_SUSPEND,NULL);
+    assert(c.retry_off.work.queued==1 && list_empty(&c.retry_off.pending));
+    assert(c.off_pending && votes[0] && votes[1] && votes[2]);
+    busy=false; assert(!clk_rpmh_prepare(&c.hw));
+    clk_rpmh_retry_off(&c.retry_off.work);
+    assert(!c.off_pending && votes[2] && c.state==7);
+    rpmh_wait_pm_notify(&rsc.wait_pm,PM_SUSPEND_PREPARE,NULL);
+    busy=true; clk_rpmh_unprepare(&c.hw);
+    busy=false; assert(!clk_rpmh_prepare(&c.hw));
+    rpmh_wait_pm_notify(&rsc.wait_pm,PM_POST_SUSPEND,NULL);
+    assert(c.retry_off.work.queued==1 && !c.off_pending);
+    busy=true; clk_rpmh_unprepare(&c.hw);
+    busy=false; assert(!clk_rpmh_prepare(&peer.hw));
+    clk_rpmh_retry_off(&c.retry_off.work);
+    assert(!votes[0] && votes[1] && votes[2] && peer.aggr_state==6);
+    struct clk_rpmh bcm={.recover_busy=true,.aggr_state=4,.unit=1};
+    assert(!clk_rpmh_bcm_send_cmd(&bcm,true));
+    busy=true;
+    assert(clk_rpmh_bcm_set_rate(&bcm.hw,8,0)==-EBUSY && bcm.aggr_state==4);
+    assert(clk_rpmh_bcm_send_cmd(&bcm,false)==-EBUSY && bcm.off_pending);
+    busy=false; clk_rpmh_retry_off(&bcm.retry_off.work);
+    assert(!votes[2] && !bcm.off_pending);
+    /* A second suspend can finish between the retry check and rejection. */
+    assert(!vermeer_rpmh_defer_retry(&bcm.retry_off,VERMEER_RETRY_CHECK));
+    assert(!vermeer_rpmh_defer_retry(&bcm.retry_off,VERMEER_RETRY_RESUBMIT));
+    int queued=bcm.retry_off.work.queued;
+    rpmh_wait_pm_notify(&rsc.wait_pm,PM_SUSPEND_PREPARE,NULL);
+    rpmh_wait_pm_notify(&rsc.wait_pm,PM_POST_SUSPEND,NULL);
+    assert(vermeer_rpmh_defer_retry(&bcm.retry_off,VERMEER_RETRY_RESUBMIT));
+    assert(bcm.retry_off.work.queued==queued+1);
+    return 0;
+}
+""")
+
     def test_rpmh_control_readback_budget(self):
         src = (ROOT / 'drivers/soc/qcom/rpmh-rsc.c').read_text()
         start = src.index('static bool rpmh_poll_interrupted(')

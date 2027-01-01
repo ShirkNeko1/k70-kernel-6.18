@@ -47,6 +47,9 @@ struct bcm_db {
  * @unit:		divisor to convert rate to rpmh msg in magnitudes of Khz
  * @dev:		device to which it is attached
  * @peer:		pointer to the clock rpmh sibling
+ * @recover_busy:	recover rejected Vermeer sleep-transition requests
+ * @retry_off:		retry a failed unprepare after thaw
+ * @off_pending:	the clock has not been prepared again
  */
 struct clk_rpmh {
 	struct clk_hw hw;
@@ -61,6 +64,9 @@ struct clk_rpmh {
 	u32 unit;
 	struct device *dev;
 	struct clk_rpmh *peer;
+	bool recover_busy;
+	bool off_pending;
+	struct vermeer_rpmh_retry retry_off;
 };
 
 struct clk_rpmh_desc {
@@ -150,6 +156,21 @@ static int clk_rpmh_send(struct clk_rpmh *c, enum rpmh_state state,
 	return rpmh_write_async(c->dev, state, cmd, 1);
 }
 
+/* The active request was rejected after caching the earlier states. */
+static void clk_rpmh_restore_cache(struct clk_rpmh *c, enum rpmh_state failed)
+{
+	struct tcs_cmd cmd = { .addr = c->res_addr };
+	enum rpmh_state state;
+
+	for (state = RPMH_SLEEP_STATE; state < failed; state++) {
+		if (!has_state_changed(c, state))
+			continue;
+		cmd.data = (c->last_sent_aggr_state & BIT(state)) ? c->res_on_val : 0;
+		if (clk_rpmh_send(c, state, &cmd, false))
+			dev_err(c->dev, "failed to restore %s vote\n", c->res_name);
+	}
+}
+
 static int clk_rpmh_send_aggregate_command(struct clk_rpmh *c)
 {
 	struct tcs_cmd cmd = { 0 };
@@ -170,6 +191,10 @@ static int clk_rpmh_send_aggregate_command(struct clk_rpmh *c)
 			wait = cmd_state && state == RPMH_ACTIVE_ONLY_STATE;
 			ret = clk_rpmh_send(c, state, &cmd, wait);
 			if (ret) {
+				if (c->recover_busy && ret == -EBUSY) {
+					clk_rpmh_restore_cache(c, state);
+					return ret;
+				}
 				dev_err(c->dev, "set %s state of %s failed: (%d)\n",
 					!state ? "sleep" :
 					state == RPMH_WAKE_ONLY_STATE	?
@@ -206,6 +231,12 @@ static int clk_rpmh_aggregate_state_send_command(struct clk_rpmh *c,
 	else if (ret)
 		c->state = c->valid_state_mask;
 
+	if (c->recover_busy && ret == -EBUSY) {
+		c->aggr_state = c->state | c->peer->state;
+		c->peer->aggr_state = c->aggr_state;
+		return ret;
+	}
+
 	WARN(1, "clk: %s failed to %s\n", c->res_name,
 	     str_enable_disable(enable));
 	return ret;
@@ -218,6 +249,10 @@ static int clk_rpmh_prepare(struct clk_hw *hw)
 
 	mutex_lock(&rpmh_clk_lock);
 	ret = clk_rpmh_aggregate_state_send_command(c, true);
+	if (!ret && c->off_pending) {
+		c->off_pending = false;
+		vermeer_rpmh_defer_retry(&c->retry_off, VERMEER_RETRY_CANCEL);
+	}
 	mutex_unlock(&rpmh_clk_lock);
 
 	return ret;
@@ -228,7 +263,10 @@ static void clk_rpmh_unprepare(struct clk_hw *hw)
 	struct clk_rpmh *c = to_clk_rpmh(hw);
 
 	mutex_lock(&rpmh_clk_lock);
-	clk_rpmh_aggregate_state_send_command(c, false);
+	c->off_pending = clk_rpmh_aggregate_state_send_command(c, false) == -EBUSY &&
+			 c->recover_busy;
+	if (c->off_pending)
+		vermeer_rpmh_defer_retry(&c->retry_off, VERMEER_RETRY_SUBMIT);
 	mutex_unlock(&rpmh_clk_lock);
 };
 
@@ -249,13 +287,13 @@ static const struct clk_ops clk_rpmh_ops = {
 	.recalc_rate	= clk_rpmh_recalc_rate,
 };
 
-static int clk_rpmh_bcm_send_cmd(struct clk_rpmh *c, bool enable)
+static int clk_rpmh_bcm_send_locked(struct clk_rpmh *c, bool enable)
 {
 	struct tcs_cmd cmd = { 0 };
 	u32 cmd_state;
 	int ret = 0;
 
-	mutex_lock(&rpmh_clk_lock);
+	lockdep_assert_held(&rpmh_clk_lock);
 	if (enable) {
 		cmd_state = 1;
 		if (c->aggr_state)
@@ -284,9 +322,45 @@ static int clk_rpmh_bcm_send_cmd(struct clk_rpmh *c, bool enable)
 		}
 	}
 
-	mutex_unlock(&rpmh_clk_lock);
-
 	return ret;
+}
+
+static int clk_rpmh_bcm_send_cmd(struct clk_rpmh *c, bool enable)
+{
+	int ret;
+
+	guard(mutex)(&rpmh_clk_lock);
+	ret = clk_rpmh_bcm_send_locked(c, enable);
+	if (!ret && c->off_pending) {
+		c->off_pending = false;
+		vermeer_rpmh_defer_retry(&c->retry_off, VERMEER_RETRY_CANCEL);
+	} else if (c->recover_busy && !enable && ret == -EBUSY) {
+		c->off_pending = true;
+		vermeer_rpmh_defer_retry(&c->retry_off, VERMEER_RETRY_SUBMIT);
+	}
+	return ret;
+}
+
+/* CCF unprepare cannot return an error. Recompute using the current peer. */
+static void clk_rpmh_retry_off(struct work_struct *work)
+{
+	struct clk_rpmh *c = container_of(work, struct clk_rpmh, retry_off.work);
+	int ret;
+
+	guard(mutex)(&rpmh_clk_lock);
+	if (!c->off_pending || vermeer_rpmh_defer_retry(&c->retry_off, VERMEER_RETRY_CHECK))
+		return;
+	if (c->peer)
+		ret = clk_rpmh_aggregate_state_send_command(c, false);
+	else
+		ret = clk_rpmh_bcm_send_locked(c, false);
+	/* A new suspend may have raced the check and already posted. */
+	if (ret == -EBUSY &&
+	    vermeer_rpmh_defer_retry(&c->retry_off, VERMEER_RETRY_RESUBMIT))
+		return;
+	c->off_pending = false;
+	if (ret)
+		dev_err_ratelimited(c->dev, "retry disabling %s failed (%d)\n", c->res_name, ret);
 }
 
 static int clk_rpmh_bcm_prepare(struct clk_hw *hw)
@@ -307,14 +381,21 @@ static int clk_rpmh_bcm_set_rate(struct clk_hw *hw, unsigned long rate,
 				 unsigned long parent_rate)
 {
 	struct clk_rpmh *c = to_clk_rpmh(hw);
+	u32 old = c->aggr_state;
+	int ret;
 
 	c->aggr_state = rate / c->unit;
 	/*
 	 * Since any non-zero value sent to hw would result in enabling the
 	 * clock, only send the value if the clock has already been prepared.
 	 */
-	if (clk_hw_is_prepared(hw))
-		clk_rpmh_bcm_send_cmd(c, true);
+	if (clk_hw_is_prepared(hw)) {
+		ret = clk_rpmh_bcm_send_cmd(c, true);
+		if (c->recover_busy && ret) {
+			c->aggr_state = old;
+			return ret;
+		}
+	}
 
 	return 0;
 }
@@ -966,6 +1047,15 @@ static int clk_rpmh_probe(struct platform_device *pdev)
 
 		rpmh_clk->res_addr += res_addr;
 		rpmh_clk->dev = &pdev->dev;
+		if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) &&
+		    of_machine_is_compatible("xiaomi,vermeer")) {
+			ret = devm_vermeer_rpmh_retry_init(&pdev->dev, &rpmh_clk->retry_off,
+						   clk_rpmh_retry_off);
+			if (ret)
+				return ret;
+			rpmh_clk->recover_busy = true;
+			rpmh_clk->off_pending = false;
+		}
 
 		ret = devm_clk_hw_register(&pdev->dev, hw_clks[i]);
 		if (ret) {
