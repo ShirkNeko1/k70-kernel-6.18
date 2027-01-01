@@ -3026,6 +3026,68 @@ int main(void)
 }
 """)
 
+    def test_kiwi_power_stats_lifetime(self):
+        core = ROOT / 'vendor/xiaomi/vermeer/modules/network/wlan/qcacld-3.0/core'
+        sme = (core / 'sme/src/common/sme_api.c').read_text()
+        hdd = (core / 'hdd/src/wlan_hdd_sysfs.c').read_text()
+        start = sme.index('void sme_reset_power_debug_stats_cb(')
+        self.execute(r"""
+#include <stdlib.h>
+#include <string.h>
+struct power_stats_response { uint32_t num_debug_register, *debug_registers; };
+struct mac_context { struct {
+    void *power_debug_stats_context;
+    void (*power_stats_resp_callback)(struct power_stats_response *, void *);
+} sme; };
+typedef struct mac_context *mac_handle_t;
+typedef int QDF_STATUS;
+#define QDF_STATUS_SUCCESS 0
+#define QDF_STATUS_E_FAILURE 1
+#define QDF_STATUS_E_ALREADY 2
+#define QDF_IS_STATUS_SUCCESS(x) (!(x))
+#define MAC_CONTEXT(x) (x)
+#define sme_acquire_global_lock(x) 0
+#define sme_release_global_lock(x)
+#define sme_err(...)
+struct scheduler_msg { void *bodyptr; int type; };
+#define WMA_POWER_DEBUG_STATS_REQ 7
+static int error;
+#define scheduler_post_message(a,b,c,m) ((m)->type == 7 ? error : -1)
+#define hdd_enter()
+#define hdd_exit()
+#define hdd_err(...)
+#define qdf_mem_malloc malloc
+#define qdf_mem_free free
+#define qdf_mem_copy memcpy
+#define osif_request_get(x) (x)
+#define osif_request_priv(x) ((void *)(x))
+#define osif_request_complete(x)
+#define osif_request_put(x)
+""" + sme[start:sme.index('#endif', start)] +             hdd[hdd.index('struct power_stats_priv {'):hdd.index('static ssize_t __show_device_power_stats')] + r"""
+int main(void) {
+    struct mac_context mac = {0};
+    struct power_stats_priv a = {0}, b = {0};
+    uint32_t word = 17;
+    struct power_stats_response resp = {0, &word};
+    error = 3;
+    assert(sme_power_debug_stats_req(&mac, hdd_power_debugstats_cb, &a) == 3);
+    error = 0;
+    assert(!sme_power_debug_stats_req(&mac, hdd_power_debugstats_cb, &b));
+    sme_reset_power_debug_stats_cb(&mac, &a);
+    assert(mac.sme.power_debug_stats_context == &b);
+    mac.sme.power_stats_resp_callback(&resp, &b);
+    assert(!b.power_stats.debug_registers);
+    hdd_power_debugstats_dealloc(&b);
+    sme_reset_power_debug_stats_cb(&mac, &b);
+    assert(!mac.sme.power_stats_resp_callback && !mac.sme.power_debug_stats_context);
+    resp.num_debug_register = 1;
+    hdd_power_debugstats_cb(&resp, &a);
+    assert(a.power_stats.debug_registers != &word && *a.power_stats.debug_registers == 17);
+    hdd_power_debugstats_dealloc(&a);
+    return 0;
+}
+""")
+
     def test_drv_votes(self):
         src = (ROOT / 'drivers/platform/xiaomi/vermeer/sleep-stats.c').read_text()
         self.execute(r"""

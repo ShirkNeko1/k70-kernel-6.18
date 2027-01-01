@@ -11017,15 +11017,17 @@ QDF_STATUS sme_ll_stats_set_thresh(mac_handle_t mac_handle,
 #endif /* WLAN_FEATURE_LINK_LAYER_STATS */
 
 #ifdef WLAN_POWER_DEBUG
-void sme_reset_power_debug_stats_cb(mac_handle_t mac_handle)
+void sme_reset_power_debug_stats_cb(mac_handle_t mac_handle, void *cookie)
 {
 	struct mac_context *mac_ctx = MAC_CONTEXT(mac_handle);
 	QDF_STATUS status = QDF_STATUS_SUCCESS;
 
 	status = sme_acquire_global_lock(&mac_ctx->sme);
 	if (QDF_IS_STATUS_SUCCESS(status)) {
-		mac_ctx->sme.power_debug_stats_context = NULL;
-		mac_ctx->sme.power_stats_resp_callback = NULL;
+		if (mac_ctx->sme.power_debug_stats_context == cookie) {
+			mac_ctx->sme.power_debug_stats_context = NULL;
+			mac_ctx->sme.power_stats_resp_callback = NULL;
+		}
 		sme_release_global_lock(&mac_ctx->sme);
 	}
 }
@@ -11061,8 +11063,11 @@ QDF_STATUS sme_power_debug_stats_req(
 		status = scheduler_post_message(QDF_MODULE_ID_SME,
 						QDF_MODULE_ID_WMA,
 						QDF_MODULE_ID_WMA, &msg);
-		if (!QDF_IS_STATUS_SUCCESS(status))
+		if (!QDF_IS_STATUS_SUCCESS(status)) {
+			mac_ctx->sme.power_debug_stats_context = NULL;
+			mac_ctx->sme.power_stats_resp_callback = NULL;
 			sme_err("not able to post WDA_POWER_DEBUG_STATS_REQ");
+		}
 		sme_release_global_lock(&mac_ctx->sme);
 	}
 	return status;

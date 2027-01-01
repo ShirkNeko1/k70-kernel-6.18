@@ -251,6 +251,8 @@ static void hdd_power_debugstats_cb(struct power_stats_response *response,
 
 	/* copy fixed-sized data */
 	priv->power_stats = *response;
+	/* WMA owns the inline array even for a zero-length response. */
+	priv->power_stats.debug_registers = NULL;
 
 	/* copy variable-size data */
 	if (response->num_debug_register) {
@@ -309,7 +311,7 @@ static ssize_t __show_device_power_stats(struct hdd_context *hdd_ctx,
 	ret_cnt = osif_request_wait_for_response(request);
 	if (ret_cnt) {
 		hdd_err("Target response timed out Power stats");
-		sme_reset_power_debug_stats_cb(hdd_ctx->mac_handle);
+		sme_reset_power_debug_stats_cb(hdd_ctx->mac_handle, cookie);
 		ret_cnt = -ETIMEDOUT;
 		goto cleanup;
 	}

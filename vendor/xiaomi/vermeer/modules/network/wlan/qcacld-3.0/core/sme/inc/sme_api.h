@@ -2784,12 +2784,13 @@ QDF_STATUS sme_update_new_channel_event(mac_handle_t mac_handle,
 /**
  * sme_reset_power_debug_stats_cb() - SME API to reset Power debug stats cb
  * @mac_handle: Opaque handle to the global MAC context
+ * @cookie: Request that timed out
  *
- * Resets the power stats callback and context to NULL
+ * Reset the callback only if this request still owns it.
  *
  * Return: None
  */
-void sme_reset_power_debug_stats_cb(mac_handle_t mac_handle);
+void sme_reset_power_debug_stats_cb(mac_handle_t mac_handle, void *cookie);
 
 /**
  * sme_power_debug_stats_req() - SME API to collect Power debug stats
