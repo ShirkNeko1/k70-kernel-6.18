@@ -384,7 +384,7 @@ def context(block):
         yield f'  arc={status} seq={seq} {details}'
     pairs, bad, totals = residency(block.splitlines())
     if pairs == 1 and not bad:
-        for name in ('apss', 'modem', 'adsp', 'cdsp'):
+        for name in ('apss', 'modem', 'adsp', 'adsp_island', 'cdsp'):
             if name in totals:
                 _, count, ms, ticks = totals[name]
                 yield f'  subsystem={name} entries={count} sleep_ms={ms} window_ms={ticks / 19200:.1f}'
@@ -512,6 +512,38 @@ def resume_cancel(block):
                f'same_attempt_abort={int(bool(abort))}')
 
 
+def firmware_activity(block, entry, end, d4):
+    """Compare firmware entry rates, never interpret a count as a wake IRQ."""
+    for name, code in [('aosd', '64736f61'), ('cxsd', '64737863'), ('ddr', '20726464')]:
+        rows = re.findall(r'K70Boundary: phase=(late|early) type=0x' + code +
+                          r' count=(\d+) ticks=(\d+) entered=\d+ exited=\d+ now=(\d+)', block)
+        if [r[0] for r in rows] != ['late', 'early']:
+            continue
+        start, stop = int(rows[0][3]), int(rows[1][3])
+        count = int(rows[1][1]) - int(rows[0][1])
+        ticks = int(rows[1][2]) - int(rows[0][2])
+        if not (0 < start <= entry < end <= stop and count >= 0 and ticks >= 0):
+            continue
+        rate = count * 19200000 / (stop - start)
+        yield f'  firmware={name} entries={count} rate_hz={rate:.2f} cpu_d4={d4}'
+
+    for name, item in [('adsp', '606'), ('adsp_island', '613')]:
+        lines = [line for line in block.splitlines()
+                 if 'K70DSPState:' in line and f'item={item} ' in line]
+        if len(lines) != 2:
+            continue
+        rows = [re.search(r'phase=(enter|exit) item=\d+ counter=(\d+) count=(\d+) '
+                          r'entered=(\d+) exited=(\d+) ticks=(\d+)', line) for line in lines]
+        if not all(rows) or [r[1] for r in rows] != ['enter', 'exit']:
+            continue
+        a, b = [list(map(int, r.groups()[1:])) for r in rows]
+        if not (0 < a[0] <= entry < end <= b[0]) or any(y < x for x, y in zip(a, b)):
+            continue
+        count = b[1] - a[1]
+        rate = count * 19200000 / (b[0] - a[0])
+        yield f'  firmware={name} entries={count} rate_hz={rate:.2f} cpu_d4={d4}'
+
+
 def collapse_window(block):
     """Join two independent sequence domains only inside one suspend attempt."""
     clock = machine_clock(block)
@@ -539,6 +571,7 @@ def collapse_window(block):
     rsc = [line.split(maxsplit=2)[-1] for line in genpd_evidence(block)
            if line.startswith(f'  genpd_seq={tcs} solver=')]
     status = rsc[0] if len(rsc) == 1 else 'unknown'
+    yield from firmware_activity(block, entry, end, int(b[4]) - int(a[4]))
     yield (f'  collapse seq={seq} tcs={tcs} d4_delta={int(b[4])-int(a[4])} '
            f'window_ms={(end-entry)/19200:.1f} pdc_pending={pending} '
            f'aoss_changed={aop[0][1]} ddr_changed={aop[0][2]} tcs_status={status}')

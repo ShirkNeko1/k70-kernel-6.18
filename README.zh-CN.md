@@ -443,6 +443,8 @@ Vermeer 默认内建 `CONFIG_INTERCONNECT_QCOM_BCM_VOTER_VERMEER=y`。`bcm-voter
 
 在主机上运行 `python3 vendor/xiaomi/vermeer/scripts/suspend_residency.py < dmesg.txt`，输入同一次启动保存的内核日志。脚本配对 `K70PM(pre_suspend)` 和 `K70PM(post_suspend)`，沿用高通统计驱动的 19.2 MHz 计数器换算。各域单独统计有效窗口、进入次数、累计休眠毫秒数和按时长加权的驻留率。计数回退、缺失或超出窗口的异常样本会被排除。窗口含准备、恢复和中止尝试，需结合休眠成功计数和唤醒来源判断。驻留率不能直接换算为耗电量。
 
+`suspend_votes.py` 的 `firmware` 行按同轮两次采样的时差计算各域进入频率，`cpu_d4` 是这一轮 CPU 集群 D4 计数增量。各域计数不能相加推算 Android 唤醒次数。调试版 `K70DSPState` 在 s2idle 平台回调中读取 ADSP 睡眠票（606）与 island（613），恢复后输出。读取失败、计数回退或采样未覆盖机器休眠区间时跳过该项频率。`K70DSPClient` 只列版本 1 的活跃保护域槽，pd 为固件标识低 7 位，无法直接对应 Android 进程。
+
 ### CPUCP、DCVS 与内存带宽
 
 在 [soc.config](arch/arm64/configs/vermeer/soc.config) 设置下列选项。更换组合时使用独立的 `OUT_DIR`，重新构建同一 ROM 的三份启动镜像和 AnyKernel3 包。安装包内的 DTB 默认禁用新增总线，板级启动代码根据编译选项启用节点。

@@ -39,7 +39,36 @@ struct k70_sysmon {
 	u32 core_clk, ab_lo, ab_hi, ib_lo, ib_hi, latency_us, ts_lo, ts_hi;
 };
 
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+/* Kalama sysmon sleep_stats and sleep_stats_island have the same prefix. */
+struct k70_dsp_sleep {
+	u32 version, count;
+	u64 entered, exited, ticks;
+};
+
+static int k70_read_sleep(unsigned int item, struct k70_dsp_sleep *out)
+{
+	struct k70_dsp_sleep check;
+	size_t size;
+	const void *p = qcom_smem_get(2, item, &size);
+
+	if (IS_ERR_OR_NULL(p))
+		return p ? PTR_ERR(p) : -ENODATA;
+	if (size < sizeof(check))
+		return -EMSGSIZE;
+	memcpy(out, p, sizeof(check));
+	/* Order the two reads of the DSP-owned record. */
+	rmb();
+	memcpy(&check, p, sizeof(check));
+	return memcmp(out, &check, sizeof(check)) ? -EAGAIN : 0;
+}
+#endif
+
 struct k70_dsp_sample {
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	struct k70_dsp_sleep sleep[2];
+	int sleep_rc[2];
+#endif
 	u64 counter;
 	struct k70_dsppm pm;
 	struct k70_sysmon event;
@@ -93,6 +122,10 @@ void vermeer_dsp_s2idle(bool entering)
 
 	memset(sample, 0, sizeof(*sample));
 	sample->counter = arch_timer_read_counter();
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	sample->sleep_rc[0] = k70_read_sleep(606, &sample->sleep[0]);
+	sample->sleep_rc[1] = k70_read_sleep(613, &sample->sleep[1]);
+#endif
 	p = qcom_smem_get(2, 624, &size);
 	if (IS_ERR(p)) {
 		sample->pm_rc = PTR_ERR(p);
@@ -166,6 +199,26 @@ static void k70_log_dsp(void)
 			s->event_version, (u64)e->ts_hi << 32 | e->ts_lo, e->core_clk,
 			(u64)e->ab_hi << 32 | e->ab_lo, (u64)e->ib_hi << 32 | e->ib_lo,
 			e->latency_us);
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+		for (j = 0; j < ARRAY_SIZE(s->sleep); j++) {
+			const struct k70_dsp_sleep *st = &s->sleep[j];
+
+			if (s->sleep_rc[j]) {
+				pr_info("K70DSPState: phase=%s item=%u err=%d\n",
+					i ? "exit" : "enter", j ? 613 : 606, s->sleep_rc[j]);
+				continue;
+			}
+			pr_info("K70DSPState: phase=%s item=%u counter=%llu count=%u entered=%llu exited=%llu ticks=%llu\n",
+				i ? "exit" : "enter", j ? 613 : 606, s->counter,
+				st->count, st->entered, st->exited, st->ticks);
+		}
+		if (!s->pm_rc && s->pm.version == 1)
+			for (j = 0; j < ARRAY_SIZE(s->pm.pd); j++)
+				if (s->pm.pd[j].active)
+					pr_info("K70DSPClient: phase=%s slot=%u pd=%#x active=%u\n",
+						i ? "exit" : "enter", j, s->pm.pd[j].pid & 0x7f,
+						s->pm.pd[j].active);
+#endif
 		s->counter = 0;
 	}
 }

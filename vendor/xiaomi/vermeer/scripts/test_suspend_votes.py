@@ -9,6 +9,21 @@ LOG = f'PM: suspend entry (s2idle)\n{LATE}\n{EARLY}\nK70FastMC: seq=5 handoff=1 
 
 
 class SuspendVotes(unittest.TestCase):
+    def test_firmware_activity(self):
+        from suspend_votes import firmware_activity
+        log = """K70Boundary: phase=late type=0x64736f61 count=9 ticks=1 entered=1 exited=2 now=100
+K70Boundary: phase=early type=0x64736f61 count=64 ticks=500 entered=600 exited=900 now=19200100
+K70DSPState: phase=enter item=613 counter=120 count=8 entered=1 exited=2 ticks=1
+K70DSPState: phase=exit item=613 counter=19200120 count=38 entered=300 exited=400 ticks=101"""
+        rows = list(firmware_activity(log, 150, 19200000, 1))
+        self.assertEqual(rows, ['  firmware=aosd entries=55 rate_hz=55.00 cpu_d4=1',
+                                '  firmware=adsp_island entries=30 rate_hz=30.00 cpu_d4=1'])
+        self.assertFalse(list(firmware_activity(log, 90, 19200000, 1)))
+        self.assertFalse(list(firmware_activity(log + '\n' + log, 150, 19200000, 1)))
+        for bad in ('count=7', 'entered=0', 'err=-11'):
+            broken = log.replace('entered=300' if bad == 'entered=0' else 'count=38', bad)
+            self.assertEqual(list(firmware_activity(broken, 150, 19200000, 1)), rows[:1])
+
     def test_handoff(self):
         from suspend_votes import handoff_evidence
         log = 'K70Banks: seq=1 on=1 expected=0x7/0x3 pre=0x3/0x7 post=0x3/0x5 busy=0/0'
