@@ -411,6 +411,54 @@ class FastPM(unittest.TestCase):
                             '-', '-o', exe], input=COMMON + source, text=True, check=True)
             subprocess.run([exe], cwd=tmp, check=True)
 
+    def test_cdsp_rm(self):
+        src = (ROOT / 'drivers/platform/xiaomi/vermeer/cdsprm.c').read_text()
+        defs = src[src.index('#define RM_RX'):src.index('struct cdsprm {')]
+        delay = src[src.index('static unsigned long cdsprm_delay'):src.index('static void cdsprm_update')]
+        rx = src[src.index('static int cdsprm_rx'):src.index('static int cdsprm_probe')]
+        self.execute("""
+typedef uint32_t u32, __le32;
+typedef uint64_t u64;
+#define HZ 1000
+#define MSEC_PER_SEC 1000
+#define DIV_ROUND_UP_ULL(n,d) (((n)+(d)-1)/(d))
+#define IS_ENABLED(x) 0
+#define le32_to_cpu(x) (x)
+#define dev_info_ratelimited(...) ((void)0)
+#define spin_lock_irqsave(l,f) ((f)=0)
+#define spin_unlock_irqrestore(l,f) ((void)(f))
+#define dev_get_drvdata(dev) (&state)
+#define mod_delayed_work(wq,w,d) (++queued)
+struct rpmsg_device;
+static struct cdsprm { bool stopping; u64 deadline; } state;
+static int queued;
+""" + defs + delay + rx + """
+int main(void)
+{
+    struct cdsprm_msg msg = { 2, 1, 42, 1, 20 };
+    u64 now = (1ULL << 32) - 20;
+    assert(sizeof(msg) == 20);
+    assert(cdsprm_rx(NULL, &msg, 19, NULL, 0) == -EINVAL);
+    assert(!cdsprm_rx(NULL, &msg, 20, NULL, 0));
+    assert(queued == 1 && state.deadline == now + 62);
+    assert(cdsprm_delay(now, state.deadline, 19200000) == 1);
+    assert(cdsprm_delay(now, now + 19*19200, 19200000) == 19);
+    assert(!cdsprm_delay(now, now + 20*19200, 19200000));
+    assert(!cdsprm_delay(now, now - 1, 19200000));
+    assert(!cdsprm_delay(now, now + 1, 0));
+    msg.value = 2;
+    cdsprm_rx(NULL, &msg, 20, NULL, 0);
+    assert(queued == 2 && !state.deadline);
+    msg.feature = 12;
+    cdsprm_rx(NULL, &msg, 20, NULL, 0);
+    state.stopping = true;
+    msg.feature = 2;
+    cdsprm_rx(NULL, &msg, 20, NULL, 0);
+    assert(queued == 2);
+    return 0;
+}
+""")
+
     def test_cdsp_transport_reference(self):
         src = (ROOT / 'drivers/misc/fastrpc.c').read_text()
         body = src[src.index('static bool fastrpc_claim_response('):

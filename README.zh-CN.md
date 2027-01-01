@@ -354,6 +354,8 @@ cat /sys/kernel/debug/qcom_stats/vermeer_sleep
 
 Vermeer 调试版在 s2idle 的 suspend_late 仅读取共享内存中的睡眠计数，resume_early 才向 AOP 请求 DDR 投票。保留完整的 `PM: suspend entry` 到 `PM: suspend exit` 内核日志。用 [suspend_votes.py](vendor/xiaomi/vermeer/scripts/suspend_votes.py) 配对 `K70DRV`。请求可能影响时序，挂起失败回滚也可能产生恢复快照。见[采集和解释方法](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#挂起与恢复的-ddr-投票)。
 
+启用 `CONFIG_XIAOMI_VERMEER_ADSPRPC_COMPAT=y` 时同时接入 `cdsprmglink-apps-dsp`。调试版的 `K70CDSPRM` 中 feature=12 表示协议版本，feature=2 的 value=1/2 表示请求或撤销 CPU 延迟限制。该限制与 DDR 带宽投票分开记录。
+
 v34 调试版可在同一启动的清醒测试窗口前后各读取一次 `ddr_stats`，随后保存同目录的 `vermeer_sleep`。保留开机至回插后的完整内核日志。以下命令在仓库根执行，文件名代表同一启动的采集结果。
 
 ```bash
