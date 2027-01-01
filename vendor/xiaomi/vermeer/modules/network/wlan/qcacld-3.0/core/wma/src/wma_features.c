@@ -3584,11 +3584,8 @@ wma_wake_reason_ap_assoc_lost(t_wma_handle *wma, void *event, uint32_t len)
 	return 0;
 }
 
-static const char *wma_suspend_type_str(t_wma_handle *wma)
+static const char *wma_suspend_type_str(enum qdf_suspend_type suspend_type)
 {
-	enum qdf_suspend_type suspend_type =
-		pmo_get_wow_suspend_type(wma->psoc);
-
 	switch (suspend_type) {
 	case QDF_SYSTEM_SUSPEND:
 		return "System Suspend";
@@ -3625,7 +3622,7 @@ static const char *wma_vdev_type_str(uint32_t vdev_type)
 }
 
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI) && \
-	defined(VERMEER_KIWI_MODE1)
+	(defined(VERMEER_KIWI_MODE1) || defined(VERMEER_KIWI_RX_AFTER_WOW))
 /* Only classify the captured Ethernet header. Never export addresses or payload. */
 static void vermeer_bpf_packet(const uint8_t *p, uint32_t len)
 {
@@ -3677,7 +3674,7 @@ static void vermeer_bpf_packet(const uint8_t *p, uint32_t len)
 static int wma_wake_event_packet(
 	t_wma_handle *wma,
 	WMI_WOW_WAKEUP_HOST_EVENTID_param_tlvs *event_param,
-	uint32_t length)
+	enum qdf_suspend_type suspend_type)
 {
 	WOW_EVENT_INFO_fixed_param *wake_info;
 	struct wma_txrx_node *vdev;
@@ -3708,9 +3705,9 @@ static int wma_wake_event_packet(
 	wake_info = event_param->fixed_param;
 
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(QCA_WIFI_KIWI) && \
-	defined(VERMEER_KIWI_MODE1)
+	(defined(VERMEER_KIWI_MODE1) || defined(VERMEER_KIWI_RX_AFTER_WOW))
 	if (wake_info->wake_reason == WOW_REASON_BPF_ALLOW &&
-	    pmo_get_wow_suspend_type(wma->psoc) == QDF_SYSTEM_SUSPEND)
+	    suspend_type == QDF_SYSTEM_SUSPEND)
 		vermeer_bpf_packet(packet, packet_len);
 #endif
 	wma_debug("Number of delayed packets received = %d",
@@ -4056,8 +4053,8 @@ wma_wow_pagefault_add_new_sym_from_event(tp_wma_handle wma,
 
 			/* Add the sym that already met threshold to the buf */
 			if (pf_sym_list->pf_sym[ev_lst_idx].count >= pf_th) {
-				wma_wow_pagefault_add_sym_to_event(wma,
-								   pf_sym_list->pf_sym);
+				wma_wow_pagefault_add_sym_to_event(
+					wma, &pf_sym_list->pf_sym[ev_lst_idx]);
 				pf_sym_list->pf_sym[ev_lst_idx].count = 0x0;
 				pf_sym_list->pending_pf_syms--;
 				continue;
@@ -4160,7 +4157,8 @@ wma_wow_pagefault_process_existing_syms(tp_wma_handle wma,
 		if (*tbl_sym_cnt + ev_sym_cnt >= pf_th) {
 			qdf_mem_zero(&pf_sym_entry->pf_ev_ts[0],
 				     (*tbl_sym_cnt * sizeof(qdf_time_t)));
-			*tbl_sym_cnt += ev_sym_cnt;
+			*tbl_sym_cnt = min_t(unsigned int, U8_MAX,
+					     *tbl_sym_cnt + ev_sym_cnt);
 			wma_wow_pagefault_add_sym_to_event(wma,
 							   &pf_sym_entry->pf_sym);
 			*tbl_sym_cnt = 0x0;
@@ -4196,7 +4194,7 @@ wma_wow_pagefault_flush_ageout_entries(struct wma_pf_sym *pf_sym_entry,
 	/* Remove the entries which elapsed cutoff time */
 	if (pf_ts_idx > 0) {
 		*cur_pf_count -= pf_ts_idx;
-		qdf_mem_copy(&pf_sym_entry->pf_ev_ts[0],
+		qdf_mem_move(&pf_sym_entry->pf_ev_ts[0],
 			     &pf_sym_entry->pf_ev_ts[pf_ts_idx],
 			     (*cur_pf_count * sizeof(qdf_time_t)));
 		qdf_mem_zero(&pf_sym_entry->pf_ev_ts[*cur_pf_count],
@@ -4214,28 +4212,24 @@ wma_wow_pagefault_parse_event(struct wlan_objmgr_psoc *psoc,
 	uint32_t packet_len, symbol, pf_sym_count;
 	struct wow_pf_sym tmp_pf_sym;
 
-	if (event_param->num_wow_packet_buffer <= sizeof(packet_len)) {
+	if (!event_param->wow_packet_buffer ||
+	    event_param->num_wow_packet_buffer <= sizeof(packet_len)) {
 		wma_err("Invalid wow packet buffer from FW %u",
 			event_param->num_wow_packet_buffer);
 		return QDF_STATUS_E_INVAL;
 	}
 
 	packet_len = *(uint32_t *)event_param->wow_packet_buffer;
-	if (!packet_len) {
-		wma_err("Wake event packet is empty");
+	/* One UUID followed by whole symbols. All list counters are u8. */
+	if (packet_len < 2 * sizeof(symbol) || packet_len % sizeof(symbol) ||
+	    packet_len > event_param->num_wow_packet_buffer - sizeof(packet_len)) {
+		wma_err("Invalid page fault payload length %u", packet_len);
 		return QDF_STATUS_E_INVAL;
 	}
 
-	if (packet_len >
-	    (event_param->num_wow_packet_buffer - sizeof(packet_len))) {
-		wma_err("Invalid packet_len from firmware, packet_len: %u, num_wow_packet_buffer: %u",
-			packet_len, event_param->num_wow_packet_buffer);
+	pf_sym_count = packet_len / sizeof(symbol) - 1;
+	if (pf_sym_count > U8_MAX)
 		return QDF_STATUS_E_INVAL;
-	}
-
-	pf_sym_count = packet_len / sizeof(symbol);
-	/* First 4 bytes following packet len contains UUID */
-	pf_sym_count--;
 
 	pf_sym_list->pf_sym =
 		qdf_mem_malloc(pf_sym_count * sizeof(*pf_sym_list->pf_sym));
@@ -4296,7 +4290,6 @@ iter_next_sym:
 
 static void wma_wow_pagefault_handle_ssr_action(tp_wma_handle wma)
 {
-	QDF_STATUS status;
 	uint8_t *cur_count, pf_thresh;
 	qdf_time_t cur_time, cutoff_time;
 	uint32_t pf_wakeup_intv;
@@ -4310,27 +4303,27 @@ static void wma_wow_pagefault_handle_ssr_action(tp_wma_handle wma)
 
 	pf_sym_entry = &wma->wma_pf_hist.wma_pf_sym[0];
 	cur_count = &pf_sym_entry->pf_sym.count;
+	qdf_spinlock_acquire(&wma->wma_pf_hist.lock);
 	if (cutoff_time < cur_time) {
 		wma_wow_pagefault_flush_ageout_entries(pf_sym_entry,
 						       cutoff_time);
 	}
 
 	pf_sym_entry->pf_ev_ts[(*cur_count)++] = cur_time;
-	if (*cur_count < pf_thresh)
+	if (*cur_count < pf_thresh) {
+		qdf_spinlock_release(&wma->wma_pf_hist.lock);
 		return;
-
-	/* If SSR threshold condition fails, SSR will not be triggered, so
-	 * save current event and flush oldest entry.
-	 */
-	status = wma_wow_pagefault_action_cb(NULL);
-	if (QDF_IS_STATUS_ERROR(status)) {
-		(*cur_count)--;
-		qdf_mem_copy(&pf_sym_entry->pf_ev_ts[0],
-			     &pf_sym_entry->pf_ev_ts[1],
-			     (*cur_count * sizeof(qdf_time_t)));
-		qdf_mem_zero(&pf_sym_entry->pf_ev_ts[*cur_count],
-			     sizeof(qdf_time_t));
 	}
+
+	/* Recovery is asynchronous. Leave a slot for a late wake event
+	 * even when the callback accepts the recovery request.
+	 */
+	(*cur_count)--;
+	qdf_mem_move(pf_sym_entry->pf_ev_ts, pf_sym_entry->pf_ev_ts + 1,
+		     *cur_count * sizeof(qdf_time_t));
+	qdf_spinlock_release(&wma->wma_pf_hist.lock);
+
+	wma_wow_pagefault_action_cb(NULL);
 }
 
 static void
@@ -4410,6 +4403,9 @@ send_event:
 	pf_sym_list.pf_sym = NULL;
 }
 
+/* The WMI event and the PMO resume callback can run on different CPUs. */
+static DEFINE_SPINLOCK(wma_wow_log_lock);
+
 /**
  * wma_wow_wakeup_host_event() - wakeup host event handler
  * @handle: wma handle
@@ -4424,6 +4420,8 @@ send_event:
 int wma_wow_wakeup_host_event(void *handle, uint8_t *event, uint32_t len)
 {
 	int errno;
+	unsigned long flags;
+	enum qdf_suspend_type suspend_type;
 	t_wma_handle *wma = handle;
 	WMI_WOW_WAKEUP_HOST_EVENTID_param_tlvs *event_param;
 	WOW_EVENT_INFO_fixed_param *wake_info;
@@ -4466,10 +4464,14 @@ int wma_wow_wakeup_host_event(void *handle, uint8_t *event, uint32_t len)
 				    wake_info->wake_reason,
 				    wma_wow_wake_reason_str(wake_info->wake_reason));
 #endif
-	/* Cache wakeup info for deferred logging after FW resume */
+	/* Snapshot before signalling resume, which can start the next WoW. */
+	suspend_type = pmo_get_wow_suspend_type(wma->psoc);
+	spin_lock_irqsave(&wma_wow_log_lock, flags);
+	wma->wow_wakeup_type = suspend_type;
 	wma->wow_wakeup_reason = wake_info->wake_reason;
 	wma->wow_wakeup_vdev_id = wake_info->vdev_id;
 	wma->wow_wakeup_reason_valid = true;
+	spin_unlock_irqrestore(&wma_wow_log_lock, flags);
 	/* Non-logging actions from wma_wake_event_log_reason */
 	wma_debug_assert_page_fault_wakeup(wake_info->wake_reason);
 	qdf_wow_wakeup_host_event(wake_info->wake_reason);
@@ -4490,6 +4492,7 @@ int wma_wow_wakeup_host_event(void *handle, uint8_t *event, uint32_t len)
 	wma_record_daily_wakeup(wake_info->wake_reason);
 #endif /* OPLUS_FEATURE_CONN_POWER_MONITOR */
 
+	pmo_set_wow_suspend_type(wma->psoc, QDF_WOW_UNSUPPORTED_TYPE);
 	ucfg_pmo_psoc_wakeup_host_event_received(wma->psoc);
 
 	wma_print_wow_stats(wma, wake_info);
@@ -4497,7 +4500,7 @@ int wma_wow_wakeup_host_event(void *handle, uint8_t *event, uint32_t len)
 	if (is_piggybacked_event(wake_info->wake_reason))
 		errno = wma_wake_event_piggybacked(wma, event_param, len);
 	else if (event_param->wow_packet_buffer)
-		errno = wma_wake_event_packet(wma, event_param, len);
+		errno = wma_wake_event_packet(wma, event_param, suspend_type);
 	else
 		errno = wma_wake_event_no_payload(wma, event_param, len);
 
@@ -4516,8 +4519,6 @@ int wma_wow_wakeup_host_event(void *handle, uint8_t *event, uint32_t len)
 	wma_oplus_flush_wakeup_uevent();
 #endif /* OPLUS_FEATURE_CONN_POWER_MONITOR */
 
-	/* Reset the Suspend Type here */
-	pmo_set_wow_suspend_type(wma->psoc, QDF_WOW_UNSUPPORTED_TYPE);
 	return errno;
 }
 
@@ -4534,30 +4535,40 @@ void wma_wow_log_deferred_wakeup(struct wlan_objmgr_psoc *psoc)
 {
 	struct wma_txrx_node *vdev;
 	tp_wma_handle wma;
+	enum qdf_suspend_type suspend_type;
+	unsigned long flags;
+	int reason;
+	uint8_t vdev_id;
 
 	wma = cds_get_context(QDF_MODULE_ID_WMA);
 	if (!wma)
 		return;
 
-	if (!wma->wow_wakeup_reason_valid)
+	spin_lock_irqsave(&wma_wow_log_lock, flags);
+	if (!wma->wow_wakeup_reason_valid) {
+		spin_unlock_irqrestore(&wma_wow_log_lock, flags);
 		return;
+	}
+	reason = wma->wow_wakeup_reason;
+	vdev_id = wma->wow_wakeup_vdev_id;
+	suspend_type = wma->wow_wakeup_type;
+	wma->wow_wakeup_reason_valid = false;
+	spin_unlock_irqrestore(&wma_wow_log_lock, flags);
 
-	if (wma->wow_wakeup_reason != WOW_REASON_UNSPECIFIED) {
-		vdev = &wma->interfaces[wma->wow_wakeup_vdev_id];
+	if (reason != WOW_REASON_UNSPECIFIED) {
+		vdev = &wma->interfaces[vdev_id];
 		wma_nofl_info("WLAN triggered wakeup: %s (%d), vdev: %d (%s) : (%s)",
-			      wma_wow_wake_reason_str(wma->wow_wakeup_reason),
-			      wma->wow_wakeup_reason,
-			      wma->wow_wakeup_vdev_id,
+			      wma_wow_wake_reason_str(reason),
+			      reason,
+			      vdev_id,
 			      wma_vdev_type_str(vdev->type),
-			      wma_suspend_type_str(wma));
+			      wma_suspend_type_str(suspend_type));
 	} else if (!wmi_get_runtime_pm_inprogress(wma->wmi_handle)) {
 		wma_nofl_debug("Non-WLAN triggered wakeup: %s (%d) (%s)",
-			       wma_wow_wake_reason_str(wma->wow_wakeup_reason),
-			       wma->wow_wakeup_reason,
-			       wma_suspend_type_str(wma));
+			       wma_wow_wake_reason_str(reason),
+			       reason,
+			       wma_suspend_type_str(suspend_type));
 	}
-
-	wma->wow_wakeup_reason_valid = false;
 }
 
 #ifdef FEATURE_WLAN_D0WOW

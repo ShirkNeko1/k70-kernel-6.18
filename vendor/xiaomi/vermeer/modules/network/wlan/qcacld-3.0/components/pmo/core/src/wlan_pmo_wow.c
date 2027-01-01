@@ -358,6 +358,15 @@ static bool pmo_wow_wakeup_event_enabled(struct pmo_psoc_cfg *pmo_cfg,
 	if (!pmo_cfg)
 		return true;
 
+#if defined(CONFIG_XIAOMI_VERMEER) && defined(QCA_WIFI_KIWI)
+	/* Match the Vermeer firmware's original WoW subscription. Leave
+	 * unsolicited faults and explicit recovery/reporting policies intact.
+	 */
+	if (event == WOW_PAGE_FAULT_EVENT &&
+	    pmo_cfg->host_pf_action == PMO_PF_HOST_ACTION_NO_OP)
+		return false;
+#endif
+
 	mask = ((uint64_t)pmo_cfg->wow_wakeup_event_mask_h32 << 32 |
 		 pmo_cfg->wow_wakeup_event_mask);
 

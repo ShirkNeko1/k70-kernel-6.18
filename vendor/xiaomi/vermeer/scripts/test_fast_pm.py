@@ -3234,6 +3234,197 @@ int main(void) {
 }
 """)
 
+    def test_kiwi_pagefault_wow_mask(self):
+        src = (ROOT / 'vendor/xiaomi/vermeer/modules/network/wlan/qcacld-3.0/'
+               'components/pmo/core/src/wlan_pmo_wow.c').read_text()
+        start = src.index('static bool pmo_wow_wakeup_event_enabled(')
+        code = src[start:src.index('\n}', start) + 2]
+        for defs in ('', '#define CONFIG_XIAOMI_VERMEER 1',
+                     '#define QCA_WIFI_KIWI 1',
+                     '#define CONFIG_XIAOMI_VERMEER 1\n#define QCA_WIFI_KIWI 1\n#define BOARD'):
+            self.execute(defs + r"""
+#define ASSERT assert
+#define PMO_PF_HOST_ACTION_NO_OP 0
+typedef enum { WOW_PATTERN_MATCH_EVENT, WOW_MAGIC_PKT_RECVD_EVENT,
+               WOW_PAGE_FAULT_EVENT = 48 } WOW_WAKE_EVENT_TYPE;
+struct pmo_psoc_cfg {
+    uint32_t wow_wakeup_event_mask_h32, wow_wakeup_event_mask;
+    int host_pf_action, ptrn_match_enable_all_vdev, magic_ptrn_enable;
+};
+""" + code + r"""
+int main(void) {
+    struct pmo_psoc_cfg cfg = {~0U, ~0U, 0, 1, 1};
+    for (int event = 0; event < 50; ++event) {
+        bool want = true;
+#ifdef BOARD
+        want = event != WOW_PAGE_FAULT_EVENT;
+#endif
+        assert(pmo_wow_wakeup_event_enabled(&cfg,event) == want);
+    }
+    for (int i = 1; i <= 2; ++i) {
+        cfg.host_pf_action = i;
+        cfg.wow_wakeup_event_mask_h32 = 1U << 16;
+        assert(pmo_wow_wakeup_event_enabled(&cfg,48));
+        cfg.wow_wakeup_event_mask_h32 = 0;
+        assert(!pmo_wow_wakeup_event_enabled(&cfg,48));
+    }
+    return 0;
+}
+""")
+
+    def test_kiwi_pagefault_accounting(self):
+        root = ROOT / 'vendor/xiaomi/vermeer/modules/network/wlan/qcacld-3.0/core/wma'
+        src = (root / 'src/wma_features.c').read_text()
+        hdr = (root / 'inc/wma.h').read_text()
+        start = hdr.index('#define WLAN_WMA_MAX_PF_SYM ')
+        structs = hdr[start:hdr.index('\n};', hdr.index('struct wma_pf_sym_hist {')) + 3]
+        start = src.index('static void\nwma_wow_pagefault_add_new_sym_from_event')
+        funcs = src[start:src.index('static void\nwma_wow_wakeup_pagefault_notify', start)]
+        self.execute(r"""
+#include <stdlib.h>
+#include <string.h>
+typedef int QDF_STATUS, qdf_spinlock_t;
+typedef uint64_t qdf_time_t;
+struct wlan_objmgr_psoc;
+typedef struct {
+    uint32_t num_wow_packet_buffer;
+    uint8_t *wow_packet_buffer;
+} WMI_WOW_WAKEUP_HOST_EVENTID_param_tlvs;
+#define QDF_STATUS_E_INVAL 1
+#define QDF_STATUS_E_NOMEM 2
+#define QDF_STATUS_SUCCESS 0
+#define U8_MAX UINT8_MAX
+#define min_t(t,a,b) ((t)(a) < (t)(b) ? (t)(a) : (t)(b))
+#define wma_err(...) ((void)0)
+#define qdf_mem_malloc(n) calloc(1,n)
+#define qdf_mem_move memmove
+#define qdf_mem_zero(p,n) memset(p,0,n)
+#define qdf_system_time_before(a,b) ((a)<(b))
+#define qdf_system_time_after_eq(a,b) ((a)>=(b))
+#define qdf_system_msecs_to_ticks(n) (n)
+#define qdf_get_system_uptime() now
+#define wlan_pmo_get_interval_for_pagefault_wakeup_counts(p) 10
+#define wlan_pmo_get_min_pagefault_wakeups_for_action(p) 3
+#define qdf_spinlock_acquire(p) do { assert(!*(p)); *(p) = 1; } while (0)
+#define qdf_spinlock_release(p) do { assert(*(p)); *(p) = 0; } while (0)
+""" + structs + r"""
+typedef struct { struct wma_pf_sym_hist wma_pf_hist; } *tp_wma_handle;
+static struct wma_pf_sym_hist *hist;
+static unsigned int reports, recoveries;
+static qdf_time_t now;
+static void wma_wow_pagefault_add_sym_to_event(tp_wma_handle wma, struct wow_pf_sym *s)
+{
+    assert(s->symbol == 11 + reports);
+    assert(s->count == (reports == 2 ? 255 : 3));
+    reports++;
+}
+static void wma_wow_pagefault_action_cb(void *arg)
+{
+    assert(!hist->lock);
+    recoveries++;
+}
+""" + funcs + r"""
+int main(void) {
+    uint32_t data[258] = {0, 0, 11, 12, 11, 12, 11, 12};
+    WMI_WOW_WAKEUP_HOST_EVENTID_param_tlvs event = {sizeof(data), (uint8_t *)data};
+    struct wow_pf_wakeup_ev_data list = {0};
+    tp_wma_handle wma = calloc(1, sizeof(*wma));
+    hist = &wma->wma_pf_hist;
+    struct wma_pf_sym *entry = &hist->wma_pf_sym[0];
+    qdf_time_t stamps[4] = {0, 0, 0, 999};
+    entry->pf_ev_ts = stamps;
+    for (int i = 0; i < 12; i++) {
+        data[0] = i;
+        if (i != 8)
+            assert(wma_wow_pagefault_parse_event(NULL,&event,sizeof(data),&list) == 1);
+    }
+    data[0] = 257 * 4;
+    assert(wma_wow_pagefault_parse_event(NULL,&event,sizeof(data),&list) == 1);
+    data[0] = 7 * 4;
+    assert(!wma_wow_pagefault_parse_event(NULL,&event,sizeof(data),&list));
+    wma_wow_pagefault_add_new_sym_from_event(wma,&list,1);
+    assert(reports == 2 && !list.pending_pf_syms);
+    free(list.pf_sym);
+    for (int i = 2; i < 257; ++i) data[i] = 13;
+    data[0] = 256 * 4;
+    memset(&list,0,sizeof(list));
+    assert(!wma_wow_pagefault_parse_event(NULL,&event,sizeof(data),&list));
+    entry->pf_sym = (struct wow_pf_sym){13, 1, 0};
+    wma_wow_pagefault_process_existing_syms(wma,entry,&list,2);
+    assert(reports == 3 && !entry->pf_sym.count);
+    free(list.pf_sym);
+    for (now = 20; now <= 24; now++)
+        wma_wow_pagefault_handle_ssr_action(wma);
+    assert(recoveries == 3 && entry->pf_sym.count == 2 && stamps[3] == 999);
+    now = 34;
+    wma_wow_pagefault_handle_ssr_action(wma);
+    assert(entry->pf_sym.count == 1 && stamps[0] == 34 && !hist->lock);
+    free(wma);
+    return 0;
+}
+""")
+
+    def test_deferred_wow_snapshot(self):
+        src = (ROOT / 'vendor/xiaomi/vermeer/modules/network/wlan/qcacld-3.0/'
+               'core/wma/src/wma_features.c').read_text()
+        i = src.index('void wma_wow_log_deferred_wakeup(')
+        log = src[i:src.index('\n}', i) + 2]
+        i = src.index('int wma_wow_wakeup_host_event(')
+        event = src[i:src.index('\n}', i)]
+        self.assertLess(event.index('pmo_set_wow_suspend_type'),
+                        event.index('ucfg_pmo_psoc_wakeup_host_event_received'))
+        cache = event[event.index('suspend_type = pmo_get_wow_suspend_type'):
+                      event.index('/* Non-logging actions')]
+        self.execute(r"""
+enum qdf_suspend_type { SYSTEM, RUNTIME, UNKNOWN };
+struct wlan_objmgr_psoc { enum qdf_suspend_type type; } psoc;
+struct wma_txrx_node { int type; };
+struct state {
+    struct wlan_objmgr_psoc *psoc;
+    struct wma_txrx_node interfaces[2];
+    int wow_wakeup_reason, wow_wakeup_vdev_id;
+    enum qdf_suspend_type wow_wakeup_type;
+    bool wow_wakeup_reason_valid;
+} state = { .psoc = &psoc };
+typedef struct state *tp_wma_handle;
+static int locked, calls;
+#define spin_lock_irqsave(lock, flags) do { assert(!locked); locked = 1; flags = 1; } while (0)
+#define spin_unlock_irqrestore(lock, flags) do { assert(locked && flags); locked = 0; } while (0)
+#define pmo_get_wow_suspend_type(p) ((p)->type)
+static void publish(int reason, int id) {
+    struct info { int wake_reason, vdev_id; } info = {reason, id}, *wake_info = &info;
+    tp_wma_handle wma = &state;
+    unsigned long flags;
+    enum qdf_suspend_type suspend_type;
+""" + cache + r"""
+    psoc.type = UNKNOWN;
+}
+static void report(int reason, int id, int type) {
+    assert(!locked);
+    if (!calls++) {
+        assert(reason == 39 && id == 0 && type == SYSTEM);
+        psoc.type = RUNTIME;
+        publish(58, 1);
+    } else {
+        assert(reason == 58 && id == 1 && type == RUNTIME);
+    }
+}
+#define cds_get_context(x) (&state)
+#define WOW_REASON_UNSPECIFIED -1
+#define wmi_get_runtime_pm_inprogress(x) false
+#define wma_nofl_debug(...) ((void)0)
+#define wma_suspend_type_str(x) (x)
+#define wma_nofl_info(fmt, name, reason, id, mode, type) ((void)vdev, report(reason, id, type))
+""" + log + r"""
+int main(void) {
+    publish(39, 0);
+    for (int i = 0; i < 3; i++)
+        wma_wow_log_deferred_wakeup(&psoc);
+    assert(calls == 2 && !locked);
+    return 0;
+}
+""")
+
     def test_bpf_header(self):
         src = (ROOT / 'vendor/xiaomi/vermeer/modules/network/wlan/qcacld-3.0/'
                'core/wma/src/wma_features.c').read_text()

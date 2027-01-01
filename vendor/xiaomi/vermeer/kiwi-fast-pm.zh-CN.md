@@ -178,7 +178,11 @@ KiwiRefs 对齐 prepare、finish、hif-stop、hif-forbid、hif-close、drained�
 
 ### 对齐电话锁和 WLAN 唤醒
 
-在调试模式 1 中，固件随系统挂起的 BPF_ALLOW 提供有效以太网头时，内核限速记录 K70Wake。svc 只列 TCP/UDP 源端口 53、80、443、1900、5353、8080、14000，其他或无法解析为 0。icmp6 为直连 IPv6 Next Header 58 后的首字节，缺失为 -1。分片 IPv4 不取端口，IPv6 不追踪扩展头。缺报或限速时保留未知。
+Vermeer Kiwi 在 `action_on_page_fault=0` 时不额外订阅 WoW 事件 48。配置为重启 WLAN 或通知应用时仍按高位掩码第 16 位订阅。固件主动上报的事件继续处理。
+
+固件报告的 `PF (58)` 对应 `WOW_REASON_PAGE_FAULT`，与报文过滤命中不同。`BPF_ALLOW (39)` 表示过滤程序放行，需结合 K70Wake 判断报文类型。`BEACON_RECV (26)` 表示收到信标。WMA 在收到事件时保存挂起类型，恢复后打印最近一次记录。多次事件可能合并，不能用打印次数推算 AOSD 频率。区分系统挂起和运行期挂起时同时核对 K70PM 边界及 HIF 唤醒中断。
+
+在 Kiwi 调试版的 FAST_PM 或模式 1 中，固件随系统挂起的 BPF_ALLOW 提供有效以太网头时，内核限速记录 K70Wake。svc 只列 TCP/UDP 源端口 53、80、443、1900、5353、8080、14000，其他或无法解析为 0。icmp6 为直连 IPv6 Next Header 58 后的首字节，缺失为 -1。分片 IPv4 不取端口，IPv6 不追踪扩展头。缺报或限速时保留未知。
 
 对同一次启动、不跨整天的测试，在接回后尽快保存内核时间窗、dumpsys connmetrics 的 WakeupEvent 行、pm list packages -U 及同窗 logcat -b all -v time 的电话请求、应答和 PowerManagerService 锁记录。只在受限目录处理，禁止提交原始文件。保留内核的 PM 进出、K70FastMC、K70Wake 和 WLAN triggered wakeup 行。主机运行
 
