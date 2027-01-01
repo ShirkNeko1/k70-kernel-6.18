@@ -3026,6 +3026,74 @@ int main(void)
 }
 """)
 
+    def test_kiwi_pdc_handoff(self):
+        src = (ROOT / 'vendor/xiaomi/vermeer/modules/network/wlan/platform/cnss2/power.c').read_text()
+        self.execute(r"""
+#include <string.h>
+#include <stdio.h>
+typedef uint32_t u32;
+#define CNSS_MBOX_MSG_MAX_LEN 64
+#define MAX_PROP_SIZE 32
+#define QMI_WLFW_PMU_PARAMS_MAX_V01 16
+#define CNSS_PMIC_VOLTAGE_STEP 4
+#define CNSS_PMIC_AUTO_HEADROOM 16
+#define CNSS_IR_DROP_WAKE 30
+#define CNSS_IR_DROP_SLEEP 10
+#define roundup(v, s) (((v)+(s)-1)/(s)*(s))
+#define strscpy(dst, src, n) snprintf(dst,n,"%s",src)
+#define cnss_pr_dbg(...)
+#define cnss_pr_info(...)
+#define cnss_pr_err(...)
+#define cnss_aop_pdc_disable_cx(p) 0
+enum cnss_aop_vreg_param { CNSS_VREG_VOLTAGE, CNSS_VREG_MODE, CNSS_VREG_ENABLE, CNSS_VREG_PARAM_MAX };
+enum cnss_aop_tcs_seq_param { CNSS_TCS_UP_SEQ, CNSS_TCS_DOWN_SEQ, CNSS_TCS_ENABLE_SEQ, CNSS_TCS_SEQ_MAX };
+struct cnss_plat_data {
+    const char **pdc_init_table, **vreg_pdc_map, **pmu_vreg_map;
+    int pdc_init_table_len, vreg_pdc_map_len, pmu_vreg_map_len;
+    bool mbox_chan, qmp, pdc_configured, pmu_configured;
+};
+struct wlfw_pmu_param_v01 {
+    unsigned char pin_name[32];
+    u32 wake_volt_valid, wake_volt, sleep_volt_valid, sleep_volt;
+};
+struct wlfw_pmu_cfg_v01 { struct wlfw_pmu_param_v01 pmu_param[16]; u32 pmu_param_len; };
+static int sent, fail;
+static char messages[16][64];
+static int cnss_aop_send_msg(struct cnss_plat_data *p, char *buf) {
+    assert(sent < 16 && strlen(buf) < 64);
+    strcpy(messages[sent++], buf);
+    return sent == fail ? -ETIMEDOUT : 0;
+}
+""" + src[src.index('int cnss_aop_pdc_reconfig('):src.index('#if IS_ENABLED(CONFIG_CNSS2_DIRECT_CX)', src.index('int cnss_aop_ol_cpr_cfg_setup('))] + r"""
+int main(void) {
+    const char *init[] = {"rf", "bb", "1234567890123456789012345678901234567890123456789012345678901234"};
+    const char *rails[] = {"s4e","rf","s2g","bb"};
+    const char *pins[] = {"MX","s2g","MX2","s2g"};
+    struct cnss_plat_data p = {init, rails, pins, 3, 4, 4, false, true};
+    struct wlfw_pmu_cfg_v01 cfg = {{{"MX",1,960,1,516},{"MX2",1,950,1,520}},2};
+    assert(cnss_aop_pdc_reconfig(&p) == -EINVAL && sent == 0);
+    p.pdc_init_table_len = 2;
+    fail = 2;
+    assert(cnss_aop_pdc_reconfig(&p) == -ETIMEDOUT && !p.pdc_configured);
+    assert(cnss_aop_ol_cpr_cfg_setup(&p, &cfg) == -EIO && sent == 2);
+    assert(!cnss_aop_pdc_reconfig(&p) && p.pdc_configured);
+    fail = 5;
+    assert(cnss_aop_ol_cpr_cfg_setup(&p, &cfg) == -ETIMEDOUT && sent == 5);
+    assert(!p.pmu_configured && !cnss_aop_ol_cpr_cfg_setup(&p, &cfg));
+    assert(sent == 7 && strstr(messages[5],"ss: bb, res: s2g.v, upval: 974"));
+    assert(strstr(messages[6],"dwnval: 514"));
+    assert(!cnss_aop_ol_cpr_cfg_setup(&p, &cfg) && sent == 7);
+    struct cnss_plat_data other = p;
+    other.pmu_configured = false;
+    cfg.pmu_param_len = 17;
+    assert(cnss_aop_ol_cpr_cfg_setup(&other, &cfg) == -EINVAL);
+    cfg.pmu_param_len = 1;
+    memset(cfg.pmu_param[0].pin_name, 'x', 32);
+    assert(cnss_aop_ol_cpr_cfg_setup(&other, &cfg) == -EINVAL && sent == 7);
+    return 0;
+}
+""")
+
     def test_aoss_blockers(self):
         src = (ROOT / 'drivers/platform/xiaomi/vermeer/sleep-stats.c').read_text()
         self.execute(r"""

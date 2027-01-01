@@ -2145,21 +2145,29 @@ int cnss_aop_pdc_reconfig(struct cnss_plat_data *plat_priv)
 	if (plat_priv->pdc_init_table_len <= 0 || !plat_priv->pdc_init_table)
 		return 0;
 
-	cnss_pr_dbg("Setting PDC defaults for device ID: %d\n",
-		    plat_priv->device_id);
+	plat_priv->pdc_configured = false;
+	plat_priv->pmu_configured = false;
+
+	/* Check the whole table before changing RF/BB ownership. */
 	for (i = 0; i < plat_priv->pdc_init_table_len; i++) {
-		char buf[CNSS_MBOX_MSG_MAX_LEN] = {0x00};
+		const char *msg = plat_priv->pdc_init_table[i];
 
-		if (strlen(plat_priv->pdc_init_table[i]) > CNSS_MBOX_MSG_MAX_LEN) {
-			cnss_pr_err("msg too long: %s\n", plat_priv->pdc_init_table[i]);
-			continue;
-		}
-
-		snprintf(buf, CNSS_MBOX_MSG_MAX_LEN, plat_priv->pdc_init_table[i]);
-		ret = cnss_aop_send_msg(plat_priv, buf);
-		if (ret < 0)
-			break;
+		if (!msg || !*msg || strlen(msg) >= CNSS_MBOX_MSG_MAX_LEN)
+			return -EINVAL;
 	}
+
+	for (i = 0; i < plat_priv->pdc_init_table_len; i++) {
+		char buf[CNSS_MBOX_MSG_MAX_LEN] = {};
+
+		strscpy(buf, plat_priv->pdc_init_table[i], sizeof(buf));
+		ret = cnss_aop_send_msg(plat_priv, buf);
+		if (ret < 0) {
+			cnss_pr_err("WLAN PDC command %u failed: %d\n", i + 1, ret);
+			goto out;
+		}
+	}
+	plat_priv->pdc_configured = true;
+	cnss_pr_info("WLAN PDC sent %u commands\n", i);
 
 out:
 	return ret;
@@ -2176,9 +2184,9 @@ static const char *cnss_aop_pdc_name_str(struct cnss_plat_data *plat_priv,
 	if (plat_priv->vreg_pdc_map_len <= 0 || !plat_priv->vreg_pdc_map)
 		goto end;
 
-	for (i = 0; i < plat_priv->vreg_pdc_map_len; i++) {
+	for (i = 0; i + 1 < plat_priv->vreg_pdc_map_len; i += 2) {
 		vreg_map_name = plat_priv->vreg_pdc_map[i];
-		if (strnstr(vreg_map_name, vreg_name, strlen(vreg_map_name))) {
+		if (!strcmp(vreg_map_name, vreg_name)) {
 			pdc = plat_priv->vreg_pdc_map[i + 1];
 			break;
 		}
@@ -2227,25 +2235,34 @@ int cnss_aop_ol_cpr_cfg_setup(struct cnss_plat_data *plat_priv,
 		u32 wake_volt;
 		u32 sleep_volt;
 	} plat_vreg_param[QMI_WLFW_PMU_PARAMS_MAX_V01] = {0};
-	static bool config_done;
 
-	if (config_done)
+	if (plat_priv->pmu_configured)
 		return 0;
 
 	if (plat_priv->pmu_vreg_map_len <= 0 ||
 	    !plat_priv->pmu_vreg_map ||
 	    (!plat_priv->mbox_chan && !plat_priv->qmp)) {
 		cnss_pr_dbg("Mbox channel / QMP / PMU VReg Map not configured\n");
-		goto end;
+		return 0;
 	}
+
+	if (plat_priv->pdc_init_table_len && !plat_priv->pdc_configured)
+		return -EIO;
 
 	if (!fw_pmu_cfg)
 		return -EINVAL;
 
 	fw_pmu_param = fw_pmu_cfg->pmu_param;
 	fw_pmu_param_len = fw_pmu_cfg->pmu_param_len;
+	if (fw_pmu_param_len > QMI_WLFW_PMU_PARAMS_MAX_V01)
+		return -EINVAL;
+
 	/* Get PMU Pin name to Platfom Vreg Mapping */
 	for (i = 0; i < fw_pmu_param_len; i++) {
+		if (!memchr(fw_pmu_param[i].pin_name, '\0',
+			    sizeof(fw_pmu_param[i].pin_name)))
+			return -EINVAL;
+
 		cnss_pr_dbg("FW_PMU Data: %s %d %d %d %d\n",
 			    fw_pmu_param[i].pin_name,
 			    fw_pmu_param[i].wake_volt_valid,
@@ -2258,10 +2275,9 @@ int cnss_aop_ol_cpr_cfg_setup(struct cnss_plat_data *plat_priv,
 			continue;
 
 		vreg = NULL;
-		for (j = 0; j < plat_priv->pmu_vreg_map_len; j += 2) {
+		for (j = 0; j + 1 < plat_priv->pmu_vreg_map_len; j += 2) {
 			pmu_pin = plat_priv->pmu_vreg_map[j];
-			if (strnstr(pmu_pin, fw_pmu_param[i].pin_name,
-				    strlen(pmu_pin))) {
+			if (!strcmp(pmu_pin, (const char *)fw_pmu_param[i].pin_name)) {
 				vreg = plat_priv->pmu_vreg_map[j + 1];
 				break;
 			}
@@ -2280,8 +2296,7 @@ int cnss_aop_ol_cpr_cfg_setup(struct cnss_plat_data *plat_priv,
 			if (plat_vreg_param[j].vreg[0] == '\0')
 				strscpy(plat_vreg_param[j].vreg, vreg,
 					sizeof(plat_vreg_param[j].vreg));
-			else if (!strnstr(plat_vreg_param[j].vreg, vreg,
-					  strlen(plat_vreg_param[j].vreg)))
+			else if (strcmp(plat_vreg_param[j].vreg, vreg))
 				continue;
 
 			if (fw_pmu_param[i].wake_volt_valid)
@@ -2320,6 +2335,8 @@ int cnss_aop_ol_cpr_cfg_setup(struct cnss_plat_data *plat_priv,
 						CNSS_VREG_VOLTAGE,
 						CNSS_TCS_UP_SEQ,
 						plat_vreg_param[i].wake_volt);
+			if (ret < 0)
+				return ret;
 		}
 		if (plat_vreg_param[i].sleep_volt > 0) {
 			ret =
@@ -2330,10 +2347,9 @@ int cnss_aop_ol_cpr_cfg_setup(struct cnss_plat_data *plat_priv,
 						plat_vreg_param[i].sleep_volt);
 		}
 		if (ret < 0)
-			break;
+			return ret;
 	}
-end:
-	config_done = true;
+	plat_priv->pmu_configured = true;
 	return ret;
 }
 
@@ -2612,6 +2628,31 @@ static void cnss_detect_msix_support(struct cnss_plat_data *plat_priv)
 	}
 }
 
+static int cnss_read_pdc_table(struct device *dev, const char *name,
+			       const char ***table, bool pairs)
+{
+	const char **values;
+	int count, ret;
+
+	*table = NULL;
+	if (!of_find_property(dev->of_node, name, NULL))
+		return 0;
+
+	count = of_property_count_strings(dev->of_node, name);
+	if (count <= 0 || (pairs && count % 2))
+		return -EINVAL;
+
+	values = devm_kcalloc(dev, count, sizeof(*values), GFP_KERNEL);
+	if (!values)
+		return -ENOMEM;
+	ret = of_property_read_string_array(dev->of_node, name, values, count);
+	if (ret != count)
+		return ret < 0 ? ret : -EINVAL;
+
+	*table = values;
+	return count;
+}
+
 void cnss_power_misc_params_init(struct cnss_plat_data *plat_priv)
 {
 	struct device *dev = &plat_priv->plat_dev->dev;
@@ -2654,26 +2695,22 @@ void cnss_power_misc_params_init(struct cnss_plat_data *plat_priv)
 			     plat_priv->sleep_voltage_drop_adjustment);
 	}
 
-	/* common DT Entries */
 	plat_priv->pdc_init_table_len =
-				of_property_count_strings(dev->of_node,
-							  "qcom,pdc_init_table");
-	if (plat_priv->pdc_init_table_len > 0) {
-		plat_priv->pdc_init_table =
-			kcalloc(plat_priv->pdc_init_table_len,
-				sizeof(char *), GFP_KERNEL);
-		if (plat_priv->pdc_init_table) {
-			ret = of_property_read_string_array(dev->of_node,
-							    "qcom,pdc_init_table",
-							    plat_priv->pdc_init_table,
-							    plat_priv->pdc_init_table_len);
-			if (ret < 0)
-				cnss_pr_err("Failed to get PDC Init Table\n");
-		} else {
-			cnss_pr_err("Failed to alloc PDC Init Table mem\n");
-		}
-	} else {
-		cnss_pr_dbg("PDC Init Table not configured\n");
+		cnss_read_pdc_table(dev, "qcom,pdc_init_table",
+				    &plat_priv->pdc_init_table, false);
+	plat_priv->vreg_pdc_map_len =
+		cnss_read_pdc_table(dev, "qcom,vreg_pdc_map",
+				    &plat_priv->vreg_pdc_map, true);
+	plat_priv->pmu_vreg_map_len =
+		cnss_read_pdc_table(dev, "qcom,pmu_vreg_map",
+				    &plat_priv->pmu_vreg_map, true);
+	if (plat_priv->pdc_init_table_len < 0 ||
+	    plat_priv->vreg_pdc_map_len < 0 ||
+	    plat_priv->pmu_vreg_map_len < 0 ||
+	    (plat_priv->pwrseq_managed && plat_priv->pmu_vreg_map_len &&
+	     !plat_priv->vreg_pdc_map_len)) {
+		cnss_pr_err("Incomplete WLAN PDC configuration\n");
+		plat_priv->pmu_vreg_map_len = 0;
 	}
 
 	/* Read cx regulator name from device tree */
@@ -2685,47 +2722,6 @@ void cnss_power_misc_params_init(struct cnss_plat_data *plat_priv)
 	} else {
 		cnss_pr_dbg("cx-reg-name found in device tree: %s\n",
 			    plat_priv->cx_reg_name);
-	}
-
-	plat_priv->vreg_pdc_map_len =
-			of_property_count_strings(dev->of_node,
-						  "qcom,vreg_pdc_map");
-	if (plat_priv->vreg_pdc_map_len > 0) {
-		plat_priv->vreg_pdc_map =
-			kcalloc(plat_priv->vreg_pdc_map_len,
-				sizeof(char *), GFP_KERNEL);
-		if (plat_priv->vreg_pdc_map) {
-			ret = of_property_read_string_array(dev->of_node,
-							    "qcom,vreg_pdc_map",
-							    plat_priv->vreg_pdc_map,
-							    plat_priv->vreg_pdc_map_len);
-			if (ret < 0)
-				cnss_pr_err("Failed to get VReg PDC Mapping\n");
-		} else {
-			cnss_pr_err("Failed to alloc VReg PDC mem\n");
-		}
-	} else {
-		cnss_pr_dbg("VReg PDC Mapping not configured\n");
-	}
-
-	plat_priv->pmu_vreg_map_len =
-			of_property_count_strings(dev->of_node,
-						  "qcom,pmu_vreg_map");
-	if (plat_priv->pmu_vreg_map_len > 0) {
-		plat_priv->pmu_vreg_map = kcalloc(plat_priv->pmu_vreg_map_len,
-						  sizeof(char *), GFP_KERNEL);
-		if (plat_priv->pmu_vreg_map) {
-			ret = of_property_read_string_array(dev->of_node,
-							    "qcom,pmu_vreg_map",
-							    plat_priv->pmu_vreg_map,
-							    plat_priv->pmu_vreg_map_len);
-			if (ret < 0)
-				cnss_pr_err("Fail to get PMU VReg Mapping\n");
-		} else {
-			cnss_pr_err("Failed to alloc PMU VReg mem\n");
-		}
-	} else {
-		cnss_pr_dbg("PMU VReg Mapping not configured\n");
 	}
 
 	/* Device DT Specific */
