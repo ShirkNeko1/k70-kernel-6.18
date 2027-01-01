@@ -723,7 +723,11 @@ struct Scsi_Host {
 	/* Delay for runtime autosuspend */
 	int rpm_autosuspend_delay;
 
+#if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_SCSI_UFSHCD)
+	ANDROID_KABI_USE2(1, u32 vermeer_ufs_pm_stage, pid_t vermeer_vcc_owner);
+#else
 	ANDROID_KABI_RESERVE(1);
+#endif
 
 	/*
 	 * We should ensure that this is aligned, both for better performance

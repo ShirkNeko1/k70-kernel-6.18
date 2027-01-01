@@ -13,6 +13,7 @@
 #include <linux/devfreq.h>
 #include <linux/nls.h>
 #include <linux/of.h>
+#include <linux/soc/qcom/vermeer_block.h>
 #include <linux/bitfield.h>
 #include <linux/blk-pm.h>
 #include <linux/blkdev.h>
@@ -328,7 +329,7 @@ static const struct ufs_dev_quirk ufs_fixups[] = {
 
 static irqreturn_t ufshcd_tmc_handler(struct ufs_hba *hba);
 static void ufshcd_async_scan(void *data, async_cookie_t cookie);
-static int ufshcd_reset_and_restore(struct ufs_hba *hba);
+static int ufshcd_reset_and_restore(struct ufs_hba *hba, bool pm_reset);
 static int ufshcd_eh_host_reset_handler(struct scsi_cmnd *cmd);
 static int ufshcd_clear_tm_cmd(struct ufs_hba *hba, int tag);
 static void ufshcd_hba_exit(struct ufs_hba *hba);
@@ -751,9 +752,21 @@ static void ufshcd_print_pwr_info(struct ufs_hba *hba)
 		 hba->pwr_info.hs_rate);
 }
 
-static void ufshcd_device_reset(struct ufs_hba *hba)
+static inline void ufshcd_invalidate_pm_reset(struct ufs_hba *hba)
+{
+#if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_SCSI_UFSHCD)
+	guard(spinlock_irqsave)(hba->host->host_lock);
+	vermeer_ufs_reset_locked(hba->dev, hba->host, false);
+#endif
+}
+
+static int ufshcd_device_reset(struct ufs_hba *hba, bool pm_reset)
 {
 	int err;
+
+	/* Only the planned reset may retain the suspend observation window. */
+	if (!pm_reset)
+		ufshcd_invalidate_pm_reset(hba);
 
 	err = ufshcd_vops_device_reset(hba);
 
@@ -768,6 +781,7 @@ static void ufshcd_device_reset(struct ufs_hba *hba)
 	}
 	if (err != -EOPNOTSUPP)
 		ufshcd_update_evt_hist(hba, UFS_EVT_DEV_RESET, err);
+	return err;
 }
 
 void ufshcd_delay_us(unsigned long us, unsigned long tolerance)
@@ -4668,6 +4682,7 @@ int ufshcd_link_recovery(struct ufs_hba *hba)
 	unsigned long flags;
 
 	spin_lock_irqsave(hba->host->host_lock, flags);
+	vermeer_ufs_reset_locked(hba->dev, hba->host, false);
 	/*
 	 * The errors saved so far are handled by this full reset, so cache and
 	 * clear them first, in case new errors are generated during recovery.
@@ -4682,7 +4697,7 @@ int ufshcd_link_recovery(struct ufs_hba *hba)
 	spin_unlock_irqrestore(hba->host->host_lock, flags);
 
 	/* Reset the attached device */
-	ufshcd_device_reset(hba);
+	ufshcd_device_reset(hba, false);
 
 	ret = ufshcd_host_reset_and_restore(hba);
 
@@ -5376,6 +5391,9 @@ link_startup:
 		ufshcd_vops_link_startup_notify(hba, PRE_CHANGE);
 
 		ret = ufshcd_dme_link_startup(hba);
+		/* A successful retry need not leave a LINK_STARTUP_FAIL event. */
+		if (ret)
+			ufshcd_invalidate_pm_reset(hba);
 
 		/* check if device is detected by inter-connect layer */
 		if (!ret && !ufshcd_is_device_present(hba)) {
@@ -6775,6 +6793,8 @@ static inline bool ufshcd_is_saved_err_fatal(struct ufs_hba *hba)
 void ufshcd_schedule_eh_work(struct ufs_hba *hba)
 {
 	lockdep_assert_held(hba->host->host_lock);
+	/* UFS recovery can precede or bypass SCSI host recovery. */
+	vermeer_ufs_reset_locked(hba->dev, hba->host, false);
 
 	/* handle fatal errors only when link is not in error state */
 	if (hba->ufshcd_state != UFSHCD_STATE_ERROR) {
@@ -7182,7 +7202,7 @@ do_reset:
 
 		hba->force_reset = false;
 		spin_unlock_irqrestore(hba->host->host_lock, flags);
-		err = ufshcd_reset_and_restore(hba);
+		err = ufshcd_reset_and_restore(hba, false);
 		if (err)
 			dev_err(hba->dev, "%s: reset and restore failed with err %d\n",
 					__func__, err);
@@ -7237,9 +7257,11 @@ static irqreturn_t ufshcd_update_uic_error(struct ufs_hba *hba)
 		 * To know whether this error is fatal or not, DB timeout
 		 * must be checked but this error is handled separately.
 		 */
-		if (reg & UIC_PHY_ADAPTER_LAYER_LANE_ERR_MASK)
+		if (reg & UIC_PHY_ADAPTER_LAYER_LANE_ERR_MASK) {
+			vermeer_ufs_reset_locked(hba->dev, hba->host, false);
 			dev_dbg(hba->dev, "%s: UIC Lane error reported\n",
 					__func__);
+		}
 
 		/* Got a LINERESET indication. */
 		if (reg & UIC_PHY_ADAPTER_LAYER_GENERIC_ERROR) {
@@ -7263,6 +7285,8 @@ static irqreturn_t ufshcd_update_uic_error(struct ufs_hba *hba)
 	if ((reg & UIC_DATA_LINK_LAYER_ERROR) &&
 	    (reg & UIC_DATA_LINK_LAYER_ERROR_CODE_MASK)) {
 		ufshcd_update_evt_hist(hba, UFS_EVT_DL_ERR, reg);
+		/* DL errors can be recorded without scheduling error handling. */
+		vermeer_ufs_reset_locked(hba->dev, hba->host, false);
 
 		if (reg & UIC_DATA_LINK_LAYER_ERROR_PA_INIT)
 			hba->uic_error |= UFSHCD_UIC_DL_PA_INIT_ERROR;
@@ -7994,6 +8018,11 @@ static int ufshcd_eh_device_reset_handler(struct scsi_cmnd *cmd)
 	host = cmd->device->host;
 	hba = shost_priv(host);
 
+#if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_SCSI_UFSHCD)
+	/* A timed-out logical reset can still take effect on the device. */
+	scoped_guard(spinlock_irqsave, host->host_lock)
+		vermeer_ufs_reset_locked(hba->dev, host, false);
+#endif
 	lun = ufshcd_scsi_to_upiu_lun(cmd->device->lun);
 	err = ufshcd_issue_tm_cmd(hba, lun, 0, UFS_LOGICAL_RESET, &resp);
 	if (err) {
@@ -8279,13 +8308,14 @@ static int ufshcd_host_reset_and_restore(struct ufs_hba *hba)
 /**
  * ufshcd_reset_and_restore - reset and re-initialize host/device
  * @hba: per-adapter instance
+ * @pm_reset: deliberate link-off reset during system resume
  *
  * Reset and recover device, host and re-establish link. This
  * is helpful to recover the communication in fatal error conditions.
  *
  * Return: zero on success, non-zero on failure.
  */
-static int ufshcd_reset_and_restore(struct ufs_hba *hba)
+static int ufshcd_reset_and_restore(struct ufs_hba *hba, bool pm_reset)
 {
 	u32 saved_err = 0;
 	u32 saved_uic_err = 0;
@@ -8294,6 +8324,9 @@ static int ufshcd_reset_and_restore(struct ufs_hba *hba)
 	int retries = MAX_HOST_RESET_RETRIES;
 
 	spin_lock_irqsave(hba->host->host_lock, flags);
+	if (hba->ufshcd_state != UFSHCD_STATE_OPERATIONAL ||
+	    !ufshcd_is_ufs_dev_poweroff(hba) || !ufshcd_is_link_off(hba))
+		pm_reset = false;
 	do {
 		/*
 		 * This is a fresh start, cache and clear saved error first,
@@ -8301,6 +8334,8 @@ static int ufshcd_reset_and_restore(struct ufs_hba *hba)
 		 */
 		saved_err |= hba->saved_err;
 		saved_uic_err |= hba->saved_uic_err;
+		if (hba->force_reset || ufshcd_eh_in_progress(hba))
+			pm_reset = false;
 		hba->saved_err = 0;
 		hba->saved_uic_err = 0;
 		hba->force_reset = false;
@@ -8308,7 +8343,8 @@ static int ufshcd_reset_and_restore(struct ufs_hba *hba)
 		spin_unlock_irqrestore(hba->host->host_lock, flags);
 
 		/* Reset the attached device */
-		ufshcd_device_reset(hba);
+		if (ufshcd_device_reset(hba, pm_reset))
+			pm_reset = false;
 
 		err = ufshcd_host_reset_and_restore(hba);
 
@@ -8327,6 +8363,13 @@ static int ufshcd_reset_and_restore(struct ufs_hba *hba)
 	 * Unit Attention properly.
 	 */
 	scsi_report_bus_reset(hba->host, 0);
+	/* Publish under the same lock, before a subsequent reset can intervene. */
+	if (pm_reset && !err && retries == MAX_HOST_RESET_RETRIES &&
+	    !saved_err && !saved_uic_err && !hba->saved_err && !hba->saved_uic_err &&
+	    !hba->force_reset && !ufshcd_eh_in_progress(hba) &&
+	    hba->ufshcd_state == UFSHCD_STATE_OPERATIONAL &&
+	    ufshcd_is_link_active(hba) && ufshcd_is_ufs_dev_active(hba))
+		vermeer_ufs_reset_locked(hba->dev, hba->host, true);
 	if (err) {
 		hba->ufshcd_state = UFSHCD_STATE_ERROR;
 		hba->saved_err |= saved_err;
@@ -9424,7 +9467,7 @@ static int ufshcd_probe_hba(struct ufs_hba *hba, bool init_dev_params)
 	if (!hba->pm_op_in_progress &&
 	    (hba->quirks & UFSHCD_QUIRK_REINIT_AFTER_MAX_GEAR_SWITCH)) {
 		/* Reset the device and controller before doing reinit */
-		ufshcd_device_reset(hba);
+		ufshcd_device_reset(hba, false);
 		ufs_put_device_desc(hba);
 		ufshcd_hba_stop(hba);
 		ret = ufshcd_hba_enable(hba);
@@ -10105,6 +10148,7 @@ out:
 static void ufshcd_vreg_set_lpm(struct ufs_hba *hba)
 {
 	bool vcc_off = false;
+	bool failed = false;
 
 	/*
 	 * It seems some UFS devices may keep drawing more than sleep current
@@ -10133,16 +10177,19 @@ static void ufshcd_vreg_set_lpm(struct ufs_hba *hba)
 	 */
 	if (ufshcd_is_ufs_dev_poweroff(hba) && ufshcd_is_link_off(hba) &&
 	    !hba->dev_info.is_lu_power_on_wp) {
-		ufshcd_setup_vreg(hba, false);
+		failed = ufshcd_setup_vreg(hba, false) < 0;
 		vcc_off = true;
 	} else if (!ufshcd_is_ufs_dev_active(hba)) {
-		ufshcd_toggle_vreg(hba->dev, hba->vreg_info.vcc, false);
+		failed = ufshcd_toggle_vreg(hba->dev, hba->vreg_info.vcc, false) < 0;
 		vcc_off = true;
 		if (ufshcd_is_link_hibern8(hba) || ufshcd_is_link_off(hba)) {
-			ufshcd_config_vreg_lpm(hba, hba->vreg_info.vccq);
-			ufshcd_config_vreg_lpm(hba, hba->vreg_info.vccq2);
+			failed |= ufshcd_config_vreg_lpm(hba, hba->vreg_info.vccq) < 0;
+			failed |= ufshcd_config_vreg_lpm(hba, hba->vreg_info.vccq2) < 0;
 		}
 	}
+
+	if (failed)
+		ufshcd_invalidate_pm_reset(hba);
 
 	/*
 	 * All UFS devices require delay after VCC power rail is turned-off.
@@ -10196,14 +10243,16 @@ out:
 
 static void ufshcd_hba_vreg_set_lpm(struct ufs_hba *hba)
 {
-	if (ufshcd_is_link_off(hba) || ufshcd_can_aggressive_pc(hba))
-		ufshcd_setup_hba_vreg(hba, false);
+	if ((ufshcd_is_link_off(hba) || ufshcd_can_aggressive_pc(hba)) &&
+	    ufshcd_setup_hba_vreg(hba, false) < 0)
+		ufshcd_invalidate_pm_reset(hba);
 }
 
 static void ufshcd_hba_vreg_set_hpm(struct ufs_hba *hba)
 {
-	if (ufshcd_is_link_off(hba) || ufshcd_can_aggressive_pc(hba))
-		ufshcd_setup_hba_vreg(hba, true);
+	if ((ufshcd_is_link_off(hba) || ufshcd_can_aggressive_pc(hba)) &&
+	    ufshcd_setup_hba_vreg(hba, true) < 0)
+		ufshcd_invalidate_pm_reset(hba);
 }
 
 static int __ufshcd_wl_suspend(struct ufs_hba *hba, enum ufs_pm_op pm_op)
@@ -10214,6 +10263,17 @@ static int __ufshcd_wl_suspend(struct ufs_hba *hba, enum ufs_pm_op pm_op)
 	enum ufs_dev_pwr_mode req_dev_pwr_mode;
 	enum uic_link_state req_link_state;
 
+#if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_SCSI_UFSHCD)
+	scoped_guard(spinlock_irqsave, hba->host->host_lock) {
+		bool eligible = pm_op == UFS_SYSTEM_PM && hba->spm_lvl == UFS_PM_LVL_5 &&
+				hba->ufshcd_state == UFSHCD_STATE_OPERATIONAL &&
+				ufshcd_is_ufs_dev_active(hba) && ufshcd_is_link_active(hba) &&
+				!hba->saved_err && !hba->saved_uic_err &&
+				!hba->force_reset && !ufshcd_eh_in_progress(hba);
+
+		vermeer_ufs_suspend_locked(hba->dev, hba->host, eligible);
+	}
+#endif
 	WRITE_ONCE(hba->pm_op_in_progress, true);
 	if (pm_op != UFS_SHUTDOWN_PM) {
 		pm_lvl = pm_op == UFS_RUNTIME_PM ?
@@ -10356,7 +10416,7 @@ set_link_active:
 	 * further below.
 	 */
 	if (ufshcd_is_ufs_dev_deepsleep(hba)) {
-		ufshcd_device_reset(hba);
+		ufshcd_device_reset(hba, false);
 		WARN_ON(!ufshcd_is_link_off(hba));
 	}
 	if (ufshcd_is_link_hibern8(hba) && !ufshcd_uic_hibern8_exit(hba))
@@ -10366,7 +10426,7 @@ set_link_active:
 set_dev_active:
 	/* Can also get here needing to exit DeepSleep */
 	if (ufshcd_is_ufs_dev_deepsleep(hba)) {
-		ufshcd_device_reset(hba);
+		ufshcd_device_reset(hba, false);
 		ufshcd_host_reset_and_restore(hba);
 	}
 	if (!ufshcd_set_dev_pwr_mode(hba, UFS_ACTIVE_PWR_MODE))
@@ -10383,6 +10443,7 @@ out:
 	}
 
 	if (ret) {
+		ufshcd_invalidate_pm_reset(hba);
 		ufshcd_update_evt_hist(hba, UFS_EVT_WL_SUSP_ERR, (u32)ret);
 		hba->clk_gating.is_suspended = false;
 		ufshcd_release(hba);
@@ -10508,7 +10569,8 @@ static int __ufshcd_wl_resume(struct ufs_hba *hba, enum ufs_pm_op pm_op)
 		 * Note, in the case of DeepSleep, the device will exit
 		 * DeepSleep due to device reset.
 		 */
-		ret = ufshcd_reset_and_restore(hba);
+		ret = ufshcd_reset_and_restore(hba, pm_op == UFS_SYSTEM_PM &&
+					       hba->spm_lvl == UFS_PM_LVL_5);
 		/*
 		 * ufshcd_reset_and_restore() should have already
 		 * set the link state as active
@@ -10561,8 +10623,10 @@ vendor_suspend:
 	ufshcd_vops_suspend(hba, pm_op, PRE_CHANGE);
 	ufshcd_vops_suspend(hba, pm_op, POST_CHANGE);
 out:
-	if (ret)
+	if (ret) {
+		ufshcd_invalidate_pm_reset(hba);
 		ufshcd_update_evt_hist(hba, UFS_EVT_WL_RES_ERR, (u32)ret);
+	}
 	/*
 	 * A failed runtime resume leaves the W-LUN RPM_SUSPENDED, so keep
 	 * is_suspended and the suspend hold for the next resume.
@@ -10713,13 +10777,17 @@ static int ufshcd_suspend(struct ufs_hba *hba)
 					hba->clk_gating.state);
 	}
 
+	vermeer_ufs_vcc_begin(hba, false);
 	ufshcd_vreg_set_lpm(hba);
+	vermeer_ufs_vcc_end(hba, false);
 	/* Put the host controller in low power mode if possible */
 	ufshcd_hba_vreg_set_lpm(hba);
 	ufshcd_pm_qos_update(hba, false);
 out:
-	if (ret)
+	if (ret) {
+		ufshcd_invalidate_pm_reset(hba);
 		ufshcd_update_evt_hist(hba, UFS_EVT_SUSPEND_ERR, (u32)ret);
+	}
 	return ret;
 }
 
@@ -10741,7 +10809,9 @@ static int ufshcd_resume(struct ufs_hba *hba)
 		return 0;
 
 	ufshcd_hba_vreg_set_hpm(hba);
+	vermeer_ufs_vcc_begin(hba, true);
 	ret = ufshcd_vreg_set_hpm(hba);
+	vermeer_ufs_vcc_end(hba, true);
 	if (ret)
 		goto out;
 
@@ -10758,8 +10828,10 @@ static int ufshcd_resume(struct ufs_hba *hba)
 disable_vreg:
 	ufshcd_vreg_set_lpm(hba);
 out:
-	if (ret)
+	if (ret) {
+		ufshcd_invalidate_pm_reset(hba);
 		ufshcd_update_evt_hist(hba, UFS_EVT_RESUME_ERR, (u32)ret);
+	}
 	return ret;
 }
 #endif /* CONFIG_PM */
@@ -11211,6 +11283,7 @@ int ufshcd_init(struct ufs_hba *hba, void __iomem *mmio_base, unsigned int irq)
 	err = ufshcd_hba_init(hba);
 	if (err)
 		goto out_error;
+	vermeer_ufs_watch_rails(hba);
 
 	/* Read capabilities registers */
 	err = ufshcd_hba_capabilities(hba);
@@ -11316,7 +11389,7 @@ int ufshcd_init(struct ufs_hba *hba, void __iomem *mmio_base, unsigned int irq)
 	}
 
 	/* Reset the attached device */
-	ufshcd_device_reset(hba);
+	ufshcd_device_reset(hba, false);
 
 	ufshcd_init_crypto(hba);
 

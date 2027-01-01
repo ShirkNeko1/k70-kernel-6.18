@@ -291,7 +291,11 @@ struct scsi_device {
 	enum scsi_device_state sdev_state;
 	struct task_struct	*quiesced_by;
 
+#if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_SCSI_UFSHCD)
+	ANDROID_KABI_USE(1, u64 vermeer_por_cookie);
+#else
 	ANDROID_KABI_RESERVE(1);
+#endif
 	ANDROID_KABI_RESERVE(2);
 	ANDROID_KABI_RESERVE(3);
 	ANDROID_KABI_RESERVE(4);

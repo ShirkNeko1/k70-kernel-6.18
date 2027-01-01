@@ -27,6 +27,7 @@
 #include <linux/blkdev.h>
 #include <linux/delay.h>
 #include <linux/jiffies.h>
+#include <linux/soc/qcom/vermeer_block.h>
 
 #include <scsi/scsi.h>
 #include <scsi/scsi_cmnd.h>
@@ -463,12 +464,13 @@ static void scsi_report_lun_change(struct scsi_device *sdev)
 /**
  * scsi_report_sense - Examine scsi sense information and log messages for
  *		       certain conditions, also issue uevents for some of them.
- * @sdev:	Device reporting the sense code
+ * @scmd:	Command reporting the sense code
  * @sshdr:	sshdr to be examined
  */
-static void scsi_report_sense(struct scsi_device *sdev,
+static void scsi_report_sense(struct scsi_cmnd *scmd,
 			      struct scsi_sense_hdr *sshdr)
 {
+	struct scsi_device *sdev = scmd->device;
 	enum scsi_device_event evt_type = SDEV_EVT_MAXBITS;	/* i.e. none */
 
 	if (sshdr->sense_key == UNIT_ATTENTION) {
@@ -498,6 +500,12 @@ static void scsi_report_sense(struct scsi_device *sdev,
 		}
 
 		if (sshdr->asc == 0x29) {
+#if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_SCSI_UFSHCD)
+			/* Skip only the uevent. scsi_check_sense still counts and retries. */
+			if (vermeer_ufs_expected_por(scmd, sshdr->ascq,
+						     scsi_sense_is_deferred(sshdr)))
+				return;
+#endif
 			evt_type = SDEV_EVT_POWER_ON_RESET_OCCURRED;
 			/*
 			 * Do not print message if it is an expected side-effect
@@ -556,7 +564,7 @@ enum scsi_disposition scsi_check_sense(struct scsi_cmnd *scmd)
 	if (! scsi_command_normalize_sense(scmd, &sshdr))
 		return FAILED;	/* no valid sense data */
 
-	scsi_report_sense(sdev, &sshdr);
+	scsi_report_sense(scmd, &sshdr);
 
 	if (sshdr.sense_key == UNIT_ATTENTION) {
 		/*
@@ -992,6 +1000,10 @@ static enum scsi_disposition scsi_try_bus_reset(struct scsi_cmnd *scmd)
 
 static void __scsi_report_device_reset(struct scsi_device *sdev, void *data)
 {
+#if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_SCSI_UFSHCD)
+	/* A later bus or device reset supersedes any pending PM reset. */
+	WRITE_ONCE(sdev->vermeer_por_cookie, 0);
+#endif
 	sdev->was_reset = 1;
 	sdev->expecting_cc_ua = 1;
 }

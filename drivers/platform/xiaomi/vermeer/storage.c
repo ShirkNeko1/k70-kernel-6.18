@@ -17,6 +17,322 @@
 #include <linux/soc/qcom/vermeer_block.h>
 #include <linux/vermeer_diag.h>
 
+#ifdef CONFIG_SCSI_UFSHCD
+#include <linux/of.h>
+#include <linux/regulator/consumer.h>
+#include <ufs/ufshcd.h>
+#include <linux/timekeeping.h>
+#include <scsi/scsi_cmnd.h>
+#include <scsi/scsi_device.h>
+#include <scsi/scsi_host.h>
+#include <scsi/scsi_eh.h>
+#include <trace/events/scsi.h>
+
+/*
+ * The first completion closes admission, not the whole batch. A GOOD
+ * response can overtake the power-on UA on another completion queue.
+ * Keep the reset timestamp through dispatch, completion and sense handling.
+ */
+#define POR_CLOSED BIT_ULL(63)
+#define POR_MATCHED BIT_ULL(62)
+#define POR_STAMP_MASK (~(POR_CLOSED | POR_MATCHED))
+
+enum vermeer_ufs_pm_stage {
+	POR_UNMONITORED,
+	POR_IDLE,
+	POR_SUSPENDING,
+	POR_VCC_DISABLING,
+	POR_VCC_OFF,
+	POR_VCC_RESTORED,
+};
+
+static bool por_tracking __ro_after_init;
+
+void vermeer_ufs_reset_locked(struct device *dev, struct Scsi_Host *host, bool resumed)
+{
+	struct scsi_device *sdev;
+	u64 stamp;
+
+	lockdep_assert_held(host->host_lock);
+	if (!por_tracking || !of_device_is_compatible(dev->of_node, "qcom,sm8550-ufshc"))
+		return;
+
+	if (host->vermeer_ufs_pm_stage == POR_UNMONITORED)
+		return;
+	resumed = resumed && !host->vermeer_vcc_owner &&
+		  host->vermeer_ufs_pm_stage == POR_VCC_RESTORED;
+	host->vermeer_vcc_owner = 0;
+	host->vermeer_ufs_pm_stage = POR_IDLE;
+	stamp = resumed ? ktime_get_boottime_ns() : 0;
+	__shost_for_each_device(sdev, host) {
+		u64 cookie = 0;
+
+		if (resumed && sdev->type == TYPE_DISK && sdev->silence_suspend &&
+		    sdev->expecting_cc_ua && !scsi_host_in_recovery(host))
+			cookie = stamp;
+		WRITE_ONCE(sdev->vermeer_por_cookie, cookie);
+	}
+}
+
+/* Only a new system power-down can start a clean observation window. */
+void vermeer_ufs_suspend_locked(struct device *dev, struct Scsi_Host *host, bool eligible)
+{
+	vermeer_ufs_reset_locked(dev, host, false);
+	if (por_tracking && eligible && host->vermeer_ufs_pm_stage == POR_IDLE &&
+	    !scsi_host_in_recovery(host))
+		host->vermeer_ufs_pm_stage = POR_SUSPENDING;
+}
+
+/*
+ * Notifiers belong to the rail, not to a consumer. Only accept a transition
+ * synchronously reported by our own PM task. Never hold host_lock across
+ * regulator calls; the blocking notifier runs under the regulator mutex.
+ */
+void vermeer_ufs_vcc_begin(struct ufs_hba *hba, bool enable)
+{
+	struct Scsi_Host *host = hba->host;
+	u32 expected = enable ? POR_VCC_OFF : POR_SUSPENDING;
+
+	guard(spinlock_irqsave)(host->host_lock);
+	if (host->vermeer_ufs_pm_stage <= POR_IDLE)
+		return;
+	if (host->vermeer_vcc_owner || host->vermeer_ufs_pm_stage != expected)
+		vermeer_ufs_reset_locked(hba->dev, host, false);
+	else
+		host->vermeer_vcc_owner = task_pid_nr(current);
+}
+
+void vermeer_ufs_vcc_end(struct ufs_hba *hba, bool enable)
+{
+	struct Scsi_Host *host = hba->host;
+	u32 expected = enable ? POR_VCC_RESTORED : POR_VCC_OFF;
+
+	guard(spinlock_irqsave)(host->host_lock);
+	if (host->vermeer_ufs_pm_stage <= POR_IDLE)
+		return;
+	/* Shared or already enabled rails can skip the transition entirely. */
+	if (host->vermeer_vcc_owner != task_pid_nr(current) ||
+	    host->vermeer_ufs_pm_stage != expected)
+		vermeer_ufs_reset_locked(hba->dev, host, false);
+	else
+		host->vermeer_vcc_owner = 0;
+}
+
+/* These are regulator operations, not physical voltage measurements. */
+static void por_rail_event_locked(struct device *dev, struct Scsi_Host *host,
+				  bool vcc, unsigned long event)
+{
+	lockdep_assert_held(host->host_lock);
+	if (event & (REGULATOR_EVENT_UNDER_VOLTAGE | REGULATOR_EVENT_OVER_CURRENT |
+		     REGULATOR_EVENT_REGULATION_OUT | REGULATOR_EVENT_FAIL |
+		     REGULATOR_EVENT_OVER_TEMP | REGULATOR_EVENT_WARN_MASK |
+		     REGULATOR_EVENT_FORCE_DISABLE | REGULATOR_EVENT_ABORT_DISABLE |
+		     REGULATOR_EVENT_ABORT_VOLTAGE_CHANGE)) {
+		vermeer_ufs_reset_locked(dev, host, false);
+		return;
+	}
+
+	if (!vcc || !(event & (REGULATOR_EVENT_PRE_DISABLE | REGULATOR_EVENT_DISABLE |
+			       REGULATOR_EVENT_ENABLE)))
+		return;
+
+	if (!host->vermeer_vcc_owner || host->vermeer_vcc_owner != task_pid_nr(current)) {
+		vermeer_ufs_reset_locked(dev, host, false);
+		return;
+	}
+
+	/* Revoke before a new disable can race a delayed sense completion. */
+	if (event == REGULATOR_EVENT_PRE_DISABLE && host->vermeer_ufs_pm_stage == POR_SUSPENDING)
+		host->vermeer_ufs_pm_stage = POR_VCC_DISABLING;
+	else if (event == REGULATOR_EVENT_DISABLE &&
+		 host->vermeer_ufs_pm_stage == POR_VCC_DISABLING)
+		host->vermeer_ufs_pm_stage = POR_VCC_OFF;
+	else if (event == REGULATOR_EVENT_ENABLE && host->vermeer_ufs_pm_stage == POR_VCC_OFF)
+		host->vermeer_ufs_pm_stage = POR_VCC_RESTORED;
+	else
+		vermeer_ufs_reset_locked(dev, host, false);
+}
+
+static bool por_expired(u64 stamp)
+{
+	return ktime_get_boottime_ns() - stamp >= 5ULL * NSEC_PER_SEC;
+}
+
+static void vermeer_por_start(void *unused, struct scsi_cmnd *cmd)
+{
+	struct scsi_device *sdev = cmd->device;
+	u64 cookie = READ_ONCE(sdev->vermeer_por_cookie);
+
+	/* Coarse time suffices for cleanup. Matching checks the exact deadline. */
+	if (unlikely(cookie) && ktime_get_coarse_boottime_ns() >=
+	    (cookie & POR_STAMP_MASK) + 5ULL * NSEC_PER_SEC) {
+		cmpxchg(&sdev->vermeer_por_cookie, cookie, 0);
+		cookie = 0;
+	}
+	/* Reused tags and retries must never inherit a previous match. */
+	WRITE_ONCE(cmd->vermeer_por_cookie, cookie & ~POR_MATCHED);
+}
+
+/* Never invalidate a later resume from a delayed completion or timeout. */
+static void vermeer_por_revoke(void *unused, struct scsi_cmnd *cmd)
+{
+	u64 *state = &cmd->device->vermeer_por_cookie;
+	u64 stamp = READ_ONCE(cmd->vermeer_por_cookie) & POR_STAMP_MASK;
+	u64 old = READ_ONCE(*state);
+
+	while (stamp && (old & POR_STAMP_MASK) == stamp)
+		if (try_cmpxchg(state, &old, 0))
+			break;
+}
+
+static bool por_candidate(struct scsi_cmnd *cmd)
+{
+	struct scsi_sense_hdr sense;
+
+	return cmd->result == SAM_STAT_CHECK_CONDITION &&
+	       cmd->submitter == SUBMITTED_BY_BLOCK_LAYER &&
+	       !blk_rq_is_passthrough(scsi_cmd_to_rq(cmd)) &&
+	       scsi_command_normalize_sense(cmd, &sense) &&
+	       !scsi_sense_is_deferred(&sense) && sense.sense_key == UNIT_ATTENTION &&
+	       sense.asc == 0x29 && sense.ascq == 0x01;
+}
+
+static void vermeer_por_done(void *unused, struct scsi_cmnd *cmd)
+{
+	struct scsi_device *sdev = cmd->device;
+	u64 cookie = READ_ONCE(cmd->vermeer_por_cookie);
+	u64 stamp = cookie & POR_STAMP_MASK;
+	u64 closed = stamp | POR_CLOSED;
+	u64 matched = closed | POR_MATCHED;
+
+	if (!cookie)
+		return;
+
+	if (cookie == stamp && READ_ONCE(sdev->vermeer_por_cookie) == stamp)
+		cmpxchg(&sdev->vermeer_por_cookie, stamp, closed);
+	if (!cmd->result)
+		return;
+
+	/* Conflicting sense or more than one reset makes attribution unsafe. */
+	if (cookie != stamp || !por_candidate(cmd) || por_expired(stamp) ||
+	    scsi_host_in_recovery(sdev->host)) {
+		vermeer_por_revoke(NULL, cmd);
+		return;
+	}
+	if (cmpxchg(&sdev->vermeer_por_cookie, closed, matched) == closed)
+		WRITE_ONCE(cmd->vermeer_por_cookie, matched);
+	else
+		vermeer_por_revoke(NULL, cmd);
+}
+
+bool vermeer_ufs_expected_por(struct scsi_cmnd *cmd, u8 ascq, bool deferred)
+{
+	struct scsi_device *sdev = cmd->device;
+	u64 cookie = READ_ONCE(cmd->vermeer_por_cookie);
+	unsigned long flags;
+	bool expected;
+
+	if (!(cookie & POR_MATCHED))
+		return false;
+
+	/*
+	 * Serialize with UFS error reporting and reset publication. Never
+	 * wait for a host lock from a completion or error handling path.
+	 */
+	if (!spin_trylock_irqsave(sdev->host->host_lock, flags)) {
+		cmpxchg(&sdev->vermeer_por_cookie, cookie, 0);
+		return false;
+	}
+	expected = cmpxchg(&sdev->vermeer_por_cookie, cookie, 0) == cookie &&
+		   !deferred && ascq == 0x01 && sdev->expecting_cc_ua &&
+		   cmd->submitter == SUBMITTED_BY_BLOCK_LAYER &&
+		   cmd->result == SAM_STAT_CHECK_CONDITION &&
+		   !scsi_host_in_recovery(sdev->host) && !por_expired(cookie & POR_STAMP_MASK);
+	spin_unlock_irqrestore(sdev->host->host_lock, flags);
+	return expected;
+}
+
+static int __init vermeer_por_init(void)
+{
+	int ret;
+
+	if (!of_machine_is_compatible("xiaomi,vermeer"))
+		return 0;
+
+	ret = register_trace_scsi_dispatch_cmd_start(vermeer_por_start, NULL);
+	if (ret)
+		return ret;
+	ret = register_trace_scsi_dispatch_cmd_done(vermeer_por_done, NULL);
+	if (ret)
+		goto unregister_start;
+	ret = register_trace_scsi_dispatch_cmd_timeout(vermeer_por_revoke, NULL);
+	if (ret)
+		goto unregister_done;
+	por_tracking = true;
+	return 0;
+
+unregister_done:
+	unregister_trace_scsi_dispatch_cmd_done(vermeer_por_done, NULL);
+unregister_start:
+	unregister_trace_scsi_dispatch_cmd_start(vermeer_por_start, NULL);
+	return ret;
+}
+subsys_initcall(vermeer_por_init);
+
+struct por_rail_watch {
+	struct notifier_block nb;
+	struct ufs_hba *hba;
+	bool vcc;
+};
+
+static int por_rail_notify(struct notifier_block *nb, unsigned long event, void *data)
+{
+	struct por_rail_watch *watch = container_of(nb, struct por_rail_watch, nb);
+	struct ufs_hba *hba = watch->hba;
+
+	/* Regulator core holds its own locks. Do not query a regulator here. */
+	guard(spinlock_irqsave)(hba->host->host_lock);
+	por_rail_event_locked(hba->dev, hba->host, watch->vcc, event);
+	return NOTIFY_DONE;
+}
+
+void vermeer_ufs_watch_rails(struct ufs_hba *hba)
+{
+	struct ufs_vreg_info *info = &hba->vreg_info;
+	struct ufs_vreg *rails[] = { info->vcc, info->vccq, info->vdd_hba };
+	struct por_rail_watch *watch;
+	int i;
+
+	if (!of_machine_is_compatible("xiaomi,vermeer") ||
+	    !of_device_is_compatible(hba->dev->of_node, "qcom,sm8550-ufshc"))
+		return;
+
+	/* Devres unregisters the callbacks before releasing regulators and host. */
+	watch = devm_kcalloc(hba->dev, ARRAY_SIZE(rails), sizeof(*watch), GFP_KERNEL);
+	if (!watch)
+		return;
+	for (i = 0; i < ARRAY_SIZE(rails); i++) {
+		if (!rails[i] || !rails[i]->reg)
+			goto unwind;
+		watch[i].hba = hba;
+		watch[i].vcc = rails[i] == info->vcc;
+		watch[i].nb.notifier_call = por_rail_notify;
+		if (devm_regulator_register_notifier(rails[i]->reg, &watch[i].nb))
+			goto unwind;
+	}
+
+	scoped_guard(spinlock_irqsave, hba->host->host_lock)
+		hba->host->vermeer_ufs_pm_stage = POR_IDLE;
+	return;
+
+unwind:
+	while (i--)
+		devm_regulator_unregister_notifier(rails[i]->reg, &watch[i].nb);
+	dev_warn(hba->dev, "UFS rail monitoring unavailable, keeping reset notifications\n");
+}
+
+#endif
+
 static bool vermeer_recovery __ro_after_init;
 static bool vermeer_android_ready __read_mostly;
 

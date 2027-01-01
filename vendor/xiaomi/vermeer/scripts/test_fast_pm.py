@@ -1648,6 +1648,317 @@ int main(void) {
 }
 """)
 
+    def test_ufs_resume_reset_publication(self):
+        src = (ROOT / 'drivers/ufs/core/ufshcd.c').read_text()
+        fn = src[src.rindex('static int ufshcd_reset_and_restore('):]
+        self.execute(r"""
+typedef uint32_t u32;
+enum { UFSHCD_STATE_RESET, UFSHCD_STATE_OPERATIONAL, UFSHCD_STATE_ERROR,
+       UFSHCD_STATE_EH_SCHEDULED_NON_FATAL };
+struct ufs_hba {
+    u32 saved_err, saved_uic_err;
+    bool force_reset, eh, active, powered, linked;
+    int ufshcd_state;
+};
+static int locked, attempts, published, reported, fault;
+#define MAX_HOST_RESET_RETRIES 3
+#define spin_lock_irqsave(l,f) do { assert(!locked); locked=1; (f)=0; } while (0)
+#define spin_unlock_irqrestore(l,f) do { assert(locked && !(f)); locked=0; } while (0)
+#define ufshcd_eh_in_progress(h) ((h)->eh)
+#define ufshcd_is_link_off(h) (!(h)->linked)
+#define ufshcd_is_ufs_dev_poweroff(h) (!(h)->powered)
+#define ufshcd_is_link_active(h) ((h)->active)
+#define ufshcd_is_ufs_dev_active(h) ((h)->active)
+#define ufshcd_device_reset(h,pm) (fault==1 ? -EIO : 0)
+#define scsi_report_bus_reset(h,c) do { assert(locked); reported++; } while (0)
+#define vermeer_ufs_reset_locked(d,h,b) do { assert(locked && reported && (b)); published++; } while (0)
+static int ufshcd_host_reset_and_restore(struct ufs_hba *h)
+{
+    assert(!locked);
+    attempts++;
+    if ((fault==2 && attempts==1) || fault==3)
+        return -EIO;
+    h->active=fault!=4;
+    h->ufshcd_state=UFSHCD_STATE_OPERATIONAL;
+    if (fault==5)
+        h->saved_uic_err=1;
+    return 0;
+}
+""" + fn[:fn.index('\n}')+2] + r"""
+int main(void)
+{
+    for (fault=0; fault<=12; fault++) {
+        struct ufs_hba h={.force_reset=fault==6, .eh=fault==7, .saved_err=fault==8,
+            .powered=fault==10, .linked=fault==11,
+            .ufshcd_state=fault==12 ? UFSHCD_STATE_EH_SCHEDULED_NON_FATAL : UFSHCD_STATE_OPERATIONAL};
+        attempts=published=reported=0;
+        assert(ufshcd_reset_and_restore(&h,fault!=9)==(fault==3 ? -EIO : 0));
+        assert(!locked && reported==1 && published==(fault==0));
+    }
+    return 0;
+}
+""")
+
+    def test_ufs_recovery_revokes_before_reset(self):
+        src = (ROOT / 'drivers/ufs/core/ufshcd.c').read_text()
+        for name, action in (
+                ('ufshcd_link_recovery', 'ufshcd_device_reset(hba, false)'),
+                ('ufshcd_schedule_eh_work', 'queue_work('),
+                ('ufshcd_eh_device_reset_handler', 'ufshcd_issue_tm_cmd(')):
+            with self.subTest(name=name):
+                fn = src[src.rindex(' ' + name + '(struct '):].split('\n}', 1)[0]
+                self.assertLess(fn.index('vermeer_ufs_reset_locked('), fn.index(action))
+                self.assertIn('false);', fn[:fn.index(action)])
+
+    def test_ufs_rail_failures(self):
+        src = (ROOT / 'drivers/ufs/core/ufshcd.c').read_text()
+        low = src[src.index('static void ufshcd_vreg_set_lpm(struct ufs_hba *hba)\n{'):]
+        host = src[src.index('static void ufshcd_hba_vreg_set_lpm(struct ufs_hba *hba)\n{'):]
+        self.execute(r"""
+struct rail { bool always_on; };
+struct ufs_hba {
+    struct { struct rail *vcc; } vreg_info;
+    struct { bool is_lu_power_on_wp; } dev_info;
+    int dev_quirks;
+};
+static int fault, calls, revoked;
+static int rail(int n) { calls = calls * 10 + n; return fault == n ? -EIO : 0; }
+#define ufshcd_is_link_active(h) false
+#define ufshcd_is_link_off(h) true
+#define ufshcd_is_link_hibern8(h) false
+#define ufshcd_can_aggressive_pc(h) false
+#define ufshcd_is_ufs_dev_active(h) false
+#define ufshcd_is_ufs_dev_poweroff(h) true
+#define UFS_DEVICE_QUIRK_DELAY_BEFORE_LPM 1
+#define usleep_range(a,b) ((void)0)
+#define ufshcd_setup_vreg(h,on) rail(1)
+#define ufshcd_toggle_vreg(d,r,on) rail(2)
+#define ufshcd_config_vreg_lpm(h,r) rail(calls == 2 ? 3 : 4)
+#define ufshcd_setup_hba_vreg(h,on) rail((on) ? 6 : 5)
+#define ufshcd_invalidate_pm_reset(h) ((void)(h),revoked++)
+""" + low[:low.index('\n}')+2] + host[:host.index('static int __ufshcd_wl_suspend')] + r"""
+int main(void)
+{
+    struct ufs_hba h={0};
+    for (fault=0; fault<=6; fault++) {
+        calls=revoked=0;
+        h.dev_info.is_lu_power_on_wp=fault>=2 && fault<=4;
+        ufshcd_vreg_set_lpm(&h);
+        ufshcd_hba_vreg_set_lpm(&h);
+        ufshcd_hba_vreg_set_hpm(&h);
+        assert(calls==(h.dev_info.is_lu_power_on_wp ? 23456 : 156));
+        assert(revoked==(fault!=0));
+    }
+    return 0;
+}
+""")
+
+    def test_ufs_pm_error_window(self):
+        src = (ROOT / 'drivers/ufs/core/ufshcd.c').read_text()
+        for name, action in (
+                ('ufshcd_device_reset', 'ufshcd_vops_device_reset('),
+                ('ufshcd_link_startup', 'UFS_EVT_LINK_STARTUP_FAIL,'),
+                ('__ufshcd_wl_suspend', 'UFS_EVT_WL_SUSP_ERR,'),
+                ('__ufshcd_wl_resume', 'UFS_EVT_WL_RES_ERR,'),
+                ('ufshcd_suspend', 'UFS_EVT_SUSPEND_ERR,'),
+                ('ufshcd_resume', 'UFS_EVT_RESUME_ERR,')):
+            with self.subTest(name=name):
+                fn = src[src.rindex('static int ' + name + '('):].split('\n}', 1)[0]
+                self.assertLess(fn.index('ufshcd_invalidate_pm_reset(hba);'), fn.index(action))
+        uic = src[src.index('static irqreturn_t ufshcd_update_uic_error('):].split('\n}', 1)[0]
+        revoke = 'vermeer_ufs_reset_locked(hba->dev, hba->host, false);'
+        self.assertIn(revoke, uic.split('UIC_PHY_ADAPTER_LAYER_LANE_ERR_MASK')[1].split('}')[0])
+        self.assertIn(revoke, uic.split('UFS_EVT_DL_ERR,')[1].split('PA_INIT)')[0])
+        self.assertNotIn(revoke, uic.split('UIC_DME_QOS_MASK')[1])
+        self.assertNotIn(revoke, uic.split('UIC_PHY_ADAPTER_LAYER_GENERIC_ERROR')[1]
+                         .split('REG_UIC_ERROR_CODE_DATA_LINK_LAYER')[0])
+
+    def test_ufs_resume_reset_notification(self):
+        src = (ROOT / 'drivers/platform/xiaomi/vermeer/storage.c').read_text()
+        policy = src[src.index('#define POR_CLOSED'):src.index('static int __init vermeer_por_init')]
+        error = (ROOT / 'drivers/scsi/scsi_error.c').read_text()
+        reset = error[error.index('static void __scsi_report_device_reset('):]
+        self.execute(r"""
+#define CONFIG_XIAOMI_VERMEER 1
+#define CONFIG_SCSI_UFSHCD 1
+typedef uint64_t u64;
+typedef uint8_t u8;
+#define __ro_after_init
+#define BIT_ULL(n) (1ULL << (n))
+#define TYPE_DISK 0
+#define SAM_STAT_CHECK_CONDITION 2
+#define SUBMITTED_BY_BLOCK_LAYER 0
+#define UNIT_ATTENTION 6
+#define NSEC_PER_SEC 1000000000ULL
+#define WRITE_ONCE(x,v) ((x)=(v))
+#define unlikely(x) (x)
+#define try_cmpxchg(p,o,n) __atomic_compare_exchange_n(p,o,n,0,__ATOMIC_SEQ_CST,__ATOMIC_SEQ_CST)
+#define cmpxchg(p,o,n) ({ u64 prev=(o); try_cmpxchg(p,&prev,n); prev; })
+#define lockdep_assert_held(l) ((void)0)
+#define __shost_for_each_device(s,h) for (s=(h)->disks; s<(h)->disks+3; ++s)
+struct device { bool of_node; };
+struct scsi_device {
+    struct Scsi_Host *host;
+    int type, silence_suspend, expecting_cc_ua, was_reset;
+    u64 vermeer_por_cookie;
+};
+struct scsi_sense_hdr { int sense_key, asc, ascq, deferred; };
+struct scsi_cmnd {
+    struct scsi_device *device;
+    int submitter, result, raw;
+    u64 vermeer_por_cookie;
+    struct scsi_sense_hdr sense;
+};
+typedef uint32_t u32;
+struct Scsi_Host { bool recovery; u32 vermeer_ufs_pm_stage; int vermeer_vcc_owner;
+                   struct scsi_device disks[3]; };
+struct ufs_hba { struct Scsi_Host *host; struct device *dev; };
+static int actor=1;
+#define task_pid_nr(t) actor
+#define guard(type) (void)
+#define host_lock recovery
+static u64 now;
+static bool busy, held;
+#define spin_trylock_irqsave(l,f) ((f)=0, held=!busy)
+#define spin_unlock_irqrestore(l,f) do { assert(held && !(f)); held=false; } while (0)
+#define ktime_get_coarse_boottime_ns() (now / 1000 * 1000)
+#define of_device_is_compatible(n,s) (n)
+#define scsi_host_in_recovery(h) ((h)->recovery)
+#define ktime_get_boottime_ns() now
+#define scsi_cmd_to_rq(c) (c)
+#define blk_rq_is_passthrough(c) ((c)->raw)
+#define scsi_command_normalize_sense(c,s) (*(s)=(c)->sense,true)
+#define scsi_sense_is_deferred(s) ((s)->deferred)
+""" + (ROOT / 'include/uapi/regulator/regulator.h').read_text() + policy + reset[:reset.index('\n}')+2] + r"""
+#define START(c) vermeer_por_start(NULL,&(c))
+#define DONE(c) vermeer_por_done(NULL,&(c))
+#define MATCH(c) vermeer_ufs_expected_por(&(c),1,false)
+#define SUSPEND(ok) vermeer_ufs_suspend_locked(&dev,&host,(ok))
+#define RESUME() vermeer_ufs_reset_locked(&dev,&host,true)
+#define RAIL(v,e) por_rail_event_locked(&dev,&host,(v),(e))
+#define PRE() RAIL(true,REGULATOR_EVENT_PRE_DISABLE)
+#define BEGIN(on) vermeer_ufs_vcc_begin(&hba,on)
+#define END(on) vermeer_ufs_vcc_end(&hba,on)
+#define DROP() do { PRE(); RAIL(true,REGULATOR_EVENT_DISABLE); } while (0)
+#define OFF() do { BEGIN(false); DROP(); END(false); } while (0)
+#define ON() do { BEGIN(true); RAIL(true,REGULATOR_EVENT_ENABLE); END(true); } while (0)
+#define RESET() do { now++; SUSPEND(true); OFF(); ON(); RESUME(); } while (0)
+int main(void)
+{
+    struct device dev={true};
+    struct Scsi_Host host={0};
+    struct ufs_hba hba={&host,&dev};
+    struct scsi_device *d=host.disks;
+    struct scsi_cmnd ua={.device=d,.result=2,.sense={6,0x29,1,0}};
+    struct scsi_cmnd good={.device=d}, a, b;
+    for (int i=0; i<3; i++) {
+        d[i].host=&host;
+        d[i].silence_suspend=1;
+        __scsi_report_device_reset(d+i,NULL);
+    }
+    d[2].type=30;
+    RESET();
+    assert(!d->vermeer_por_cookie);
+    por_tracking=true;
+    RESET(); assert(!d->vermeer_por_cookie);
+    host.vermeer_ufs_pm_stage=POR_IDLE;
+    /* A different consumer cannot supply missing events on a shared rail. */
+    SUSPEND(true); BEGIN(false); END(false); DROP(); ON(); RESUME();
+    assert(!d->vermeer_por_cookie);
+    SUSPEND(true); BEGIN(false); actor=2; DROP(); actor=1; END(false);
+    ON(); RESUME(); assert(!d->vermeer_por_cookie);
+    SUSPEND(true); OFF(); BEGIN(true); END(true); RAIL(true,REGULATOR_EVENT_ENABLE);
+    RESUME(); assert(!d->vermeer_por_cookie);
+    SUSPEND(true); OFF(); BEGIN(true); actor=2; RAIL(true,REGULATOR_EVENT_ENABLE);
+    actor=1; END(true); RESUME(); assert(!d->vermeer_por_cookie);
+    SUSPEND(true); OFF(); actor=2; ON(); actor=1; RESUME();
+    assert(d->vermeer_por_cookie && !host.vermeer_vcc_owner);
+    SUSPEND(true); BEGIN(false); PRE(); RAIL(false,REGULATOR_EVENT_FAIL);
+    RAIL(true,REGULATOR_EVENT_DISABLE); END(false); ON(); RESUME();
+    assert(!d->vermeer_por_cookie && !host.vermeer_vcc_owner);
+    SUSPEND(true); RESUME(); assert(!d->vermeer_por_cookie);
+    SUSPEND(true); ON(); OFF(); ON(); RESUME(); assert(!d->vermeer_por_cookie);
+    SUSPEND(true); OFF(); OFF(); ON(); RESUME(); assert(!d->vermeer_por_cookie);
+    SUSPEND(true); OFF(); RAIL(false,REGULATOR_EVENT_UNDER_VOLTAGE);
+    ON(); RESUME(); assert(!d->vermeer_por_cookie);
+    SUSPEND(true); RAIL(true,REGULATOR_EVENT_FORCE_DISABLE|REGULATOR_EVENT_DISABLE);
+    ON(); RESUME(); assert(!d->vermeer_por_cookie);
+    SUSPEND(true); OFF(); RAIL(false,REGULATOR_EVENT_DISABLE);
+    RAIL(false,REGULATOR_EVENT_ENABLE); ON(); RESUME(); assert(d->vermeer_por_cookie);
+    RAIL(false,REGULATOR_EVENT_FAIL); assert(!d->vermeer_por_cookie);
+    RESET(); a=ua; START(a); DONE(a);
+    RAIL(false,REGULATOR_EVENT_UNDER_VOLTAGE_WARN); assert(!MATCH(a));
+    RESET(); PRE(); assert(!d->vermeer_por_cookie);
+    SUSPEND(true); BEGIN(false); PRE(); RAIL(true,REGULATOR_EVENT_ABORT_DISABLE); END(false);
+    OFF(); ON(); RESUME(); assert(!d->vermeer_por_cookie);
+    SUSPEND(true); RAIL(true,REGULATOR_EVENT_DISABLE); ON(); RESUME();
+    assert(!d->vermeer_por_cookie);
+    now++;
+    RESUME(); assert(!d->vermeer_por_cookie);
+    SUSPEND(false); RESUME(); assert(!d->vermeer_por_cookie);
+    SUSPEND(true); vermeer_ufs_reset_locked(&dev,&host,false);
+    RESUME(); assert(!d->vermeer_por_cookie);
+    RESET(); assert(d->vermeer_por_cookie);
+    RESUME(); assert(!d->vermeer_por_cookie);
+    for (int i=0; i<14; i++) {
+        a=ua;
+        host.recovery=false;
+        d->expecting_cc_ua=1;
+        RESET();
+        assert(!d[2].vermeer_por_cookie);
+        START(a);
+        switch (i) {
+        case 0: now+=2*NSEC_PER_SEC; break;
+        case 1: __scsi_report_device_reset(d,NULL); break;
+        case 2: now+=5*NSEC_PER_SEC; break;
+        case 3: host.recovery=true; break;
+        case 4: d->expecting_cc_ua=0; break;
+        case 5: vermeer_por_revoke(NULL,&a); break;
+        case 6: vermeer_ufs_reset_locked(&dev,&host,false); break;
+        case 7: a.submitter=1; break;
+        case 8: a.result=0; break;
+        case 9: a.raw=1; break;
+        case 10: a.sense.ascq=3; break;
+        case 11: a.sense.deferred=1; break;
+        case 12: a.sense.asc=0x28; break;
+        case 13: a.sense.sense_key=4; break;
+        }
+        DONE(a);
+        assert(MATCH(a)==(i==0));
+        assert(!MATCH(a));
+    }
+    /* A GOOD response can pass the UA before or after scsi_done(). */
+    for (int order=0;order<2;order++) {
+        RESET(); a=ua; START(a); START(good);
+        if (order) DONE(good);
+        DONE(a);
+        if (!order) DONE(good);
+        assert(MATCH(a) && !MATCH(good) && !MATCH(a));
+    }
+    /* A later dispatch cannot claim an earlier batch, even on tag reuse. */
+    RESET(); START(good); DONE(good); START(a); DONE(a); assert(!MATCH(a));
+    RESET(); START(a); DONE(a); START(a); DONE(a); assert(!MATCH(a));
+    /* Old completions, timeouts and delayed sense must not consume a new reset. */
+    RESET(); START(a); RESET(); b=ua; START(b);
+    DONE(a); vermeer_por_revoke(NULL,&a); DONE(b);
+    assert(!MATCH(a) && MATCH(b));
+    RESET(); START(a); DONE(a); RESET(); START(b); DONE(b);
+    assert(!MATCH(a) && MATCH(b));
+    RESET(); START(a); DONE(a); __scsi_report_device_reset(d,NULL); assert(!MATCH(a));
+    RESET(); START(a); START(b); DONE(a); DONE(b); assert(!MATCH(a) && !MATCH(b));
+    RESET(); START(a); DONE(a); now+=5*NSEC_PER_SEC; assert(!MATCH(a));
+    RESET(); START(a); DONE(a); busy=true; assert(!MATCH(a));
+    busy=false; assert(!MATCH(a) && !held && !d->vermeer_por_cookie);
+    RESET(); START(a); DONE(a); vermeer_ufs_reset_locked(&dev,&host,false);
+    assert(!MATCH(a) && !held && !d[1].vermeer_por_cookie);
+    RESET(); START(a); DONE(a); host.recovery=true; assert(!MATCH(a));
+    host.recovery=false;
+    RESET(); b.device=d+1; START(a); START(b); DONE(b); DONE(a);
+    assert(MATCH(a) && MATCH(b));
+    return 0;
+}
+""")
+
     def test_vermeer_timerfd_resume(self):
         src = (ROOT / 'fs/timerfd.c').read_text()
         board = (ROOT / 'drivers/platform/xiaomi/vermeer/suspend.c').read_text()
