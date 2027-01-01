@@ -17,6 +17,155 @@ def functions(name, start, end):
 
 
 class ServiceTests(unittest.TestCase):
+    def test_dwc3_system_sleep_irq_order(self):
+        usb = ROOT / 'drivers/usb/dwc3'
+        core = (usb / 'core.c').read_text()
+        def device_path(source, name):
+            body = source.split('static int ' + name + '(', 1)[1]
+            return body.split('case DWC3_GCTL_PRTCAP_DEVICE:', 1)[1].split(
+                'case DWC3_GCTL_PRTCAP_HOST:', 1)[0]
+
+        suspend = device_path(core, 'dwc3_suspend_common')
+        resume = device_path(core, 'dwc3_resume_common')
+        guard = suspend.split('disable_irq(dwc->irq_gadget)', 1)[0]
+        for token in ('dwc3_gadget_suspend(dwc)', 'CONFIG_XIAOMI_VERMEER',
+                      '!PMSG_IS_AUTO(msg)', 'dwc->gadget_driver', 'xiaomi,vermeer',
+                      'qcom,sm8550-dwc3', 'DWC3_EVENT_IRQ_MASKED'):
+            self.assertIn(token, guard)
+        self.assertLess(suspend.index('disable_irq('), suspend.index('dwc3_core_exit('))
+        self.assertIn('synchronize_irq(dwc->irq_gadget)', suspend)
+        order = [resume.index(token) for token in (
+            'dwc3_core_init_for_resume(', 'return ret;', 'dwc3_set_prtcap(',
+            'flags &= ~DWC3_EVENT_IRQ_MASKED', 'enable_irq(', 'dwc3_gadget_resume(')]
+        self.assertEqual(order, sorted(order))
+        gadget = (usb / 'gadget.c').read_text()
+        self.assertLess(gadget.index('free_irq(dwc->irq_gadget'),
+                        gadget.index('flags &= ~DWC3_EVENT_IRQ_MASKED'))
+
+    def test_dwc3_role_resume_failure(self):
+        usb = ROOT / 'drivers/usb/dwc3'
+        glue = (usb / 'dwc3-qcom.c').read_text()
+        resume = glue.split('static int dwc3_qcom_pm_resume(', 1)[1].split('\n}', 1)[0]
+        suspend = glue.split('static int dwc3_qcom_pm_suspend(', 1)[1].split('\n}', 1)[0]
+        order = [suspend.index(token) for token in (
+            'enable_irq_wake(', 'pm_runtime_resume_and_get(dev)', 'pm_runtime_put_noidle(dev)',
+            'dwc3_qcom_block_role(qcom, true)', 'dwc3_pm_suspend(', 'dwc3_qcom_suspend(')]
+        self.assertEqual(order, sorted(order))
+        order = [resume.index(token) for token in (
+            '__pm_runtime_disable(dev, false)', 'dwc3_qcom_restore(qcom, wakeup, true, peripheral)',
+            'WRITE_ONCE(qcom->resume_retry, !!ret)',
+            'pm_runtime_set_suspended(dev)', 'pm_runtime_enable(dev)',
+            'dwc3_qcom_block_role(qcom, false)')]
+        self.assertEqual(order, sorted(order))
+        prepare = glue.split('static int dwc3_qcom_prepare(', 1)[1].split('\n}', 1)[0]
+        order = [prepare.index(token) for token in (
+            'pm_runtime_barrier(dev)', 'pm_runtime_suspended(dev)',
+            'dev->power.runtime_error', 'pm_runtime_set_suspended(dev)', 'dwc3_pm_prepare(dwc)')]
+        self.assertEqual(order, sorted(order))
+        core = (usb / 'core.c').read_text().split('static void __dwc3_set_mode(', 1)[1]
+        self.assertLess(core.index('pm_runtime_put_noidle('), core.index('dwc3_otg_update('))
+
+    def test_vermeer_dwc3_resume(self):
+        src = (ROOT / 'drivers/usb/dwc3/dwc3-qcom.c').read_text()
+        code = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <string.h>
+#define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
+#include <errno.h>
+#define DWC3_GCTL_PRTCAP_DEVICE 2
+#define USB_ROLE_DEVICE 2
+struct clk_bulk_data { const char *id; };
+struct dwc3_qcom {
+    bool vermeer, pm_suspended, is_suspended, ignore_pipe_clk;
+    bool role_blocked, role_pending;
+    int pending_role, current_role, num_ports, num_clocks;
+    struct { int current_dr_role; } dwc;
+    struct clk_bulk_data *clks;
+};
+enum usb_role { NONE, HOST, DEVICE };
+static char events[64], fail;
+static int step(char c) {
+    events[strlen(events)] = c;
+    return c == fail ? -5 : 0;
+}
+static int core_ret, attempts;
+static int resume_core(void) {
+    attempts++;
+    return attempts == 1 ? core_ret : 0;
+}
+#define dwc3_pm_resume(d) resume_core()
+#define dwc3_runtime_resume(d) resume_core()
+#define dev_warn_ratelimited(...) ((void)0)
+#define dwc3_qcom_is_host(q) ((q)->dwc.current_dr_role == HOST)
+#define dwc3_qcom_disable_interrupts(q) step('d')
+#define dwc3_qcom_enable_interrupts(q) step('e')
+#define dwc3_qcom_interconnect_enable(q) step('I')
+#define dwc3_qcom_interconnect_disable(q) step('i')
+#define reset_control_assert(r) step('A')
+#define usleep_range(lo,hi) assert(lo >= 1000 && hi >= lo)
+#define reset_control_deassert(r) step('R')
+#define clk_bulk_prepare_enable(n,c) step('C')
+#define dwc3_qcom_select_utmi_clk(q) step('U')
+#define dwc3_qcom_vbus_override_enable(q,on) step((on) ? 'V' : 'v')
+#define dwc3_qcom_setbits(...) step('S')
+#define dev_warn(...) assert(0)
+#define mutex_lock(l) ((void)0)
+#define mutex_unlock(l) ((void)0)
+#define lockdep_assert_held(l) ((void)0)
+'''
+        for name in ('vermeer_order_clocks', 'resume', 'restore', 'block_role', 'defer_role'):
+            index = src.index(' dwc3_qcom_' + name + '(')
+            code += src[src.rindex('\nstatic ', 0, index):src.index('\n}', index)+2]
+        code += r'''
+int main(void) {
+    struct clk_bulk_data clocks[] = {
+        {"cfg_noc"}, {"core"}, {"iface"}, {"sleep"}, {"mock_utmi"}, {"xo"}
+    };
+    struct dwc3_qcom q = {.vermeer=true, .pm_suspended=true, .dwc={DEVICE},
+        .num_ports=1, .ignore_pipe_clk=true, .current_role=DEVICE,
+        .clks=clocks, .num_clocks=6};
+    dwc3_qcom_vermeer_order_clocks(&q);
+    const char *expected[] = {"xo","sleep","cfg_noc","core","mock_utmi","iface"};
+    for (int i=0; i<6; i++) assert(!strcmp(clocks[i].id, expected[i]));
+    const char *logs[] = {"I","IAi","IARi","IARCi","IARCUVS","ICUVS","dICUS","ICUVS"};
+    for (int i=0; i<8; i++) {
+        memset(events, 0, sizeof(events));
+        fail = i < 4 ? "IARC"[i] : 0;
+        q.is_suspended = true;
+        q.pm_suspended = i != 5;
+        q.vermeer = i != 7;
+        q.current_role = q.dwc.current_dr_role = i == 6 ? HOST : DEVICE;
+        assert(dwc3_qcom_resume(&q, true) == (fail ? -5 : 0));
+        assert(q.is_suspended == !!fail);
+        assert(!strcmp(events, logs[i]));
+    }
+    memset(events, 0, sizeof(events));
+    q.vermeer = true;
+    q.pm_suspended = q.is_suspended = true;
+    core_ret = -ETIMEDOUT;
+    assert(!dwc3_qcom_restore(&q, false, true, true));
+    assert(attempts == 2 && !strcmp(events,"IARCUVS"));
+    attempts=0;
+    assert(dwc3_qcom_restore(&q,false,false,false)==-ETIMEDOUT && attempts==1);
+    attempts=0;
+    core_ret=-EINVAL;
+    assert(dwc3_qcom_restore(&q,false,true,true)==-EINVAL && attempts==1);
+    memset(events, 0, sizeof(events));
+    dwc3_qcom_block_role(&q, true);
+    assert(dwc3_qcom_defer_role(&q, HOST));
+    assert(dwc3_qcom_defer_role(&q, DEVICE));
+    assert(!events[0]);
+    dwc3_qcom_block_role(&q, false);
+    assert(!strcmp(events, "V") && !q.role_pending && !q.role_blocked);
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / 'usb-resume'
+            subprocess.run(['cc', '-Wall', '-Werror', '-x', 'c', '-', '-o', binary],
+                           input=code, text=True, check=True)
+            subprocess.run([binary], check=True)
+
     def test_dwc3_boot_clocks(self):
         src = (ROOT / 'drivers/clk/qcom/gcc-sm8550.c').read_text()
         code = r'''

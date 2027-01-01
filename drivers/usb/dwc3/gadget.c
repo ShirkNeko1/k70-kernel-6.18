@@ -3100,6 +3100,9 @@ static int dwc3_gadget_stop(struct usb_gadget *g)
 	spin_unlock_irqrestore(&dwc->lock, flags);
 
 	free_irq(dwc->irq_gadget, dwc->ev_buf);
+	/* A new binding owns a fresh IRQ after a failed system resume. */
+	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER))
+		dwc->ev_buf->flags &= ~DWC3_EVENT_IRQ_MASKED;
 
 	return 0;
 }

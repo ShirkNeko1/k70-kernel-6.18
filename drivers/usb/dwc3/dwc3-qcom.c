@@ -10,6 +10,7 @@
 #include <linux/irq.h>
 #include <linux/of_clk.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/kernel.h>
 #include <linux/interconnect.h>
 #include <linux/platform_device.h>
@@ -83,6 +84,12 @@ struct dwc3_qcom {
 	u8			num_ports;
 
 	enum usb_dr_mode	mode;
+	bool			vermeer;
+	struct mutex		role_lock;
+	bool			role_blocked;
+	bool			role_pending;
+	bool			resume_retry;
+	enum usb_role		pending_role;
 	bool			ignore_pipe_clk;
 	bool			is_suspended;
 	bool			pm_suspended;
@@ -383,6 +390,35 @@ static int dwc3_qcom_suspend(struct dwc3_qcom *qcom, bool wakeup)
 
 static void dwc3_qcom_select_utmi_clk(struct dwc3_qcom *qcom);
 
+/*
+ * The Vermeer DT names GCC_CFG_NOC_USB3_PRIM_AXI_CLK "cfg_noc" and
+ * GCC_AGGRE_USB3_PRIM_AXI_CLK "iface". These correspond to iface_clk
+ * and bus_aggr_clk in the Kalama downstream driver, respectively.
+ * The interface FSM must run before the master clock and stop after it.
+ * clk_bulk_disable_unprepare() walks the same array in reverse.
+ */
+static void dwc3_qcom_vermeer_order_clocks(struct dwc3_qcom *qcom)
+{
+	static const char * const order[] = {
+		"xo", "sleep", "cfg_noc", "core", "mock_utmi", "iface",
+	};
+	struct clk_bulk_data sorted[ARRAY_SIZE(order)];
+	int i, j;
+
+	if (qcom->num_clocks != ARRAY_SIZE(order))
+		return;
+
+	for (i = 0; i < ARRAY_SIZE(order); i++) {
+		for (j = 0; j < qcom->num_clocks; j++)
+			if (qcom->clks[j].id && !strcmp(qcom->clks[j].id, order[i]))
+				break;
+		if (j == qcom->num_clocks)
+			return;
+		sorted[i] = qcom->clks[j];
+	}
+	memcpy(qcom->clks, sorted, sizeof(sorted));
+}
+
 static int dwc3_qcom_resume(struct dwc3_qcom *qcom, bool wakeup)
 {
 	bool wake_irqs;
@@ -401,12 +437,26 @@ static int dwc3_qcom_resume(struct dwc3_qcom *qcom, bool wakeup)
 	if (ret)
 		goto restore_irqs;
 
-	ret = clk_bulk_prepare_enable(qcom->num_clocks, qcom->clks);
-	if (ret < 0) {
-		if (dwc3_qcom_interconnect_disable(qcom))
-			dev_warn(qcom->dev, "failed to roll back interconnect votes\n");
-		goto restore_irqs;
+	/*
+	 * The glue owns the BCR (ignore_clocks_and_resets). A disconnected
+	 * device has stopped the core and torn down the PHY. Pulse the BCR
+	 * before clocks and QSCRATCH, as in Kalama's power-collapse exit.
+	 * Retained gadget sessions bypass this path. Never reset a live host.
+	 */
+	if (qcom->vermeer && qcom->pm_suspended &&
+	    qcom->dwc.current_dr_role == DWC3_GCTL_PRTCAP_DEVICE) {
+		ret = reset_control_assert(qcom->resets);
+		if (ret)
+			goto disable_icc;
+		usleep_range(1000, 1200);
+		ret = reset_control_deassert(qcom->resets);
+		if (ret)
+			goto disable_icc;
 	}
+
+	ret = clk_bulk_prepare_enable(qcom->num_clocks, qcom->clks);
+	if (ret < 0)
+		goto disable_icc;
 
 	if (qcom->ignore_pipe_clk)
 		dwc3_qcom_select_utmi_clk(qcom);
@@ -424,6 +474,9 @@ static int dwc3_qcom_resume(struct dwc3_qcom *qcom, bool wakeup)
 
 	return 0;
 
+disable_icc:
+	if (dwc3_qcom_interconnect_disable(qcom))
+		dev_warn(qcom->dev, "failed to roll back interconnect votes\n");
 restore_irqs:
 	if (wake_irqs)
 		dwc3_qcom_enable_interrupts(qcom);
@@ -451,6 +504,15 @@ static irqreturn_t qcom_dwc3_resume_irq(int irq, void *data)
 
 static void dwc3_qcom_select_utmi_clk(struct dwc3_qcom *qcom)
 {
+	/* pre_run_stop can follow resume with the PHY already running. */
+	if (qcom->vermeer) {
+		u32 mask = PIPE_UTMI_CLK_SEL | PIPE3_PHYSTATUS_SW;
+		u32 cfg = readl(qcom->qscratch_base + QSCRATCH_GENERAL_CFG);
+
+		if ((cfg & (mask | PIPE_UTMI_CLK_DIS)) == mask)
+			return;
+	}
+
 	/* Configure dwc3 to use UTMI clock as PIPE clock not present */
 	dwc3_qcom_setbits(qcom->qscratch_base, QSCRATCH_GENERAL_CFG,
 			  PIPE_UTMI_CLK_DIS);
@@ -588,25 +650,78 @@ static int dwc3_qcom_setup_irq(struct dwc3_qcom *qcom, struct platform_device *p
 	return 0;
 }
 
+/*
+ * The DRD worker is freezable, but pre_set_role runs synchronously in
+ * the connector callback. Runtime PM alone cannot protect QSCRATCH
+ * across system sleep. Drain that callback before the core stops and
+ * replay only the last requested role after the PHY is ready.
+ */
+static void dwc3_qcom_block_role(struct dwc3_qcom *qcom, bool block)
+{
+	if (!qcom->vermeer)
+		return;
+
+	mutex_lock(&qcom->role_lock);
+	qcom->role_blocked = block;
+	if (!block && qcom->role_pending) {
+		dwc3_qcom_vbus_override_enable(qcom, qcom->pending_role == USB_ROLE_DEVICE);
+		qcom->current_role = qcom->pending_role;
+		qcom->role_pending = false;
+	}
+	mutex_unlock(&qcom->role_lock);
+}
+
+static bool dwc3_qcom_defer_role(struct dwc3_qcom *qcom, enum usb_role role)
+{
+	lockdep_assert_held(&qcom->role_lock);
+	if (!qcom->role_blocked)
+		return false;
+
+	qcom->pending_role = role;
+	qcom->role_pending = true;
+	return true;
+}
+
 static void dwc3_qcom_set_role_notifier(struct dwc3 *dwc, enum usb_role next_role)
 {
 	struct dwc3_qcom *qcom = to_dwc3_qcom(dwc);
+	int ret;
 
-	if (qcom->current_role == next_role)
+	if (qcom->vermeer) {
+		bool deferred;
+
+		mutex_lock(&qcom->role_lock);
+		deferred = dwc3_qcom_defer_role(qcom, next_role);
+		mutex_unlock(&qcom->role_lock);
+		if (deferred)
+			return;
+	} else if (qcom->current_role == next_role) {
 		return;
+	}
 
-	if (pm_runtime_resume_and_get(qcom->dev)) {
+	/* Never hold role_lock across PM callbacks. */
+	ret = pm_runtime_resume_and_get(qcom->dev);
+	if (qcom->vermeer) {
+		mutex_lock(&qcom->role_lock);
+		if (dwc3_qcom_defer_role(qcom, next_role) ||
+		    qcom->current_role == next_role)
+			goto out;
+	}
+	if (ret < 0) {
 		dev_dbg(qcom->dev, "Failed to resume device\n");
-		return;
+		goto out;
 	}
 
 	/* UCSI can go from disconnected directly to host, without a device role. */
 	dwc3_qcom_vbus_override_enable(qcom, next_role == USB_ROLE_DEVICE);
-
-	/* Publish the new role before the runtime PM reference is dropped. */
 	qcom->current_role = next_role;
-	pm_runtime_mark_last_busy(qcom->dev);
-	pm_runtime_put_sync(qcom->dev);
+out:
+	if (qcom->vermeer)
+		mutex_unlock(&qcom->role_lock);
+	if (ret >= 0) {
+		pm_runtime_mark_last_busy(qcom->dev);
+		pm_runtime_put_sync(qcom->dev);
+	}
 }
 
 static void dwc3_qcom_run_stop_notifier(struct dwc3 *dwc, bool is_on)
@@ -662,6 +777,13 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 	if (ret < 0)
 		return dev_err_probe(dev, ret, "failed to get clocks\n");
 	qcom->num_clocks = ret;
+	qcom->vermeer = IS_ENABLED(CONFIG_XIAOMI_VERMEER) &&
+			of_machine_is_compatible("xiaomi,vermeer") &&
+			of_device_is_compatible(dev->of_node, "qcom,sm8550-dwc3");
+	if (qcom->vermeer) {
+		mutex_init(&qcom->role_lock);
+		dwc3_qcom_vermeer_order_clocks(qcom);
+	}
 
 	ret = reset_control_assert(qcom->resets);
 	if (ret) {
@@ -812,17 +934,61 @@ static int dwc3_qcom_pm_suspend(struct device *dev)
 		return 0;
 	}
 
-	ret = dwc3_pm_suspend(&qcom->dwc);
-	if (ret)
-		return ret;
+	/*
+	 * Direct-complete devices skip this callback. Otherwise join any
+	 * runtime resume before stopping the gadget. In particular, an IRQ
+	 * can have queued a resume and taken its own disable depth and PM
+	 * reference. Only dwc3_runtime_resume() balances that pair.
+	 * The PM core holds a usage reference from prepare to complete.
+	 */
+	if (qcom->vermeer && dwc->current_dr_role == DWC3_GCTL_PRTCAP_DEVICE &&
+	    !pm_runtime_active(dev)) {
+		ret = pm_runtime_resume_and_get(dev);
+		if (ret < 0)
+			return ret;
+		pm_runtime_put_noidle(dev);
+	}
 
-	ret = dwc3_qcom_suspend(qcom, wakeup);
-	if (ret)
+	dwc3_qcom_block_role(qcom, true);
+	ret = dwc3_pm_suspend(&qcom->dwc);
+	if (!ret)
+		ret = dwc3_qcom_suspend(qcom, wakeup);
+	if (ret) {
+		dwc3_qcom_block_role(qcom, false);
 		return ret;
+	}
 
 	qcom->pm_suspended = true;
 
 	return 0;
+}
+
+/*
+ * Retry once before publishing a failed resume. A failed runtime callback
+ * sets runtime_error, so a later usage reference alone cannot retry it.
+ * The glue rolls back failed enables and skips already restored clocks.
+ */
+static int dwc3_qcom_restore(struct dwc3_qcom *qcom, bool wakeup, bool system,
+			     bool retry)
+{
+	int ret;
+
+	for (;;) {
+		ret = dwc3_qcom_resume(qcom, wakeup);
+		if (!ret) {
+			if (system)
+				qcom->pm_suspended = false;
+			ret = system ? dwc3_pm_resume(&qcom->dwc) :
+				       dwc3_runtime_resume(&qcom->dwc);
+		}
+		if (!retry || (ret != -ETIMEDOUT && ret != -EAGAIN &&
+			      ret != -EBUSY && ret != -EIO))
+			return ret;
+
+		retry = false;
+		dev_warn_ratelimited(qcom->dev, "retrying peripheral resume: %d\n", ret);
+		usleep_range(2000, 3000);
+	}
 }
 
 static int dwc3_qcom_pm_resume(struct device *dev)
@@ -830,6 +996,7 @@ static int dwc3_qcom_pm_resume(struct device *dev)
 	struct dwc3 *dwc = dev_get_drvdata(dev);
 	struct dwc3_qcom *qcom = to_dwc3_qcom(dwc);
 	bool wakeup = device_may_wakeup(dev);
+	bool peripheral = qcom->vermeer && dwc->current_dr_role == DWC3_GCTL_PRTCAP_DEVICE;
 	int ret;
 
 	/* Also runs on unwind if another device aborts suspend. */
@@ -844,17 +1011,27 @@ static int dwc3_qcom_pm_resume(struct device *dev)
 		return ret;
 	}
 
-	ret = dwc3_qcom_resume(qcom, wakeup);
-	if (ret)
-		return ret;
+	/*
+	 * resume_early has enabled runtime PM. Keep an outer disable depth
+	 * until both the glue and core agree on the outcome. Do not service
+	 * a pending runtime request while the register path is still off.
+	 */
+	if (peripheral)
+		__pm_runtime_disable(dev, false);
 
-	qcom->pm_suspended = false;
+	ret = dwc3_qcom_restore(qcom, wakeup, true, peripheral);
+	if (peripheral) {
+		WRITE_ONCE(qcom->resume_retry, !!ret);
+		if (ret && !pm_runtime_status_suspended(dev) &&
+		    pm_runtime_set_suspended(dev))
+			dev_err(dev, "cannot mark USB controller suspended\n");
+	}
+	if (peripheral)
+		pm_runtime_enable(dev);
+	if (!ret)
+		dwc3_qcom_block_role(qcom, false);
 
-	ret = dwc3_pm_resume(&qcom->dwc);
-	if (ret)
-		return ret;
-
-	return 0;
+	return ret;
 }
 
 static void dwc3_qcom_complete(struct device *dev)
@@ -923,6 +1100,7 @@ static void dwc3_qcom_check_session(struct work_struct *work)
 static int dwc3_qcom_prepare(struct device *dev)
 {
 	struct dwc3 *dwc = dev_get_drvdata(dev);
+	struct dwc3_qcom *qcom = to_dwc3_qcom(dwc);
 
 	/*
 	 * Only s2idle supports retaining the configured link. Other sleep
@@ -930,13 +1108,27 @@ static int dwc3_qcom_prepare(struct device *dev)
 	 */
 	if (pm_suspend_target_state != PM_SUSPEND_TO_IDLE &&
 	    dwc3_qcom_vermeer_usb_session(dwc)) {
-		struct dwc3_qcom *qcom = to_dwc3_qcom(dwc);
-
 		if (qcom->session_ws)
 			dwc3_qcom_hold_session(qcom);
 		dev_dbg(dev, "keeping configured Vermeer USB session active\n");
 		return -EBUSY;
 	}
+
+#ifdef CONFIG_PM
+	/*
+	 * A failed runtime retry leaves runtime_error latched. At the next
+	 * prepare the PM core holds a usage reference. Drain callbacks, then
+	 * clear only a failed peripheral's suspended status error. Returning
+	 * zero prevents direct-complete from skipping the recovery path.
+	 */
+	if (qcom->vermeer && READ_ONCE(qcom->resume_retry)) {
+		pm_runtime_barrier(dev);
+		if (READ_ONCE(qcom->resume_retry) && pm_runtime_suspended(dev) &&
+		    READ_ONCE(dev->power.runtime_error))
+			return pm_runtime_set_suspended(dev);
+		return 0;
+	}
+#endif
 
 	return dwc3_pm_prepare(dwc);
 }
@@ -961,11 +1153,14 @@ static int dwc3_qcom_runtime_resume(struct device *dev)
 	struct dwc3_qcom *qcom = to_dwc3_qcom(dwc);
 	int ret;
 
-	ret = dwc3_qcom_resume(qcom, true);
-	if (ret)
-		return ret;
-
-	return dwc3_runtime_resume(&qcom->dwc);
+	ret = dwc3_qcom_restore(qcom, true, false, qcom->resume_retry);
+	if (!ret && qcom->resume_retry) {
+		/* A runtime retry can finish an interrupted system resume. */
+		WRITE_ONCE(qcom->resume_retry, false);
+		qcom->pm_suspended = false;
+		dwc3_qcom_block_role(qcom, false);
+	}
+	return ret;
 }
 
 static int dwc3_qcom_runtime_idle(struct device *dev)

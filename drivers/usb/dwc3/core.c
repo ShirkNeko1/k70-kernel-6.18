@@ -176,7 +176,15 @@ static void __dwc3_set_mode(struct work_struct *work)
 	desired_dr_role = dwc->desired_dr_role;
 	spin_unlock_irqrestore(&dwc->lock, flags);
 
-	pm_runtime_get_sync(dwc->dev);
+	ret = pm_runtime_get_sync(dwc->dev);
+	if (ret < 0 && IS_ENABLED(CONFIG_XIAOMI_VERMEER) &&
+	    of_machine_is_compatible("xiaomi,vermeer") &&
+	    of_device_is_compatible(dwc->dev->of_node, "qcom,sm8550-dwc3")) {
+		pm_runtime_put_noidle(dwc->dev);
+		mutex_unlock(&dwc->mutex);
+		dev_err_ratelimited(dwc->dev, "role switch resume failed: %d\n", ret);
+		return;
+	}
 
 	if (dwc->current_dr_role == DWC3_GCTL_PRTCAP_OTG)
 		dwc3_otg_update(dwc, 0);
@@ -2486,7 +2494,24 @@ static int dwc3_suspend_common(struct dwc3 *dwc, pm_message_t msg)
 		ret = dwc3_gadget_suspend(dwc);
 		if (ret)
 			return ret;
-		synchronize_irq(dwc->irq_gadget);
+		/*
+		 * Vermeer has a dedicated dwc_usb3 SPI. After the gadget
+		 * halts, keep it masked across core reset: system sleep
+		 * leaves runtime PM active, so a late IRQ could otherwise
+		 * read GEVNTCOUNT before clocks and ICC are restored.
+		 * The retained USB session bypasses this suspend path.
+		 */
+		if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) && !PMSG_IS_AUTO(msg) &&
+		    dwc->gadget_driver && dwc->ev_buf &&
+		    of_machine_is_compatible("xiaomi,vermeer") &&
+		    of_device_is_compatible(dwc->dev->of_node, "qcom,sm8550-dwc3")) {
+			if (!(READ_ONCE(dwc->ev_buf->flags) & DWC3_EVENT_IRQ_MASKED)) {
+				disable_irq(dwc->irq_gadget);
+				dwc->ev_buf->flags |= DWC3_EVENT_IRQ_MASKED;
+			}
+		} else {
+			synchronize_irq(dwc->irq_gadget);
+		}
 		dwc3_core_exit(dwc);
 		break;
 	case DWC3_GCTL_PRTCAP_HOST:
@@ -2550,6 +2575,12 @@ static int dwc3_resume_common(struct dwc3 *dwc, pm_message_t msg)
 			return ret;
 
 		dwc3_set_prtcap(dwc, DWC3_GCTL_PRTCAP_DEVICE, true);
+		/* A failed init leaves the IRQ masked until a successful retry. */
+		if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) && dwc->ev_buf &&
+		    (READ_ONCE(dwc->ev_buf->flags) & DWC3_EVENT_IRQ_MASKED)) {
+			dwc->ev_buf->flags &= ~DWC3_EVENT_IRQ_MASKED;
+			enable_irq(dwc->irq_gadget);
+		}
 		dwc3_gadget_resume(dwc);
 		break;
 	case DWC3_GCTL_PRTCAP_HOST:

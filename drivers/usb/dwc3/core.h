@@ -701,6 +701,7 @@ struct dwc3_event_buffer {
 	unsigned int		flags;
 
 #define DWC3_EVENT_PENDING	BIT(0)
+#define DWC3_EVENT_IRQ_MASKED	BIT(1)
 
 	dma_addr_t		dma;
 
