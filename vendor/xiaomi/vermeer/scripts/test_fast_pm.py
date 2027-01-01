@@ -411,6 +411,39 @@ class FastPM(unittest.TestCase):
                             '-', '-o', exe], input=COMMON + source, text=True, check=True)
             subprocess.run([exe], cwd=tmp, check=True)
 
+    def test_vermeer_sleep_veto(self):
+        src = (ROOT / 'drivers/soc/qcom/qcom_aoss.c').read_text()
+        code = src[src.index('struct qmp_debugfs_entry {'):src.index('static ssize_t qmp_debugfs_write')]
+        self.execute("""
+#include <stdio.h>
+#include <string.h>
+#define QMP_DEBUGFS_FILES 4
+#define IS_ENABLED(x) enabled
+static bool enabled, board;
+#define of_machine_is_compatible(name) (board && !strcmp(name, "xiaomi,vermeer"))
+""" + code + """
+int main(void)
+{
+    char buf[96];
+    const struct qmp_debugfs_entry *sleep = &qmp_debugfs_entries[1];
+    for (int flags = 0; flags < 4; flags++) {
+        enabled = flags & 1;
+        board = flags & 2;
+        qmp_format_bool(buf, sizeof(buf), sleep, true);
+        assert(!strcmp(buf, flags == 3 ? "{class: aoss_slp, res: sleep, val: disable}" :
+                                        "{class: aoss_slp, res: sleep: enable}"));
+        qmp_format_bool(buf, sizeof(buf), sleep, false);
+        assert(!strcmp(buf, flags == 3 ? "{class: aoss_slp, res: sleep, val: enable}" :
+                                        "{class: aoss_slp, res: sleep: disable}"));
+        qmp_format_bool(buf, sizeof(buf), &qmp_debugfs_entries[2], true);
+        assert(!strcmp(buf, "{class: cx_mol, res: cx, val: mol}"));
+        qmp_format_bool(buf, sizeof(buf), &qmp_debugfs_entries[3], false);
+        assert(!strcmp(buf, "{class: ddr_mol, res: ddr, val: off}"));
+    }
+    return 0;
+}
+""")
+
     def test_cdsp_rm(self):
         src = (ROOT / 'drivers/platform/xiaomi/vermeer/cdsprm.c').read_text()
         defs = src[src.index('#define RM_RX'):src.index('struct cdsprm {')]

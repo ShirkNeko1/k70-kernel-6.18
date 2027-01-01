@@ -504,6 +504,18 @@ static const struct qmp_debugfs_entry qmp_debugfs_entries[QMP_DEBUGFS_FILES] = {
 	{ "prevent_ddr_collapse", "{class: ddr_mol, res: ddr, val: %s}", true, "mol", "off" },
 };
 
+static int qmp_format_bool(char *buf, size_t size, const struct qmp_debugfs_entry *entry,
+			   bool value)
+{
+	/* Kalama AOP parses res and val separately. A veto disables sleep. */
+	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) && !strcmp(entry->name, "prevent_aoss_sleep") &&
+	    of_machine_is_compatible("xiaomi,vermeer"))
+		return snprintf(buf, size, "{class: aoss_slp, res: sleep, val: %s}",
+				value ? "disable" : "enable");
+
+	return snprintf(buf, size, entry->fmt, value ? entry->true_val : entry->false_val);
+}
+
 static ssize_t qmp_debugfs_write(struct file *file, const char __user *user_buf,
 				 size_t count, loff_t *pos)
 {
@@ -511,7 +523,6 @@ static ssize_t qmp_debugfs_write(struct file *file, const char __user *user_buf,
 	struct qmp *qmp = file->private_data;
 	char buf[QMP_MSG_LEN];
 	unsigned int uint_val;
-	const char *str_val;
 	bool bool_val;
 	int ret;
 	int i;
@@ -530,9 +541,7 @@ static ssize_t qmp_debugfs_write(struct file *file, const char __user *user_buf,
 		if (ret)
 			return ret;
 
-		str_val = bool_val ? entry->true_val : entry->false_val;
-
-		ret = snprintf(buf, sizeof(buf), entry->fmt, str_val);
+		ret = qmp_format_bool(buf, sizeof(buf), entry, bool_val);
 		if (ret >= sizeof(buf))
 			return -EINVAL;
 	} else {
