@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include <linux/init.h>
 #include <linux/irq.h>
+#include <linux/math64.h>
+#include <linux/sched.h>
 #include <linux/irqdomain.h>
 #include <linux/of_irq.h>
 #include <linux/percpu.h>
@@ -11,6 +13,14 @@
 #include <linux/vermeer_thermal.h>
 #include "sleep-timeline.h"
 #include <trace/events/power.h>
+
+static bool vermeer_sleep_clock __ro_after_init;
+
+/* Sleep injection advances both offsets equally. A wall clock step does not. */
+bool vermeer_timerfd_sleep_only(s64 real_delta, s64 boot_delta)
+{
+	return vermeer_sleep_clock && boot_delta > 0 && real_delta == boot_delta;
+}
 
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
 /* wakeup.c supplies the in-progress count in the low half of state.
@@ -23,6 +33,47 @@ struct quiet_period {
 };
 static DEFINE_RAW_SPINLOCK(quiet_lock);
 static struct quiet_period quiet;
+
+/* A failed filesystem sync has no end trace. Report at the next attempt. */
+struct early_wake {
+	u64 start, first;
+	const char *phase;
+	char source[40];
+	pid_t epoll_tgid;
+	unsigned int failures;
+	bool closed;
+};
+static struct early_wake early;
+
+static void vermeer_activate(void *unused, const char *name, unsigned int state)
+{
+	unsigned long flags;
+
+	raw_spin_lock_irqsave(&quiet_lock, flags);
+	if (early.phase && !early.closed && early.failures == READ_ONCE(suspend_stats.fail)) {
+		if (!early.first) {
+			early.first = ktime_get_boottime_ns();
+			strscpy(early.source, name ?: "unknown");
+		}
+		/* eventpoll takes over the item's wake lock during delivery. */
+		if (!early.epoll_tgid && name && !strcmp(name, "eventpoll") &&
+		    in_task())
+			early.epoll_tgid = current->tgid;
+	}
+	raw_spin_unlock_irqrestore(&quiet_lock, flags);
+}
+
+static void vermeer_early_phase(const char *action, bool start)
+{
+	unsigned long flags;
+
+	raw_spin_lock_irqsave(&quiet_lock, flags);
+	if (early.phase && !early.closed && !early.first)
+		early.phase = start ? action : "prepare";
+	if (!start && !strcmp(action, "freeze_processes"))
+		early.closed = true;
+	raw_spin_unlock_irqrestore(&quiet_lock, flags);
+}
 
 static void vermeer_quiet(void *unused, const char *name, unsigned int state)
 {
@@ -55,12 +106,24 @@ void vermeer_screen_transition(bool on)
 static void vermeer_attempt(void)
 {
 	struct quiet_period q;
+	struct early_wake prev;
 	unsigned long flags;
 
 	raw_spin_lock_irqsave(&quiet_lock, flags);
+	prev = early;
+	early = (struct early_wake) {
+		.start = ktime_get_boottime_ns(),
+		.phase = "entry",
+		.failures = READ_ONCE(suspend_stats.fail),
+	};
 	q = quiet;
 	memset(&quiet, 0, sizeof(quiet));
 	raw_spin_unlock_irqrestore(&quiet_lock, flags);
+	if (prev.phase && prev.failures != READ_ONCE(suspend_stats.fail))
+		pr_info("K70Early: previous_ns=%llu phase=%s first=%s delta_us=%llu epoll_tgid=%d\n",
+			prev.start, prev.phase, prev.first ? prev.source : "unknown",
+			prev.first ? div_u64(prev.first - prev.start, 1000) : 0,
+			prev.epoll_tgid);
 	pr_info("K70Time: ms=%lld attempt=1 off=%d zeros=%u first=%llu last=%llu first_ws=%s last_ws=%s\n",
 		ktime_to_ms(ktime_get_boottime()), vermeer_screen_off(), q.count,
 		q.first, q.last, q.first_name, q.last_name);
@@ -232,6 +295,8 @@ static void vermeer_suspend_resume(void *unused, const char *action,
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
 	if (start && val == PM_SUSPEND_TO_IDLE && !strcmp(action, "suspend_enter"))
 		vermeer_attempt();
+	else if (!strcmp(action, "sync_filesystems") || !strcmp(action, "freeze_processes"))
+		vermeer_early_phase(action, start);
 #endif
 	if (val == PM_SUSPEND_TO_IDLE && !strcmp(action, "machine_suspend"))
 		vermeer_mc_window(start);
@@ -278,11 +343,15 @@ static int __init vermeer_suspend_init(void)
 	if (!of_machine_is_compatible("xiaomi,vermeer"))
 		return 0;
 
+	vermeer_sleep_clock = true;
 	ret = register_trace_suspend_resume(vermeer_suspend_resume, NULL);
 	if (ret)
 		return ret;
 
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+	ret = register_trace_wakeup_source_activate(vermeer_activate, NULL);
+	if (ret)
+		pr_warn("K70Time: activation trace unavailable (%d)\n", ret);
 	ret = register_trace_wakeup_source_deactivate(vermeer_quiet, NULL);
 	if (ret)
 		pr_warn("K70Time: wakeup trace unavailable (%d)\n", ret);

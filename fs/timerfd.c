@@ -29,12 +29,14 @@
 #include <linux/time_namespace.h>
 
 #include <trace/hooks/fs.h>
+#ifdef CONFIG_XIAOMI_VERMEER
+#include <linux/vermeer_diag.h>
+#endif
 
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
 #define CREATE_TRACE_POINTS
 #include <trace/events/vermeer_timerfd.h>
 #undef CREATE_TRACE_POINTS
-#include <linux/vermeer_diag.h>
 #include <linux/suspend.h>
 
 static atomic64_t vermeer_timerfd_seq = ATOMIC64_INIT(0);
@@ -47,6 +49,9 @@ struct timerfd_ctx {
 	} t;
 	ktime_t tintv;
 	ktime_t moffs;
+#ifdef CONFIG_XIAOMI_VERMEER
+	ktime_t boot_offset;
+#endif
 	wait_queue_head_t wqh;
 	u64 ticks;
 	int clockid;
@@ -59,7 +64,6 @@ struct timerfd_ctx {
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
 	/* Keep attribution across fd passing and tracing started after settime. */
 	u64 cookie;
-	ktime_t boot_offset;
 	pid_t creator;
 	pid_t setter;
 	int setter_fd;
@@ -155,6 +159,28 @@ u64 vermeer_alarm_owner(struct alarm *alarm, int *setter, u32 *uid)
 }
 #endif
 
+#if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_SUSPEND)
+/* Called with wqh.lock held. Leave armed timers and pending cancels alone. */
+static bool timerfd_rebase_sleep(struct timerfd_ctx *ctx, ktime_t moffs)
+{
+	ktime_t boot;
+
+	if (ctx->clockid != CLOCK_REALTIME || ctx->moffs == KTIME_MAX ||
+	    !(ctx->settime_flags & TFD_TIMER_CANCEL_ON_SET) ||
+	    hrtimer_get_expires(&ctx->t.tmr))
+		return false;
+
+	boot = ktime_mono_to_any(0, TK_OFFS_BOOT);
+	if (!vermeer_timerfd_sleep_only(ktime_sub(moffs, ctx->moffs),
+					ktime_sub(boot, ctx->boot_offset)))
+		return false;
+
+	ctx->moffs = moffs;
+	ctx->boot_offset = boot;
+	return true;
+}
+#endif
+
 /*
  * Called when the clock was set to cancel the timers in the cancel
  * list. This will wake up processes waiting on these timers. The
@@ -172,6 +198,12 @@ static void timerfd_notify_clock_change(bool resume)
 		if (!ctx->might_cancel)
 			continue;
 		spin_lock_irqsave(&ctx->wqh.lock, flags);
+#if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_SUSPEND)
+		if (resume && timerfd_rebase_sleep(ctx, moffs)) {
+			spin_unlock_irqrestore(&ctx->wqh.lock, flags);
+			continue;
+		}
+#endif
 		if (ctx->moffs != moffs) {
 #ifdef CONFIG_XIAOMI_VERMEER_DEBUG
 			ktime_t old = ctx->moffs;
@@ -247,7 +279,7 @@ static bool timerfd_canceled(struct timerfd_ctx *ctx)
 	if (!ctx->might_cancel || ctx->moffs != KTIME_MAX)
 		return false;
 	ctx->moffs = ktime_mono_to_real(0);
-#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+#ifdef CONFIG_XIAOMI_VERMEER
 	ctx->boot_offset = ktime_mono_to_any(0, TK_OFFS_BOOT);
 #endif
 	return true;
@@ -544,7 +576,7 @@ SYSCALL_DEFINE2(timerfd_create, int, clockid, int, flags)
 		hrtimer_setup(&ctx->t.tmr, timerfd_tmrproc, clockid, HRTIMER_MODE_ABS);
 
 	ctx->moffs = ktime_mono_to_real(0);
-#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+#ifdef CONFIG_XIAOMI_VERMEER
 	ctx->boot_offset = ktime_mono_to_any(0, TK_OFFS_BOOT);
 #endif
 

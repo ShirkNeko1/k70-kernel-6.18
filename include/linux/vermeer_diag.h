@@ -5,6 +5,10 @@
 #include <linux/compiler.h>
 #include <linux/types.h>
 
+#if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_SUSPEND)
+bool vermeer_timerfd_sleep_only(s64 real_delta, s64 boot_delta);
+#endif
+
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_PDC)
 void vermeer_pdc_snapshot(bool entering);
 #else

@@ -1366,6 +1366,13 @@ static char line[256];
 #define ktime_to_ms(x) (x)
 #define ktime_get_boottime() fake_ms
 #define vermeer_screen_off() off
+typedef int pid_t;
+static struct { int tgid; } actor = {42};
+static struct { unsigned fail; } suspend_stats;
+#define current (&actor)
+#define in_task() true
+#define ktime_get_boottime_ns() (fake_ms * 1000000ULL)
+#define div_u64(a,b) ((a)/(b))
 """ + src[src.index('struct quiet_period {'):src.index('#endif')] + r"""
 int main(void) {
     vermeer_quiet(NULL,"screen-on",0);
@@ -1381,6 +1388,22 @@ int main(void) {
     fake_ms=42;
     vermeer_attempt();
     assert(strstr(line,"zeros=2 first=12 last=17 first_ws=a last_ws=b"));
+    vermeer_early_phase("sync_filesystems",true);
+    fake_ms++;
+    vermeer_activate(NULL,"[timerfd]",1);
+    vermeer_activate(NULL,"eventpoll",2);
+    assert(!strcmp(early.source,"[timerfd]") && early.epoll_tgid==42);
+    assert(!strcmp(early.phase,"sync_filesystems") && early.first-early.start==1000000);
+    suspend_stats.fail++;
+    vermeer_attempt();
+    suspend_stats.fail++;
+    vermeer_activate(NULL,"late",1);
+    assert(!early.first);
+    vermeer_attempt();
+    vermeer_early_phase("freeze_processes",true);
+    vermeer_early_phase("freeze_processes",false);
+    vermeer_activate(NULL,"after-freeze",1);
+    assert(!early.first);
     assert(!quiet.count);
     vermeer_quiet(NULL,"c",0);
     vermeer_screen_transition(true);
@@ -1621,6 +1644,73 @@ int main(void) {
     vermeer_spi_type(832, 4);
     vermeer_spi_type(831, 4);
     assert(bank[24] == BIT(31) && !bank[25]);
+    return 0;
+}
+""")
+
+    def test_vermeer_timerfd_resume(self):
+        src = (ROOT / 'fs/timerfd.c').read_text()
+        board = (ROOT / 'drivers/platform/xiaomi/vermeer/suspend.c').read_text()
+        policy = board[board.index('bool vermeer_timerfd_sleep_only'):
+                       board.index('#ifdef CONFIG_XIAOMI_VERMEER_DEBUG')]
+        helper = src[src.index('static bool timerfd_rebase_sleep'):]
+        notify = src[src.index('static void timerfd_notify_clock_change'):
+                     src.index('void timerfd_clock_was_set')]
+        self.execute(r"""
+#define CONFIG_XIAOMI_VERMEER 1
+#define CONFIG_SUSPEND 1
+#define CLOCK_REALTIME 0
+#define TFD_TIMER_CANCEL_ON_SET 2
+#define KTIME_MAX INT64_MAX
+#define ktime_sub(a,b) ((a)-(b))
+#define hrtimer_get_expires(p) (*(p))
+#define ktime_mono_to_any(t,off) boot_now
+#define ktime_mono_to_real(t) real
+#define list_for_each_entry_rcu(ctx,list,node) for (ctx=&watch;ctx;ctx=NULL)
+#define rcu_read_lock()
+#define rcu_read_unlock()
+#define spin_lock_irqsave(l,f) ((f)=0)
+#define spin_unlock_irqrestore(l,f) ((void)(f))
+#define wake_up_locked_poll(q,e) (++wakes)
+typedef int64_t ktime_t, s64;
+struct timerfd_ctx {
+    int clockid, settime_flags, ticks, might_cancel;
+    struct { ktime_t tmr; } t;
+    ktime_t moffs, boot_offset;
+};
+static struct timerfd_ctx watch;
+static bool vermeer_sleep_clock;
+static int wakes;
+static ktime_t boot_now, real;
+""" + policy + helper[:helper.index('#endif')] + notify + r"""
+int main(void)
+{
+    struct timerfd_ctx base = {.moffs=100, .boot_offset=10, .settime_flags=3, .might_cancel=1};
+    real=120; boot_now=30;
+    watch=base;
+    timerfd_notify_clock_change(true);
+    assert(wakes==1 && watch.moffs==KTIME_MAX);
+    vermeer_sleep_clock=true;
+    watch=base;
+    timerfd_notify_clock_change(true);
+    assert(wakes==1 && !watch.ticks && watch.moffs==120 && watch.boot_offset==30);
+    real+=7; boot_now+=7;
+    timerfd_notify_clock_change(true);
+    assert(wakes==1 && watch.moffs==127 && watch.boot_offset==37);
+    real++; /* clock step concurrent with resume */
+    timerfd_notify_clock_change(true);
+    assert(wakes==2 && watch.ticks==1 && watch.moffs==KTIME_MAX);
+    real=120; boot_now=30;
+    watch=base; watch.t.tmr=500;
+    timerfd_notify_clock_change(true);
+    assert(wakes==3);
+    watch=base; watch.clockid=8;
+    timerfd_notify_clock_change(true);
+    assert(wakes==4);
+    watch=base;
+    timerfd_notify_clock_change(false);
+    assert(wakes==5 && watch.moffs==KTIME_MAX);
+    assert(!timerfd_rebase_sleep(&watch,real) && watch.moffs==KTIME_MAX);
     return 0;
 }
 """)
