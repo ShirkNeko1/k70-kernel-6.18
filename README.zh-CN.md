@@ -490,6 +490,8 @@ cat /sys/kernel/debug/devices_deferred
 
 ### Wi-Fi 启动与待机
 
+Vermeer 的 `/cnss` 节点为 Kiwi 提供 RF、BB 两组 PDC 初始化命令和 PMU 引脚映射。启动时检查 CNSS 的 `WLAN PDC sent 13 commands`。这条日志仅确认 QMP 传输完成，不能证明固件已经按表切换电源或撤销 XO 请求。出现 `WLAN PDC command` 错误时保留首个错误序号和返回值。实际待机需分别比较蓝牙开关前后的 AOSD、CXSD、DDR 和无线连接稳定性。
+
 Kiwi 调试版启用 `VERMEER_KIWI_FAST_PM=1`（板级 DRV）或 `VERMEER_KIWI_MODE1=1` 时，RX 投递线程在 WoW 握手期间继续收包，在 HIF 挂起前停止。若挂起失败，按[Kiwi 收包时序](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#收包线程与总线挂起)区分线程停止失败和队列仍有数据。
 
 | 对照项 | 常规值 | 核对位置 |
