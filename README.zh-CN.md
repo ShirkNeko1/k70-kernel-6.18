@@ -408,6 +408,20 @@ QCRIL 构造日志使用带日期、PID 和 TID 的 logcat threadtime 格式，�
 - `K70RSCOn` 在同一次 genpd 关闭请求后的首次 ON 采样。solver_cfg 为刷新与恢复时的原始配置，位 24 表示 solver 配置。valid、issued、complete 按 CN0、SH0、SN0、MC0、MC4、SH5 排列，每组低位 sleep、高位 wake。只把相同命令上的状态位上升作为新证据。通知可能来自回滚，缺行可能因锁竞争。`K70PDCWake` 的 pending 是上级中断瞬时状态，负数为查询错误，零也可能是中断已处理。
 - `K70TimerPending` 中 offsets=1 时对比 real_delta_ns 和 boot_delta_ns。相等表示实时时钟相对单调时钟的偏移增量可由累计睡眠解释。差值还可能包含校时或采样误差。repeat=1 表示上次取消仍待消费，不计算实时时钟偏移差。结合激活 tick 和最后一次 flush 判断时序。
 
+Vermeer 恢复时对未设到期时间的 `CLOCK_REALTIME` 校时监听器比较两种偏移。只有启动时钟和实时时钟相对单调时钟增加相同的正值时，才更新基准并跳过本次取消通知。实际校时、已设到期时间的定时器和闹钟仍走原路径。
+
+分析挂起失败时先看 `/sys/power/suspend_stats/` 的增量。调试版在下次 s2idle 尝试开始时输出前一次失败的 `K70Early`。按 `previous_ns` 对齐前一条 `K70Time` 的启动时钟时间。`phase` 表示首次激活时所处阶段，`first=unknown` 表示从进入到冻结结束的观察范围内未捕获激活，此时阶段仅为最后观察位置。`epoll_tgid` 是观察到的第一个 eventpoll 激活进程，0 表示未记录，不能单凭它确定原始事件。最终一轮若未重试则没有这条汇总。
+
+若最后活动源为 `eventpoll`，结合 `K70Early`、对应进程的 epoll fdinfo、`/proc/net/netlink` 和设备事件时间排查。Vermeer 的 SM8550 UFS 必须从设备和链路均为 ACTIVE 的状态进入系统电源等级 5 挂起，恢复前须同时记录设备为 POWERDOWN、链路为 OFF、主机为 OPERATIONAL。从挂起开始，PHY 通道错误、数据链路错误、链路启动失败、已检测的供电切换失败或电源管理回调失败都会撤销本轮过滤资格。仅在首次复位成功且无错误恢复时，每个普通磁盘仅跟踪本轮恢复后首个完成回调前已派发的命令。同批正常响应可以先返回。恢复后 5 秒内，普通块请求的当前错误 `UNIT_ATTENTION 29/01` 与本轮标记匹配时，最多跳过一次用户空间复位通知。直通请求、延迟错误和后续批次的复位通知照常上报。若最终判断时主机锁忙，或匹配前已发现本轮命令超时、冲突错误、重复复位响应、UFS 恢复排队、链路恢复或新复位，保留通知。还须成功监听 VCC（ldob17）、VCCQ（ldog1）、VDD-HBA（ldog3），并在 UFS 自身的降功耗调用期间同步收到 VCC 的 PRE_DISABLE、DISABLE，在恢复调用期间同步收到 ENABLE。共享轨仍有用户或已经开启时可能缺少事件，其他消费者的通知不能补齐。缺少通知、顺序异常、强制关断或收到故障告警时保留通知。RPMh 返回投票缓存，当前驱动不提供逐轨欠压历史，不能排除无可见异常的瞬时掉电。保留 SCSI 计数、重试及 RPMB 处理。可在独立 tracefs 实例内对照 `ufs:ufshcd_wl_resume`、`scsi:scsi_dispatch_cmd_done` 的 sense_key、asc、ascq 和 `power:wakeup_source_activate`，只看 uevent 无法确定 ASCQ。复测时分别比较插线和拔线的挂起失败增量、冻结失败次数及 UFS 错误。
+
+Vermeer 上 RPMh 活动投票等待可用 TCS 的单次上限为 10 秒，发出后同步等待完成另计。若出现 `RPMh transfer timed out` 或 `RPMh batch timed out`，检查 RSC 完成中断和占用的 TCS。等待槽位或同步完成超时时会复查硬件中断状态，已触发且已置位的槽位可回收。同步等待已超时的调用仍返回 `-ETIMEDOUT`。深睡检查只判断槽位占用。每台控制器使用一个可延后的定时器，活动请求触发满 10 秒后才具备后台复查资格，计时包含系统休眠。系统挂起准备时停表并取消待执行的回收工作。挂起后期、恢复早期及设备 PM 完成阶段只回收已触发且完成位置位的槽位。恢复或挂起中止后按原期限为剩余请求重建后台检查。空闲 CPU 不会为该定时器单独唤醒，实际检查可晚于 10 秒。若看到 `RPMh stalled TCS`，对照槽位号、控制器 idle 及 enabled、issued、complete 命令位图排查。命令位图仅供诊断。未出现 TCS 完成位时继续保留槽位和资源冲突保护，可能导致同资源请求超时并阻止深睡。完成位迟到后可由中断、请求超时检查或可延后的后台检查触发回收。VCC 的 DISABLE 仅表示稳压器驱动接受了撤票，异步请求可能尚未执行完毕。
+
+若出现 `RPMh TCS ... cleanup deferred`，检查对应槽位的 CONTROL、CMD_ENABLE、IRQ_STATUS 和 IRQ_ENABLE。活动槽位控制写入先做最多 10 次 1 微秒延迟复查。活动投票要求可睡眠的任务上下文，检测到中断、关中断或禁止抢占时返回 `-EWOULDBLOCK`。只有发送准备可在锁外继续睡眠轮询，每次写入额外等待最多约 1 秒。Vermeer 内建驱动在系统冻结或挂起时跳过慢速轮询，已开始的轮询在下一次复查时退出。中断、后台清理、PM 复查和锁内中断位校验只做短等待。触发前准备失败返回 `-EIO`，不发布该次活动投票。已完成或确认未触发的请求若清理失败，槽位继续占用，后台从下一节拍起可在自然运行机会重试清理，挂起和恢复回调也能接手首次重试。系统准备冻结时，已经阻塞的发送方会重新检查待清理槽位。冻结期间若同一资源被待清理请求占用，或整组槽位都在等待清理，发送方会主动复查。复查后仍受清理阻塞时返回 `-EBUSY`。正常在途请求仍按原期限等待。后台重试失败后间隔 10 秒再查，期间不重发投票。若出现 `RPMh TCS ... IRQ mask failed`，核对中断使能位是否延迟更新。持续失败可能阻止深睡。
+
+Vermeer 上若互连提交失败，ICC 会尝试恢复原带宽。回滚时某个提供方失败，仍会继续恢复其余提供方，并记录 `ICC bandwidth rollback failed`。BCM 活动批次失败或 WAKE、SLEEP 任一批次准备失败时保留上一对缓存。两批均就绪后一起替换，唤醒与睡眠需求相同时清除旧批次。
+
+时钟活动请求遇到 `-EBUSY` 时会恢复已改动的睡眠和唤醒值。时钟关闭回调无法返回错误，RSC 在恢复或挂起中止的 PM 后置通知中解除冻结并派发补试。时钟重新启用会取消旧撤票，共享时钟按当前两端需求重新计算。同一轮不会循环补试。若看到 `retry disabling ... failed`，检查同一时段的 RSC 清理和超时错误，持续失败可能使时钟保持开启。
+
 分析 CX、MX、EBI、XO 和 MMCX 引用时请保留 K70Links、K70Domain、K70ARCInput、K70ARCSource、K70ARC 和 K70Extra。用 [suspend_votes.py](vendor/xiaomi/vermeer/scripts/suspend_votes.py) 读取同轮子域状态、缓存写入者、MC0 命令候选槽和各子系统驻留。K70ARCInput 记录最近一次聚合尝试的发起域及对端输入。peer=none 时只提交活动请求，sleep_input 不代表已发送睡眠票。K70ARCSource 的 equal 表示缓存两端相同，partial 表示缺少一端。槽位匹配本身无法确认硬件执行。
 
 排查 DRV 2 时同时保留 K70RSC、K70MCSource、K70MCScale、K70TCS、K70Vote 和 K70DRV。按[MC0 峰值来源与换算](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#mc0-峰值来源与换算)核对唤醒、睡眠命令以及实际峰值来源。low14 没有直接的 MHz 单位。
