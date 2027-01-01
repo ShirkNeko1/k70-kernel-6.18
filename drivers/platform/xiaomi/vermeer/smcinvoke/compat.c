@@ -27,6 +27,7 @@
 #include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/types.h>
+#include <linux/vermeer_display.h>
 
 #include "smcinvoke_compat.h"
 #include "compat/linux/qcom_scm.h"
@@ -177,18 +178,49 @@ int qcom_scm_invoke_callback_response(phys_addr_t out_buf,
 EXPORT_SYMBOL_GPL(qcom_scm_invoke_callback_response);
 
 /* The same contiguous DMA-BUF may be imported by multiple objects. Share
- * only identical HLOS/RW ranges and keep the last reference on delete failure.
+ * only identical ACL ranges and keep the last reference on delete failure.
  */
+#define QCOM_SHM_BRIDGE_NUM_VM_SHIFT	9
+#define QCOM_SHM_BRIDGE_MAX_VMS		4
+
 struct smcinvoke_bridge {
 	struct list_head node;
 	phys_addr_t addr;
 	size_t size;
+	u64 ns_vmids;
+	u64 ns_perms;
+	uint32_t ns_vmid_num;
+	uint32_t tz_perm;
 	u64 handle;
 	refcount_t refs;
 };
 
 static LIST_HEAD(bridges);
 static DEFINE_MUTEX(bridges_lock);
+
+static int pack_shmbridge_acl(const uint32_t *ns_vmid_list,
+			      const uint32_t *ns_vm_perm_list,
+			      uint32_t ns_vmid_num,
+			      u64 *ns_vmids, u64 *ns_perms)
+{
+	u64 vmids = 0, perms = 0;
+	uint32_t i;
+
+	if (!ns_vmid_list || !ns_vm_perm_list ||
+	    !ns_vmid_num || ns_vmid_num > QCOM_SHM_BRIDGE_MAX_VMS)
+		return -EINVAL;
+
+	for (i = 0; i < ns_vmid_num; i++) {
+		if (ns_vmid_list[i] >= 64 || !ns_vm_perm_list[i] ||
+		    (ns_vm_perm_list[i] & ~QCOM_SCM_PERM_RWX))
+			return -EINVAL;
+		perms = (perms << 3) | ns_vm_perm_list[i];
+		vmids = (vmids << 16) | ns_vmid_list[i];
+	}
+	*ns_vmids = vmids;
+	*ns_perms = perms;
+	return 0;
+}
 
 bool qtee_shmbridge_is_enabled(void)
 {
@@ -213,21 +245,27 @@ int32_t qtee_shmbridge_register(phys_addr_t paddr, size_t size,
 		uint32_t ns_vmid_num, uint32_t tz_perm, uint64_t *handle)
 {
 	struct smcinvoke_bridge *bridge;
+	u64 vmids, perms;
 	int ret;
 
 	if (!qtee_shmbridge_is_enabled())
 		return -EOPNOTSUPP;
 	if (!paddr || !size || !IS_ALIGNED(paddr | size, PAGE_SIZE) ||
-	    paddr + size < paddr || !handle || !ns_vmid_list || !ns_vm_perm_list ||
-	    ns_vmid_num != 1 || ns_vmid_list[0] != QCOM_SCM_VMID_HLOS ||
-	    ns_vm_perm_list[0] != QCOM_SCM_PERM_RW || tz_perm != QCOM_SCM_PERM_RW)
+	    paddr + size < paddr || !handle || !tz_perm ||
+	    (tz_perm & ~QCOM_SCM_PERM_RWX))
 		return -EINVAL;
+	ret = pack_shmbridge_acl(ns_vmid_list, ns_vm_perm_list, ns_vmid_num,
+				 &vmids, &perms);
+	if (ret)
+		return ret;
 
 	guard(mutex)(&bridges_lock);
 	list_for_each_entry(bridge, &bridges, node) {
 		if (bridge->addr >= paddr + size || paddr >= bridge->addr + bridge->size)
 			continue;
-		if (bridge->addr != paddr || bridge->size != size)
+		if (bridge->addr != paddr || bridge->size != size ||
+		    bridge->ns_vmids != vmids || bridge->ns_perms != perms ||
+		    bridge->ns_vmid_num != ns_vmid_num || bridge->tz_perm != tz_perm)
 			return -EINVAL;
 		refcount_inc(&bridge->refs);
 		*handle = bridge->handle;
@@ -237,13 +275,29 @@ int32_t qtee_shmbridge_register(phys_addr_t paddr, size_t size,
 	bridge = kzalloc(sizeof(*bridge), GFP_KERNEL);
 	if (!bridge)
 		return -ENOMEM;
-	ret = qcom_tzmem_shm_bridge_create(paddr, size, &bridge->handle);
+	if (ns_vmid_num == 1 && ns_vmid_list[0] == QCOM_SCM_VMID_HLOS &&
+	    ns_vm_perm_list[0] == QCOM_SCM_PERM_RW && tz_perm == QCOM_SCM_PERM_RW)
+		ret = qcom_tzmem_shm_bridge_create(paddr, size, &bridge->handle);
+	else
+		ret = qcom_scm_shm_bridge_create(
+			paddr | perms, paddr | tz_perm,
+			size | ((u64)ns_vmid_num << QCOM_SHM_BRIDGE_NUM_VM_SHIFT),
+			vmids, &bridge->handle);
 	if (ret) {
+		if (ns_vmid_num != 1 || ns_vmid_list[0] != QCOM_SCM_VMID_HLOS ||
+		    ns_vm_perm_list[0] != QCOM_SCM_PERM_RW || tz_perm != QCOM_SCM_PERM_RW)
+			pr_err_ratelimited("K70SHM: bridge create failed ret=%d pa=%pa size=%zu nr=%u vmids=0x%llx perms=0x%llx tz=%u\n",
+					   ret, &paddr, size, ns_vmid_num,
+					   vmids, perms, tz_perm);
 		kfree(bridge);
 		return ret > 0 ? -EIO : ret;
 	}
 	bridge->addr = paddr;
 	bridge->size = size;
+	bridge->ns_vmids = vmids;
+	bridge->ns_perms = perms;
+	bridge->ns_vmid_num = ns_vmid_num;
+	bridge->tz_perm = tz_perm;
 	refcount_set(&bridge->refs, 1);
 	list_add(&bridge->node, &bridges);
 	*handle = bridge->handle;
@@ -319,14 +373,18 @@ EXPORT_SYMBOL_GPL(qtee_shmbridge_inv_shm_buf);
 
 bool mem_buf_dma_buf_exclusive_owner(struct dma_buf *dmabuf)
 {
-	return true;
+	return k70_dmabuf_is_exclusive_owner(dmabuf);
 }
 EXPORT_SYMBOL_GPL(mem_buf_dma_buf_exclusive_owner);
 
 int mem_buf_dma_buf_copy_vmperm(struct dma_buf *dmabuf, int **vmids,
 		int **perms, int *nr_acl_entries)
 {
-	int *v, *p;
+	int *v, *p, ret;
+
+	ret = k70_dmabuf_copy_vmperm(dmabuf, vmids, perms, nr_acl_entries);
+	if (ret != -ENOENT)
+		return ret;
 
 	v = kzalloc(sizeof(*v), GFP_KERNEL);
 	p = kzalloc(sizeof(*p), GFP_KERNEL);

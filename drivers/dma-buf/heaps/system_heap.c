@@ -57,6 +57,9 @@ struct system_heap_buffer {
 	bool is_contiguous;
 	struct page *cma_pages;
 	u64 lent_vmids;
+	unsigned int nr_acl_entries;
+	int lent_vmid_list[16];
+	int lent_perm_list[16];
 	u64 memparcel_hdl;
 };
 
@@ -518,6 +521,7 @@ static int system_heap_reclaim_lent(struct system_heap_buffer *buffer)
 		buffer->xpu_unmapped = false;
 		buffer->lent = false;
 		buffer->lent_vmids = 0;
+		buffer->nr_acl_entries = 0;
 		buffer->memparcel_hdl = 0;
 	}
 	return first_err;
@@ -1182,6 +1186,11 @@ int mem_buf_lend(struct dma_buf *dmabuf, struct mem_buf_lend_kernel_arg *arg)
 		buffer->lent = true;
 		buffer->xpu_unmapped = unmap_hlos;
 		buffer->lent_vmids = dest_mask;
+		buffer->nr_acl_entries = arg->nr_acl_entries;
+		memcpy(buffer->lent_vmid_list, arg->vmids,
+		       sizeof(buffer->lent_vmid_list[0]) * arg->nr_acl_entries);
+		memcpy(buffer->lent_perm_list, arg->perms,
+		       sizeof(buffer->lent_perm_list[0]) * arg->nr_acl_entries);
 		if (!buffer->memparcel_hdl)
 			buffer->memparcel_hdl = 1;
 		arg->memparcel_hdl = (u32)buffer->memparcel_hdl;
@@ -1251,6 +1260,7 @@ struct k70_secure_buffer {
 	struct sg_table table;
 	int nr_vmids;
 	u32 vmids[K70_SEC_MAX_VMIDS];
+	u32 perms[K70_SEC_MAX_VMIDS];
 	u64 src_mask;
 };
 
@@ -1492,6 +1502,106 @@ phys_addr_t k70_dmabuf_secure_phys(struct dma_buf *dmabuf)
 	return sg_phys(buffer->table.sgl);
 }
 EXPORT_SYMBOL_GPL(k70_dmabuf_secure_phys);
+
+bool k70_dmabuf_is_exclusive_owner(struct dma_buf *dmabuf)
+{
+	if (!dmabuf)
+		return true;
+	if (dmabuf->ops == &k70_secure_buf_ops) {
+		struct k70_secure_buffer *sbuf = dmabuf->priv;
+
+		return sbuf && READ_ONCE(sbuf->src_mask) == BIT_ULL(K70_VMID_HLOS);
+	}
+	if (dmabuf->ops == &system_heap_buf_ops) {
+		struct system_heap_buffer *buffer = dmabuf->priv;
+
+		return buffer && (!READ_ONCE(buffer->lent) ||
+				  READ_ONCE(buffer->lent_vmids) == BIT_ULL(QCOM_SCM_VMID_HLOS));
+	}
+	return true;
+}
+EXPORT_SYMBOL_GPL(k70_dmabuf_is_exclusive_owner);
+
+int k70_dmabuf_copy_vmperm(struct dma_buf *dmabuf, int **vmids, int **perms,
+			   int *nr_acl_entries)
+{
+	int *v, *p, n, i;
+
+	if (!dmabuf || !vmids || !perms || !nr_acl_entries)
+		return -EINVAL;
+
+	if (dmabuf->ops == &k70_secure_buf_ops) {
+		struct k70_secure_buffer *sbuf = dmabuf->priv;
+
+		if (!sbuf)
+			return -ENOENT;
+		mutex_lock(&sbuf->lock);
+		if (sbuf->src_mask == BIT_ULL(K70_VMID_HLOS)) {
+			mutex_unlock(&sbuf->lock);
+			return -ENOENT;
+		}
+		n = sbuf->nr_vmids;
+		if (n <= 0 || n > K70_SEC_MAX_VMIDS) {
+			mutex_unlock(&sbuf->lock);
+			return -EINVAL;
+		}
+		v = kcalloc(n, sizeof(*v), GFP_KERNEL);
+		p = kcalloc(n, sizeof(*p), GFP_KERNEL);
+		if (!v || !p) {
+			mutex_unlock(&sbuf->lock);
+			kfree(v);
+			kfree(p);
+			return -ENOMEM;
+		}
+		for (i = 0; i < n; i++) {
+			v[i] = sbuf->vmids[i];
+			p[i] = sbuf->perms[i];
+		}
+		mutex_unlock(&sbuf->lock);
+		*vmids = v;
+		*perms = p;
+		*nr_acl_entries = n;
+		return 0;
+	}
+
+	if (dmabuf->ops == &system_heap_buf_ops) {
+		struct system_heap_buffer *buffer = dmabuf->priv;
+
+		if (!buffer)
+			return -ENOENT;
+		mutex_lock(&buffer->lock);
+		if (!buffer->lent ||
+		    buffer->lent_vmids == BIT_ULL(QCOM_SCM_VMID_HLOS)) {
+			mutex_unlock(&buffer->lock);
+			return -ENOENT;
+		}
+		n = buffer->nr_acl_entries;
+		if (n <= 0 || n > ARRAY_SIZE(buffer->lent_vmid_list)) {
+			mutex_unlock(&buffer->lock);
+			return -EINVAL;
+		}
+		v = kcalloc(n, sizeof(*v), GFP_KERNEL);
+		p = kcalloc(n, sizeof(*p), GFP_KERNEL);
+		if (!v || !p) {
+			mutex_unlock(&buffer->lock);
+			kfree(v);
+			kfree(p);
+			return -ENOMEM;
+		}
+		for (i = 0; i < n; i++) {
+			v[i] = buffer->lent_vmid_list[i];
+			p[i] = buffer->lent_perm_list[i];
+		}
+		mutex_unlock(&buffer->lock);
+		*vmids = v;
+		*perms = p;
+		*nr_acl_entries = n;
+		return 0;
+	}
+
+	return -ENOENT;
+}
+EXPORT_SYMBOL_GPL(k70_dmabuf_copy_vmperm);
 #endif
 
 /*
@@ -1528,8 +1638,14 @@ static int k70_secure_retry(struct k70_secure_buffer *buffer, u32 *primary,
 					set_nr[s]);
 		pr_info("K70SEC: retry set%d nr=%d rc=%d owners=0x%llx\n",
 			s, set_nr[s], ret, buffer->src_mask);
-		if (!ret)
+		if (!ret) {
+			buffer->nr_vmids = set_nr[s];
+			for (i = 0; i < set_nr[s]; i++) {
+				buffer->vmids[i] = vm[i].vmid;
+				buffer->perms[i] = vm[i].perm;
+			}
 			return 0;
+		}
 	}
 
 	/*
@@ -1639,6 +1755,7 @@ static struct dma_buf *k70_secure_heap_do_allocate(struct dma_heap *heap,
 
 	buffer->nr_vmids = nr_vmids;
 	memcpy(buffer->vmids, vmids, sizeof(vmids[0]) * nr_vmids);
+	memcpy(buffer->perms, perms, sizeof(perms[0]) * nr_vmids);
 	buffer->src_mask = BIT(K70_VMID_HLOS);
 
 	k70_xpu_prep_pages(&buffer->table);

@@ -15,19 +15,23 @@ COMMON = r'''
 #include <stdlib.h>
 typedef uint64_t u64, phys_addr_t;
 #define QCOM_SCM_PERM_RW 6
+#define QCOM_SCM_PERM_RWX 7
 #define QCOM_SCM_VMID_HLOS 3
 #define EXPORT_SYMBOL_GPL(n)
 #define pr_info(...)
+#define pr_err_ratelimited(...)
 #define dev_err(...)
 static bool enabled;
 static int creates, create_rc;
+static u64 exp_pa = 0x100000 | 6, exp_ipa = 0x100000 | 6, exp_len = 0x400000 | 512, exp_vm = 3;
+static u64 ret_handle = 37;
 static bool qcom_tzmem_shm_bridge_enabled(void) { return enabled; }
 static int qcom_scm_shm_bridge_create(u64 pa, u64 ipa, u64 len, u64 vm, u64 *handle)
 {
-    assert(enabled && pa == (0x100000 | 6) && ipa == pa);
-    assert(len == (0x400000 | 512) && vm == 3);
+    assert(enabled && pa == exp_pa && ipa == exp_ipa);
+    assert(len == exp_len && vm == exp_vm);
     creates++;
-    *handle = 37;
+    *handle = ret_handle;
     return create_rc;
 }
 #define QCOM_SHM_BRIDGE_NUM_VM_SHIFT 9
@@ -119,28 +123,39 @@ typedef unsigned refcount_t;
 #define refcount_inc(p) (++*(p))
 #define refcount_dec_not_one(p) (*(p) > 1 ? (--*(p), true) : false)
 static int deletes, delete_rc;
-static int qcom_scm_shm_bridge_delete(u64 h) { assert(h == 37); deletes++; return delete_rc; }
-''' + extract(COMPAT, 'struct smcinvoke_bridge {', 'int32_t qtee_shmbridge_allocate_shm(') + r'''
+static u64 exp_del_handle = 37;
+static int qcom_scm_shm_bridge_delete(u64 h) { assert(h == exp_del_handle); deletes++; return delete_rc; }
+''' + extract(COMPAT, '#define QCOM_SHM_BRIDGE_NUM_VM_SHIFT', 'int32_t qtee_shmbridge_allocate_shm(') + r'''
 int main(void)
 {
     uint32_t vm = 3, perm = 6;
-    u64 h = 0, other = 0;
+    uint32_t cam_vms[2] = {13, 29}, cam_perms[2] = {6, 4};
+    uint32_t five_vms[5] = {1, 2, 3, 4, 5}, five_perms[5] = {6, 6, 6, 6, 6};
+    u64 h = 0, other = 0, cam_h = 0;
 #define REG(a,s,p) qtee_shmbridge_register(a,s,&vm,&perm,1,6,p)
     assert(REG(0x100000,0x400000,&h) == -EOPNOTSUPP);
     enabled = true;
     assert(REG(0x100001,0x400000,&h) == -EINVAL);
     assert(REG(0x100000,13,&h) == -EINVAL);
-    vm = 50;
+    assert(qtee_shmbridge_register(0x100000,0x400000,cam_vms,cam_perms,0,6,&h) == -EINVAL);
+    assert(qtee_shmbridge_register(0x100000,0x400000,five_vms,five_perms,5,6,&h) == -EINVAL);
+    vm = 64;
     assert(REG(0x100000,0x400000,&h) == -EINVAL);
-    vm = 3; perm = 7;
+    vm = 3; perm = 8;
     assert(REG(0x100000,0x400000,&h) == -EINVAL && !creates);
-    perm = 6; create_rc = -EIO;
+    perm = 0;
+    assert(REG(0x100000,0x400000,&h) == -EINVAL && !creates);
+    perm = 6;
+    assert(qtee_shmbridge_register(0x100000,0x400000,&vm,&perm,1,8,&h) == -EINVAL && !creates);
+    create_rc = -EIO;
     assert(REG(0x100000,0x400000,&h) == -EIO && !h);
     assert(!qtee_shmbridge_query(0x100000));
     create_rc = 0;
     assert(!REG(0x100000,0x400000,&h) && h == 37);
     assert(qtee_shmbridge_query(0x100000) == -EEXIST);
     assert(REG(0x101000,0x1000,&other) == -EINVAL);
+    /* Different ACL on identical range must be rejected instead of reused. */
+    assert(qtee_shmbridge_register(0x100000,0x400000,cam_vms,cam_perms,2,6,&other) == -EINVAL);
     assert(!REG(0x100000,0x400000,&other) && h == other && creates == 2);
     assert(!qtee_shmbridge_deregister(h) && !deletes);
     delete_rc = -EBUSY;
@@ -149,6 +164,19 @@ int main(void)
     delete_rc = 0;
     assert(!qtee_shmbridge_deregister(h) && deletes == 2);
     assert(qtee_shmbridge_deregister(h) == -ENOENT && deletes == 2);
+    /* Multi-VMID protected camera preview buffer uses stock bit-packing. */
+    exp_pa = 0xe7d00000ULL | ((6ULL << 3) | 4ULL);
+    exp_ipa = 0xe7d00000ULL | 6ULL;
+    exp_len = 491520ULL | (2ULL << 9);
+    exp_vm = (13ULL << 16) | 29ULL;
+    ret_handle = 91;
+    exp_del_handle = 91;
+    assert(!qtee_shmbridge_register(0xe7d00000ULL,491520ULL,cam_vms,cam_perms,2,6,&cam_h) && cam_h == 91);
+    assert(creates == 3);
+    assert(qtee_shmbridge_register(0xe7d00000ULL,491520ULL,&vm,&perm,1,6,&other) == -EINVAL);
+    assert(!qtee_shmbridge_register(0xe7d00000ULL,491520ULL,cam_vms,cam_perms,2,6,&other) && other == 91);
+    assert(!qtee_shmbridge_deregister(cam_h) && deletes == 2);
+    assert(!qtee_shmbridge_deregister(other) && deletes == 3);
 }
 ''')
 

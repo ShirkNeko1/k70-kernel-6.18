@@ -85,10 +85,19 @@ class VideoTest(unittest.TestCase):
         with patch('camera_compat.P010_SHA256', 'invalid'):
             with self.assertRaises(ValueError):
                 allow_hdr_video(original)
-        from face_unlock import SECURE_CAM_SHA256, patch_allocator_secure_cam
+        from face_unlock import (ALLOCATOR_CAVE_OFFSET, ALLOCATOR_CAVE_PATCH,
+                                 ALLOCATOR_LDR_OFFSET, ALLOCATOR_LDR_PATCH,
+                                 ALLOCATOR_STUR_OFFSET, ALLOCATOR_STUR_PATCH,
+                                 SECURE_CAM_SHA256, patch_allocator_secure_cam)
         sec_cam = patch_allocator_secure_cam(fixed)
         self.assertEqual(hashlib.sha256(sec_cam).hexdigest(), SECURE_CAM_SHA256)
-        self.assertEqual(sec_cam[0xa718], 0x30)
+        self.assertEqual(sec_cam[0xa718], 0x10)
+        self.assertEqual(sec_cam[ALLOCATOR_CAVE_OFFSET:ALLOCATOR_CAVE_OFFSET + len(ALLOCATOR_CAVE_PATCH)],
+                         ALLOCATOR_CAVE_PATCH)
+        self.assertEqual(sec_cam[ALLOCATOR_LDR_OFFSET:ALLOCATOR_LDR_OFFSET + len(ALLOCATOR_LDR_PATCH)],
+                         ALLOCATOR_LDR_PATCH)
+        self.assertEqual(sec_cam[ALLOCATOR_STUR_OFFSET:ALLOCATOR_STUR_OFFSET + len(ALLOCATOR_STUR_PATCH)],
+                         ALLOCATOR_STUR_PATCH)
         with self.assertRaises(ValueError):
             patch_allocator_secure_cam(sec_cam)
 

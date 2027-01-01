@@ -32,6 +32,9 @@ typedef void (*vermeer_tearcheck_fn)(struct dpu_encoder_phys *enc, u32 fps,
 bool k70_dmabuf_is_secure(struct dma_buf *dmabuf);
 bool k70_dmabuf_is_secure_cam(struct dma_buf *dmabuf);
 phys_addr_t k70_dmabuf_secure_phys(struct dma_buf *dmabuf);
+bool k70_dmabuf_is_exclusive_owner(struct dma_buf *dmabuf);
+int k70_dmabuf_copy_vmperm(struct dma_buf *dmabuf, int **vmids, int **perms,
+			   int *nr_acl_entries);
 int k70_scm_mem_protect_sd_ctrl(u32 vmid, const u32 *sids, size_t nr_sids);
 int k70_arm_smmu_sid_switch(struct device *dev, bool attach);
 int k70_sde_sec_attach(bool attach);
@@ -50,6 +53,15 @@ u32 vermeer_aod_tx_waits(void);
 static inline bool k70_dmabuf_is_secure(struct dma_buf *dmabuf) { return false; }
 static inline bool k70_dmabuf_is_secure_cam(struct dma_buf *dmabuf) { return false; }
 static inline phys_addr_t k70_dmabuf_secure_phys(struct dma_buf *dmabuf) { return 0; }
+static inline bool k70_dmabuf_is_exclusive_owner(struct dma_buf *dmabuf)
+{
+	return true;
+}
+static inline int k70_dmabuf_copy_vmperm(struct dma_buf *dmabuf, int **vmids,
+					 int **perms, int *nr_acl_entries)
+{
+	return -ENOENT;
+}
 static inline int k70_scm_mem_protect_sd_ctrl(u32 vmid, const u32 *sids, size_t nr_sids)
 {
 	return -EOPNOTSUPP;
