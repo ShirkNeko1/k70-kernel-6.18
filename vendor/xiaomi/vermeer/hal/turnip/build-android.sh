@@ -21,6 +21,7 @@ tar -xf "$mesa" --strip-components=1 -C mesa
 tar -xf "$drm" --strip-components=1 -C libdrm
 patch -d mesa -p1 --fuzz=0 < "$here/0001-protected-memory-types.patch"
 patch -d mesa -p1 --fuzz=0 < "$here/0002-a740-soft-fp64.patch"
+patch -d mesa -p1 --fuzz=0 < "$here/0003-vermeer-android-drm-gralloc.patch"
 unset PKG_CONFIG_PATH CFLAGS CXXFLAGS LDFLAGS CPPFLAGS
 export PKG_CONFIG_LIBDIR="$PWD/target/lib/pkgconfig"
 cat >android.ini <<END

@@ -1,0 +1,227 @@
+diff --git a/src/freedreno/vulkan/tu_knl.cc b/src/freedreno/vulkan/tu_knl.cc
+--- a/src/freedreno/vulkan/tu_knl.cc
++++ b/src/freedreno/vulkan/tu_knl.cc
+@@ -17,6 +17,7 @@
+ #endif
+ 
+ #include <sys/mman.h>
++#include <sys/stat.h>
+ 
+ #include "util/cache_ops.h"
+ #include "util/libdrm.h"
+@@ -332,6 +333,82 @@
+                                                      u_trace_submission_data);
+ }
+ 
++
++#if DETECT_OS_ANDROID && defined(TU_HAS_MSM)
++/* Android SELinux policies can block drmGetDevices2() sysfs enumeration inside
++ * unprivileged system processes such as SurfaceFlinger. Open the MSM render
++ * nodes directly first and fall back to generic DRM enumeration only if needed.
++ */
++static VkResult
++tu_android_try_direct_drm(struct tu_instance *instance)
++{
++   static const struct {
++      const char *path;
++      int64_t minor;
++   } nodes[] = {
++      { "/dev/dri/renderD128", 128 },
++      { "/dev/dri/renderD129", 129 },
++   };
++
++   for (unsigned i = 0; i < ARRAY_SIZE(nodes); i++) {
++      int fd = open(nodes[i].path, O_RDWR | O_CLOEXEC);
++      if (fd < 0)
++         continue;
++
++      drmVersionPtr version = drmGetVersion(fd);
++      if (!version || strcmp(version->name, "msm") != 0) {
++         if (version)
++            drmFreeVersion(version);
++         close(fd);
++         continue;
++      }
++
++      struct tu_physical_device *device = NULL;
++      VkResult result = tu_knl_drm_msm_load(instance, fd, version, &device);
++      if (result != VK_SUCCESS) {
++         drmFreeVersion(version);
++         close(fd);
++         vk_free(&instance->vk.alloc, device);
++         continue;
++      }
++
++      device->master_fd = -1;
++      device->kgsl_dma_fd = -1;
++      static_assert(sizeof("/dev/dri/renderD129") <= sizeof(device->fd_path));
++      snprintf(device->fd_path, ARRAY_SIZE(device->fd_path), "%s",
++               nodes[i].path);
++      device->has_master = false;
++      device->master_major = 0;
++      device->master_minor = 0;
++
++      struct stat st;
++      device->has_local = true;
++      if (fstat(fd, &st) == 0) {
++         device->local_major = major(st.st_rdev);
++         device->local_minor = minor(st.st_rdev);
++      } else {
++         device->local_major = 226;
++         device->local_minor = nodes[i].minor;
++      }
++
++      result = tu_physical_device_init(device, instance);
++      drmFreeVersion(version);
++      if (result != VK_SUCCESS) {
++         close(fd);
++         vk_free(&instance->vk.alloc, device);
++         continue;
++      }
++
++      list_addtail(&device->vk.link, &instance->vk.physical_devices.list);
++      mesa_logi("Turnip Android direct DRM init succeeded on %s",
++                nodes[i].path);
++      return VK_SUCCESS;
++   }
++
++   return VK_ERROR_INCOMPATIBLE_DRIVER;
++}
++#endif
++
+ /**
+  * Enumeration entrypoint specific to non-drm devices (ie. kgsl)
+  */
+@@ -364,6 +441,10 @@
+       mesa_logi("Found compatible device '%s'.", path);
+ 
+    return result;
++#elif DETECT_OS_ANDROID && defined(TU_HAS_MSM)
++   struct tu_instance *instance =
++      container_of(vk_instance, struct tu_instance, vk);
++   return tu_android_try_direct_drm(instance);
+ #else
+    return VK_ERROR_INCOMPATIBLE_DRIVER;
+ #endif
+diff --git a/src/util/u_gralloc/u_gralloc.c b/src/util/u_gralloc/u_gralloc.c
+--- a/src/util/u_gralloc/u_gralloc.c
++++ b/src/util/u_gralloc/u_gralloc.c
+@@ -23,6 +23,8 @@
+    enum u_gralloc_type type;
+    struct u_gralloc *(*create)();
+ } u_grallocs[] = {
++   /* Prefer Vermeer Route-B direct fallback before probing hw_get_module/HIDL. */
++   {.type = U_GRALLOC_TYPE_FALLBACK, .create = u_gralloc_fallback_create},
+    /* Prefer the CrOS API as it is significantly faster than IMapper4 */
+    {.type = U_GRALLOC_TYPE_CROS, .create = u_gralloc_cros_api_create},
+ #ifdef USE_IMAPPER4_METADATA_API
+@@ -30,7 +32,6 @@
+ #endif /* USE_IMAPPER4_METADATA_API */
+    {.type = U_GRALLOC_TYPE_LIBDRM, .create = u_gralloc_libdrm_create},
+    {.type = U_GRALLOC_TYPE_QCOM, .create = u_gralloc_qcom_create},
+-   {.type = U_GRALLOC_TYPE_FALLBACK, .create = u_gralloc_fallback_create},
+ };
+ 
+ static struct u_gralloc_cache {
+diff --git a/src/util/u_gralloc/u_gralloc_fallback.c b/src/util/u_gralloc/u_gralloc_fallback.c
+--- a/src/util/u_gralloc/u_gralloc_fallback.c
++++ b/src/util/u_gralloc/u_gralloc_fallback.c
+@@ -98,6 +98,43 @@
+ }
+ 
+ static int
++vermeer_bgmv_get_buffer_info(const native_handle_t *handle,
++                             struct u_gralloc_buffer_basic_info *out)
++{
++   static const uint32_t bgmv_magic = 0x564d4742U; /* 'BGMV' */
++
++   if (handle->numFds != 2 || handle->numInts != 31)
++      return -ENOTSUP;
++
++   const int *ints = &handle->data[handle->numFds];
++   if ((uint32_t)ints[0] != bgmv_magic || ints[1] != 1)
++      return -ENOTSUP;
++
++   const int num_planes = ints[7];
++   if (num_planes < 1 || num_planes > 4)
++      return -ENOTSUP;
++
++   uint64_t modifier = 0;
++   uint64_t alloc_size = 0;
++   memcpy(&modifier, &ints[21], sizeof(modifier));
++   memcpy(&alloc_size, &ints[25], sizeof(alloc_size));
++
++   out->drm_fourcc = (uint32_t)ints[6];
++   out->modifier = modifier;
++   out->num_planes = num_planes;
++   out->alloc_size = alloc_size;
++   out->layer_count = ints[4] > 1 ? (uint64_t)ints[4] : 1;
++
++   for (int i = 0; i < num_planes; i++) {
++      out->fds[i] = handle->data[0];
++      out->strides[i] = ints[9 + i];
++      out->offsets[i] = ints[13 + i];
++   }
++
++   return 0;
++}
++
++static int
+ fallback_gralloc_get_buffer_info(struct u_gralloc *gralloc,
+                                  struct u_gralloc_buffer_handle *hnd,
+                                  struct u_gralloc_buffer_basic_info *out)
+@@ -106,9 +143,12 @@
+    int drm_fourcc = 0;
+    int stride = 0;
+ 
+-   if (hnd->handle->numFds == 0)
++   if (!hnd || !hnd->handle || hnd->handle->numFds <= 0)
+       return -EINVAL;
+ 
++   if (vermeer_bgmv_get_buffer_info(hnd->handle, out) == 0)
++      return 0;
++
+    if (is_hal_format_yuv(hnd->hal_format)) {
+       int ret = fallback_gralloc_get_yuv_info(gralloc, hnd, out);
+       /*
+@@ -160,6 +200,14 @@
+ }
+ 
+ static int
++fallback_gralloc_get_front_rendering_usage(struct u_gralloc *gralloc,
++                                           uint64_t *out_usage)
++{
++   *out_usage = 1ULL << 32;
++   return 0;
++}
++
++static int
+ destroy(struct u_gralloc *gralloc)
+ {
+    struct fallback_gralloc *gr = (struct fallback_gralloc *)gralloc;
+@@ -176,23 +224,12 @@
+ u_gralloc_fallback_create()
+ {
+    struct fallback_gralloc *gr = CALLOC_STRUCT(fallback_gralloc);
+-   int err = 0;
+-
+-   err = hw_get_module(GRALLOC_HARDWARE_MODULE_ID,
+-                       (const hw_module_t **)&gr->gralloc_module);
+-
+-   if (err) {
+-      mesa_logw(
+-         "No gralloc hwmodule detected (video buffers won't be supported)");
+-   } else if (!gr->gralloc_module->lock_ycbcr) {
+-      mesa_logw("Gralloc doesn't support lock_ycbcr (video buffers won't be "
+-                "supported)");
+-   }
+ 
+    gr->base.ops.get_buffer_basic_info = fallback_gralloc_get_buffer_info;
++   gr->base.ops.get_front_rendering_usage = fallback_gralloc_get_front_rendering_usage;
+    gr->base.ops.destroy = destroy;
+ 
+-   mesa_logi("Using fallback gralloc implementation");
++   mesa_logi("Using Vermeer Route-B direct fallback gralloc implementation");
+ 
+    return &gr->base;
+ }
