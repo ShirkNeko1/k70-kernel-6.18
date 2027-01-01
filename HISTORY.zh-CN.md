@@ -4,6 +4,57 @@
 
 这里按 Git 历史从新到旧索引修改过根目录中文指南的提交。日期取自提交作者。排查时先搜索错误原文或组件名，再用提交号查看当时的文档和实现。旧命令、默认值和实机结果只适用于相应版本。
 
+## `b4f28df77059` · Vermeer GPU 计算、SID 2 安全域与受保护渲染探测
+
+### A740 安全抢占记录、单次填充和合成缓冲区分配
+
+- 对照 [Gen7 抢占实现](https://github.com/xiaomi-8550-kernel/vendor_qcom_opensource_graphics-kernel/blob/master/adreno_gen7_preempt.c) 和本树 A740 记录大小，在调试参数 `gpu_secure.submit=1` 下，为四条环形队列分配独立的 CP_PIXEL 特权保存区。每条 4,192 KiB，超过本机单次连续分配上限。分块映射、逐页验证、接入安全保存及恢复寄存器，地址写入失败不触发切换。一次性 debugfs 请求只能指定 32 位填充值，内核在启动抢占前向新缓冲区提交固定写入序列。成功时返回 dma-buf。未实现用户 IB、任务中途的安全上下文切换或通用 Vulkan 受保护队列。
+- 可选 Turnip 镜像为四种精确的受保护 GPU 颜色附件 usage 选择 CP_PIXEL，保留人脸会话和相机预览分流。QEMU 执行选择器的首次打开和缓存路径，覆盖低 16 位组合及附加高位的反例。新探针检查一次性填充接口以及带和不带 HW_COMPOSER 的受保护缓冲。
+- ADB 核对国行 OS4.0.2.0.XNKCNXM、B 槽、启动计数 101、`6.18.70-android17-6-4k-vermeer-shmfix1`、SELinux Enforcing。GPU 节点仍只有 SID 0 和 1，填充接口不可用。默认安全堆分配成功。两种受保护 AHB 均可分配，系统驱动没有兼容类型，临时加载的候选 HAL 均拒绝导入。SurfaceFlinger 及 RenderEngine 未初始化受保护路径。两项 CDSP 服务运行。候选 HAL 的 4,096 个普通像素、131,072 项 FP64 和配套 clvk 的 16 个整数、65,536 个 FP32 结果均通过。光线追踪管线、网格着色器、渲染通道变换和视频解码队列均未公布。
+- `check-vermeer` 的 439 项 Python 用例及配套脚本通过，普通模式相关对象、关板 80 个对象编译通过。调试版 SukiSU `vksec5` 使用含工作树既有人脸及安全堆修改的源码构建，通过 `verify-boot`、`verify-modules` 和同 ROM 备份上的 AnyKernel3 回放。未启动该内核或替换实机分配器，未验证新映射、固件、提交、抢占和合成，未刷写。
+
+### A740 固定安全命令自检与 Turnip 双精度计算
+
+- 对照 [Gen7 环形队列](https://github.com/xiaomi-8550-kernel/vendor_qcom_opensource_graphics-kernel/blob/master/adreno_gen7_ringbuffer.c)，在 Vermeer 调试内核增加一次性 `gpu_secure.test=1`，默认关闭。仅在 SID 2 页表及映射检查成功后使用单页可信范围。ZAP 初始化成功后同步 BR/BV，切换安全模式，向私有 CP_PIXEL 页写固定值，再退出。初始化错误阻止启动抢占，提交超时、故障或残留映射时隔离缓冲。自检不接受用户命令，不回读像素。尚未实测新内核，不能据此确认固件切换或受保护渲染。
+- [Mesa 26.3.1 补丁](vendor/xiaomi/vermeer/hal/turnip/0002-a740-soft-fp64.patch)在 IR3 编译前展开双精度复合运算，使用 Mesa 软件库在 GPU 上计算。原型的 2,048 个回读有 41 个舍入错误，修正尾数进位和中点处理。扩展用例暴露 4,090 个双精度转单精度再转回的错误，保留中间舍入。第二组着色器在 IR3 编译进程崩溃，提前展开 `frexp` 后通过。未修改受保护内存、队列和扩展声明。
+- 国行 OS4.0.2.0.XNKCNXM、B 槽、启动计数 101、`6.18.70-android17-6-4k-vermeer-shmfix1`、SELinux Enforcing。ADB 隔离加载重建的 arm64 HAL，Adreno 740 三轮各 131,072 项双精度结果通过，消去结果为 2⁻⁴⁸，最大误差 2 ULP。普通离屏绘制核对 4,096 个像素。候选 clvk 配合同一 HAL 执行 16 个整数和 65,536 个 FP32 计算均通过。未验证完整 Vulkan CTS、应用命名空间或 SNPE。
+- 同次启动的系统库仍无 OpenCL 平台，系统驱动未公布双精度。两项 CDSP 服务运行。候选 HAL 拒绝受保护 AHB，缺少受保护图形队列和内存类型，SurfaceFlinger 未初始化受保护设备。光线追踪管线、网格着色器、渲染通道变换和视频解码队列均未公布。视频节点绑定 `msm_vidc_v4l2`，Turnip 尚无 Vulkan 视频提交后端。临时测试文件已清理，未刷写、重启或切槽。
+- `check-vermeer` 的 436 项 Python 用例和配套脚本通过，另完成普通模式相关对象、关板 79 个对象、Linux MSM 和 Android arm64 HAL 编译。基于当时工作树构建 `vksec4` 调试版 SukiSU 镜像，含工作树已有的人脸及安全堆相关修改。离线通过 `verify-boot`、`verify-modules` 和同 ROM 备份上的 AnyKernel3 回放，核对内核、板级 DTB、平台 ramdisk 和 SukiSU 文件。未启动该镜像。
+
+### Vermeer GPU SID 2 独立页表与 Android arm64 Turnip 集成
+
+- 对照 OS4.0.2.0.XNKCNXM 的原厂设备树和 [SM8550 KGSL 安全上下文](https://github.com/xiaomi-8550-kernel/vendor_qcom_opensource_graphics-kernel/blob/master/kgsl_iommu.c)，给 Adreno SMMU 增加单独的 SID 2 设备。页表授权为 HLOS 读写、CP_PIXEL 只读。采用 32 位安全窗口的严格 DMA 域，拒绝 CB0、混合流、错误 VMID 和 TTBR1。安全堆只接受 CP_PIXEL 独占读写的 SID 2 绑定。调试自检仅做单页映射和解除映射。
+- 使用 NDK r28c、libdrm 2.4.134 和 Mesa 26.3.1 从源码构建 arm64 HAL。新增进程内 HAL 探针和独立 clvk 转发测试，拆分 DDK 通过 `VERMEER_TURNIP_DIR` 选择驱动。镜像回读核对 SHA-256、依赖、标签和许可文件。转发库只用于测试。
+- `vksec3` 调试、启动日志、KASAN、SukiSU 和 clvk 同轮构建，`verify-boot`、`verify-modules`、79 个关闭板级配置的对象及普通版相关对象通过。QEMU 回放同 ROM 的 AnyKernel3 打包，核对内核、vendor_boot 平台载荷及设备树、init_boot 关键文件。镜像使用当时完整工作树，包含未提交的 SHM Bridge 等改动。未安装。
+- 同 ROM B 槽 `shmfix1`、启动计数 99、Enforcing，ADB 临时加载与镜像一致的候选 HAL。普通渲染回读 4096 像素通过，普通 AHB 兼容掩码 0x7，受保护查询被拒绝。临时 clvk 经候选驱动回读 16 项 u32、65536 项 fp32 通过，已安装 OpenCL 仍无平台。CDSP 两项服务运行中。未执行 DSP 工作负载。
+- 在用内核仍只有 SID 0、1 和独立 GMU SID 5，未实测新 SID 2 页表。现有 [Gen7 安全切换参考](https://github.com/xiaomi-8550-kernel/vendor_qcom_opensource_graphics-kernel/blob/master/adreno_gen7_ringbuffer.c) 需要同步 BR/BV，另需可信范围、独立安全抢占保存区和故障清理。当前 MSM 未接入安全任务，SurfaceFlinger 未初始化受保护设备。光线追踪管线、网格着色器、渲染通道变换、视频解码队列和 FP64 仍缺失。保持能力位关闭。
+
+### 隔离 Vermeer 安全堆映射并验证 Turnip 受保护渲染前提
+
+- 核对 `8f4eaa425251`、`27ce33e7add5`、`f7407ea832b9` 与 `516f3e02f36a`。系统安全堆的默认像素所有者、相机预览所有者与 GPU 地址空间用途不同。移除分配被拒后轮换所有者的逻辑，检查 ACL 项数与冲突位，仅在 Vermeer 上注册这两个堆。MSM GEM 拒绝把已识别的安全堆对象映射给 CPU 或普通 GPU VM，VM_BIND 在修改页表前检查整个批次，显示端拒绝安全类别混杂的多平面帧。
+- 同版原厂 vendor_boot 八份 DTB 的 GPU 用户、LPAC、安全 SID 依次为 0、1、2。运行中 GPU 节点只列出 0、1。当前 `a6xx_gpu.c` 将可信显存范围清零，已有安全显示 VM 和 ZAP 初始化不足以提供受保护 GPU 提交。未将 SID 2 接入普通域，未改动 Vulkan 特性位或扩展表。
+- 在独立的 Mesa 26.3.1 [源码补丁](vendor/xiaomi/vermeer/hal/turnip/0001-protected-memory-types.patch)中按图像和缓冲区的保护属性筛选类型，拒绝在普通导入路径上处理受保护 AHB。补丁可无模糊匹配应用，Linux MSM 后端和使用 Android stub 的主机构建链接通过，另编译检查 Android 的 AHB 分支。未生成或替换手机上的 Android Turnip 驱动。
+- 本轮 ADB 测试在国行 OS4.0.2.0.XNKCNXM、B 槽、Enforcing 下进行。首次检测时为 `cdspfix2`、启动计数 96，受保护 AHB 走相机预览 ACL。复测时设备已为 `shmfix1`、启动计数 99，Turnip 摘要相同。直接申请 16 KiB 安全像素堆成功，所有者为 CP_PIXEL。通过 Android 分配同尺寸、采样及颜色附件用途的受保护 AHB 成功，所有者为 CP_CAMERA。实机普通和受保护 AHB 的 Vulkan 属性查询均返回类型掩码 `0x7`，受保护兼容掩码为零。
+- `gpu_render --control` 在 Adreno 740 上完成离屏提交并核对 4,096 个像素。完整测试因缺少保护特性及受保护图形队列返回 1，未提交受保护工作。SurfaceFlinger 也未启用受保护上下文。四项 Vulkan 扩展与 FP64 仍缺失。候选 clvk 两种内核回读通过，临时探针及库已清理。
+- `check-vermeer` 主机 428 项测试、`check-board-off` 78 个对象通过。核对普通版和调试版配置，编译普通版相关对象。调试版 `vksec2` 以当前工作树构建，包含本地已有的 `shmfix1` 配套改动、clvk、启动日志、KASAN、SukiSU、ThinLTO 和 `USERDATA_FSCOMPRESS=1`。EROFS 60,751,872 字节，`verify-boot`、`verify-modules` 通过，含 183 个标签和 22 个模块，SukiSU 仍跳过符号检查。用同版 B 槽已校验备份的副本完成 QEMU 安装演练。未刷入或启动候选内核，受保护 GPU 地址空间、固件切换、端到端显示和扩展工作负载尚未验证。
+
+### 接入可选的 clvk GPU 计算并核对 Turnip 能力
+
+- 基于 `4ad0cd39ab50`。国行 OS4.0.2.0.XNKCNXM 的 Route-B 没有 KGSL，原相机适配层按 `c0077794f5ed` 对普通进程返回零平台。拆分 DDK 构建可指定 `VERMEER_CLVK_DIR`，从固定摘要的 Termux arm64 包加入 clvk、clspv 和独立 C++ 运行库。分派库保留原导出和相机入口，禁止将 clvk 句柄交给原厂私有实现。默认不打包 clvk。为容纳编译器，板级 ram15 上限、打包和安装校验同步扩至 64 MiB，vendor_boot 仍限 96 MiB。
+- 实机在同版 ROM 的 B 槽、`6.18.70-android17-6-4k-vermeer-cdspfix2`、SELinux Enforcing 下临时加载候选库。启动计数 95、96 时均枚举到一个 Turnip Adreno 740 GPU，在线编译并执行两个内核，16 个整数和 65,536 个 FP32 结果全部匹配。系统库和模拟相机进程名的对照均为零平台。两项 DSP 服务运行。临时文件已清理，未实测应用命名空间、SNPE 推理和相机工作流。
+- Turnip 报告 Vulkan 1.4.363，支持加速结构和光线查询。受保护内存、图形保护队列、受保护内存类型、视频解码队列族、光追管线、网格着色器和 FP64 均缺失。未公布 `VK_KHR_ray_tracing_pipeline`、`VK_EXT_mesh_shader`、`VK_QCOM_render_pass_transform` 和 `VK_KHR_video_decode_queue`。SurfaceFlinger 未初始化受保护设备。启动计数 96 时 `--require-opencl` 通过，加入 `--require-vulkan` 后返回 1。未改动 Vulkan 驱动或刷入候选包。
+- 主机 `check-vermeer` 在当前工作树通过 423 项测试。普通版与调试版均核对请求配置和生效配置，普通版编译挂载与 RAM 盘对象，调试版 `check-board-off` 编译 75 个对象。隔离无关覆盖层改动，使用同版 ROM、ThinLTO、启动日志、KASAN、SukiSU 和 `USERDATA_FSCOMPRESS=1` 构建 `clvk1`。EROFS 为 60,755,968 字节。三份 OpenCL 库与临时实测文件一致。`verify-boot`、`verify-modules` 通过，含 183 个 SELinux 标签、22 个模块和 3,044 项 CRC，沿用 SukiSU 跳过符号检查。未启用 clvk 的 `cdspfix2` 镜像亦通过校验。在核对摘要的同版 B 槽备份副本上用 QEMU 演练 AnyKernel3，内核、平台片段、板级 DTB 参数、init、SukiSU 和 fstab 与候选产物一致。
+
+### 核对 CDSP 兼容桥并补充 GPU 探测回归
+
+- 基于 `4ad0cd39ab50`。旧的 CDSP 节点权限记录早于 `38445e57e267`。核对 `cdspfix2` 的请求配置和生效配置，FastRPC 与 CDSP 兼容桥均已启用。修正板级说明中仍将 Route-B 视作无 CDSP 的表述。未改变启动、相机、GPU 或 DSP 的运行行为。
+- 原探测按扩展名检查 Vulkan 受保护内存，只枚举 OpenCL 设备。新增独立 arm64 探针，按 Vulkan 1.1 核心特性、图形队列族和内存类型检查，满足条件时创建设备并取得受保护队列。对各 OpenCL GPU 提交计算并回读，识别提交成功却未执行的情况。
+- 主机验证使用 Khronos 头文件和 QEMU，`make -f build.mk check-vermeer` 的 415 项单测通过。主机编译的相机适配库在模拟无 KGSL 时返回 `-1001` 和零平台。Linux arm64 探针在 QEMU 模拟后端上分辨正常计算与空跑。Android arm64 产物通过交叉编译与 ELF 检查。
+- 用原参数复核 OS4.0.2.0.XNKCNXM、`6.18.70-android17-6-4k-vermeer-cdspfix2` 调试版已有产物，`verify-boot` 和 `verify-modules` 通过。SukiSU 沿用跳过符号检查的设置。
+- 实机复测为同版 ROM、B 槽、`cdspfix2`、启动计数 95、SELinux Enforcing。临时上传的探针与主机 SHA-256 一致，测试后已清理。设备上的 OpenCL 适配库与 Turnip 库分别匹配该版构建产物。无 KGSL，普通调用返回 `-1001` 和零平台，未执行 OpenCL 计算或测试应用推理。
+- Turnip Adreno 740 报告 Vulkan 1.4.363，`shaderFloat64=0`，未公布 `VK_KHR_ray_tracing_pipeline`、`VK_EXT_mesh_shader`、`VK_QCOM_render_pass_transform` 和 `VK_KHR_video_decode_queue`。受保护内存特性、受保护图形队列和受保护内存类型均为零，探针跳过受保护设备创建。SurfaceFlinger 的 Graphite 后端也报告未初始化受保护设备且不支持受保护上下文。
+- 实机配置启用 FastRPC 和兼容桥，CDSP 远端处理器、`vendor.cdsprpcd` 和 `vendor.dspservice` 均为 `running`，守护进程持有 `/dev/adsprpc-smd-secure`，未发起新的 DSP 推理。主机校验同版 B 槽备份后，用 QEMU 运行 `cdspfix2` 调试版 SukiSU 安装包的修补步骤。三个输出的 SHA-256 逐一匹配本次读取的 B 槽分区。未重刷、重启或切槽。
+
 ## 未提交 · 哔哩哔哩 HEVC 视频停在首帧
 
 国行 OS4.0.2.0.XNKCNXM、Vermeer v2、哔哩哔哩 9.24.0 实机复现。横屏 1920×1080 和竖屏 1080×1920 的 QTI HEVC 解码器均输出 Venus NV12，SurfaceTexture 逐帧创建 EGLImage 失败（0x300c，格式 2141391876），随后播放器报告 updateTexImage 错误。设备已加载 `e5cc6d5edd93` 的帧历史锁修复。`9a4f7894816e` 的转换只对 P010 改选 RGB，8 位 NV12 仍直接传到纹理消费者。
