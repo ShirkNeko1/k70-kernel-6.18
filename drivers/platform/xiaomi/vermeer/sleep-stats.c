@@ -165,7 +165,7 @@ struct vermeer_votes {
 	u64 sync_ticks[20];
 };
 
-/* Only the stock Vermeer layout has a known 20-word tail. */
+/* End of the variable-length DDR statistics table. */
 static int vote_offset(void __iomem *base)
 {
 	u32 off = msg_offset(readl(base + 0x1c));
@@ -340,6 +340,13 @@ static int read_votes(struct vermeer_votes *v, u32 *words, const char *phase)
 	off = vote_offset(v->base);
 	if (off < 0)
 		return off;
+	/*
+	 * KAILUA AOP.HO.5.0-00411 writes the 20 BCM words at DDR + 0x138
+	 * regardless of the advertised row count. Only query the verified
+	 * layout. A different row count could overlap the response buffer.
+	 */
+	if (off != 0xb8 + 0x138)
+		return -EOPNOTSUPP;
 	if (phase)
 		for (i = 0; i < DRV_COUNT; i++)
 			prior[i] = readl(v->base + off + i * sizeof(u32));
@@ -423,7 +430,9 @@ void vermeer_snapshot_votes(struct vermeer_votes *v, bool resume)
 	off = read_votes(v, words, phase);
 	end = arch_timer_read_counter();
 	if (off < 0) {
-		v->sync_due = false;
+		/* A different vote layout need not invalidate the DDR rows. */
+		if (off != -EOPNOTSUPP)
+			v->sync_due = false;
 		pr_info("K70DRV: seq=%u phase=%s counter=%llu ticks=%llu err=%d\n",
 			v->seq, phase, end, end - start, off);
 		return;

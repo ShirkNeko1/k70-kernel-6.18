@@ -350,7 +350,7 @@ grep ' debugfs ' /proc/mounts
 cat /sys/kernel/debug/qcom_stats/vermeer_sleep
 ```
 
-需要核对 DDR 投票时，在清醒状态单独读取调试版的 `/sys/kernel/debug/qcom_stats/drvs_ddr_votes`。读取会向 AOP 请求一次快照。不要在挂起过程中轮询。见[20 个 DRV 槽位的采集和比较](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#ddr-投票快照)。
+需要核对 DDR 投票时，在清醒状态单独读取调试版的 `/sys/kernel/debug/qcom_stats/drvs_ddr_votes`。当前仅支持 19 行 DDR 表，其他行数不发送投票查询。读取会向 AOP 请求一次即时快照，恢复后的值无法证明睡眠期间是否撤票。不要在挂起过程中轮询。见[20 个 DRV 槽位的采集和比较](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#ddr-投票快照)。
 
 Vermeer 调试版在 s2idle 的 suspend_late 仅读取共享内存中的睡眠计数，resume_early 才向 AOP 请求 DDR 投票。保留完整的 `PM: suspend entry` 到 `PM: suspend exit` 内核日志。用 [suspend_votes.py](vendor/xiaomi/vermeer/scripts/suspend_votes.py) 配对 `K70DRV`。请求可能影响时序，挂起失败回滚也可能产生恢复快照。见[采集和解释方法](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#挂起与恢复的-ddr-投票)。
 

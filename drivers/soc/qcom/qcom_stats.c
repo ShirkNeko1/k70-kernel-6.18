@@ -6,6 +6,7 @@
 
 #include <linux/bitfield.h>
 #include <linux/debugfs.h>
+#include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/io.h>
 #include <linux/module.h>
@@ -242,19 +243,22 @@ static int qcom_ddr_stats_show(struct seq_file *s, void *d)
 	void __iomem *reg = (void __iomem *)s->private;
 	u32 entry_count;
 	int i, ret;
+	bool vermeer = IS_ENABLED(CONFIG_XIAOMI_VERMEER) &&
+		       of_machine_is_compatible("xiaomi,vermeer");
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_STATS)
 	struct ddr_stats_entry prior[DDR_STATS_MAX_NUM_MODES];
-	bool observe = of_machine_is_compatible("xiaomi,vermeer");
 	u64 start = 0;
 #endif
 
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_STATS)
+	guard(mutex)(&vermeer_freq_lock);
+#endif
 	entry_count = readl_relaxed(reg + DDR_STATS_NUM_MODES_ADDR);
 	if (entry_count > DDR_STATS_MAX_NUM_MODES)
 		return -EINVAL;
 
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_STATS)
-	guard(mutex)(&vermeer_freq_lock);
-	if (observe) {
+	if (vermeer) {
 		memcpy_fromio(prior, reg + DDR_STATS_ENTRY_START_ADDR, sizeof(*prior) * entry_count);
 		start = arch_timer_read_counter();
 	}
@@ -273,10 +277,20 @@ static int qcom_ddr_stats_show(struct seq_file *s, void *d)
 		ret = qmp_send(qcom_stats_qmp, "{class: ddr, action: freqsync}");
 		if (ret) {
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_STATS)
-			if (observe)
+			if (vermeer)
 				pr_info("K70FreqSync: err=%d start=%llu\n", ret, start);
 #endif
 			return ret;
+		}
+		/* On Vermeer the QMP ACK can precede publication in MSG RAM.
+		 * Match the resume reader and reject a changed table layout.
+		 */
+		if (vermeer) {
+			usleep_range(500, 650);
+			if (!entry_count ||
+			    readl(reg + DDR_STATS_MAGIC_KEY_ADDR) != DDR_STATS_MAGIC_KEY ||
+			    readl(reg + DDR_STATS_NUM_MODES_ADDR) != entry_count)
+				return -EAGAIN;
 		}
 	}
 
@@ -284,7 +298,7 @@ static int qcom_ddr_stats_show(struct seq_file *s, void *d)
 	memcpy_fromio(data, reg, sizeof(struct ddr_stats_entry) * entry_count);
 
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_STATS)
-	if (observe) {
+	if (vermeer) {
 		u32 counts = 0, durations = 0, names = 0;
 		u64 low = 0, freq = 0;
 

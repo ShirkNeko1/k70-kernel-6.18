@@ -1215,6 +1215,61 @@ int main(void) {
 }
 """)
 
+    def test_ddr_delayed_publication(self):
+        src = (ROOT / 'drivers/soc/qcom/qcom_stats.c').read_text()
+        body = src[src.index('static int qcom_ddr_stats_show('):
+                   src.index('DEFINE_SHOW_ATTRIBUTE(', src.index('static int qcom_ddr_stats_show('))]
+        self.execute(r"""
+#include <string.h>
+typedef uint32_t u32;
+#define __iomem
+#define IS_ENABLED(x) 1
+#define of_machine_is_compatible(x) board
+#define readl(p) (*(u32 *)(p))
+#define readl_relaxed readl
+#define memcpy_fromio memcpy
+""" + src[src.index('#define DDR_STATS_MAGIC_KEY'):src.index('#define DDR_STATS_CP_IDX')] + r"""
+struct seq_file { void *private; };
+struct ddr_stats_entry { u32 name, count; uint64_t duration; };
+static struct { u32 magic, modes; struct ddr_stats_entry row; } table;
+static bool board = true;
+static int fault, waits, printed;
+static void *qcom_stats_qmp = &table;
+static int qmp_send(void *q, const char *msg) { return fault == 1 ? -EIO : 0; }
+static void usleep_range(int min, int max)
+{
+    assert(min >= 500 && max >= min);
+    waits++;
+    table.row.count = 7;
+    if (fault == 2) table.modes++;
+    if (fault == 3) table.magic = 0;
+}
+static void qcom_ddr_stats_print(struct seq_file *s, struct ddr_stats_entry *row)
+{
+    assert(row->count == (board ? 7 : 0));
+    printed++;
+}
+""" + body + r"""
+int main(void)
+{
+    struct seq_file s = { &table };
+    table.magic = DDR_STATS_MAGIC_KEY;
+    table.modes = 1;
+    assert(!qcom_ddr_stats_show(&s, NULL) && printed == 1);
+    fault = 1;
+    assert(qcom_ddr_stats_show(&s, NULL) == -EIO && waits == 1);
+    fault = 2;
+    assert(qcom_ddr_stats_show(&s, NULL) == -EAGAIN);
+    table.modes = 1;
+    fault = 3;
+    assert(qcom_ddr_stats_show(&s, NULL) == -EAGAIN && printed == 1);
+    board = false;
+    table.row.count = 0;
+    assert(!qcom_ddr_stats_show(&s, NULL) && waits == 3 && printed == 2);
+    return 0;
+}
+""")
+
     def test_ddr_comparison(self):
         import runpy
         compare = runpy.run_path(str(Path(__file__).with_name('compare_ddr_sync.py')))['compare']
@@ -1517,6 +1572,10 @@ int main(void) {
     assert(vermeer_votes_show(&s, NULL) == -EINVAL);
     mem[0xbc/4] = 21;
     assert(vermeer_votes_show(&s, NULL) == -EINVAL && !calls);
+    mem[0xbc/4] = 18;
+    assert(vermeer_votes_show(&s, NULL) == -EOPNOTSUPP && !calls && !words);
+    mem[0xbc/4] = 20;
+    assert(vermeer_votes_show(&s, NULL) == -EOPNOTSUPP && !calls && !words);
     mem[0xbc/4] = 19;
     error = -ETIMEDOUT;
     assert(vermeer_votes_show(&s, NULL) == error);
@@ -1566,7 +1625,7 @@ int main(void) {
     vermeer_snapshot_votes(&v, false);
     mock_time += NSEC_PER_SEC;
     vermeer_snapshot_votes(&v, true);
-    assert(!syncs && v.sync_due);
+    assert(!syncs && v.sync_due && calls == 5);
     vermeer_freqsync(&v, true);
     assert(strstr(output, "aosd=0 cxsd=0 ddr=7"));
     assert(syncs == 1 && waits == 1 && strstr(output, "durations=0x1 empty=0x2 lpm=1"));
