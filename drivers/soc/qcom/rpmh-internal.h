@@ -9,6 +9,8 @@
 
 #include <linux/bitmap.h>
 #include <linux/wait.h>
+#include <linux/timer.h>
+#include <linux/workqueue.h>
 #include <soc/qcom/tcs.h>
 
 #define TCS_TYPE_NR			4
@@ -114,10 +116,40 @@ struct rsc_ver {
  *                      cache_lock.
  * @tcs_wait:           Wait queue used to wait for @tcs_in_use to free up a
  *                      slot
+ * @slot_copy:          Controller-owned commands for asynchronous or detached votes.
+ * @deadline_ns:        Active slot deadlines on CLOCK_BOOTTIME.
+ * @post_seq:           PM post events completed on this controller.
+ * @post_retries:       Clock withdrawals deferred until the PM post event.
+ * @wait_pm:            Notify blocked senders before the worker freezes.
+ * @freezing:           Do not wait for deferred cleanup during system sleep.
+ * @reap_paused:        System sleep has stopped the background timer.
+ * @stalled:            Slots already reported during a power collapse veto.
+ * @reap_timer:         Deferrable check for overdue active requests.
+ * @reap_targets:       Overdue slots still owned by the same transfer.
+ * @reap_work:          Check for lost interrupts outside the idle path.
+ * @cleanup:            Reserved slots awaiting verified hardware cleanup.
+ * @masked:             Slot IRQs masked after a failed clear or disarm.
+ * @tcs_armed:          Triggered active transfers awaiting a completion status.
  * @client:             Handle to the DRV's client.
  * @dev:                RSC device.
  */
 struct rsc_drv {
+#ifdef CONFIG_XIAOMI_VERMEER
+	struct rpmh_request slot_copy[MAX_TCS_PER_TYPE];
+	u64 deadline_ns[MAX_TCS_NR];
+	u32 post_seq;
+	struct list_head post_retries;
+	struct notifier_block wait_pm;
+	bool freezing;
+	bool reap_paused;
+	struct timer_list reap_timer;
+	struct work_struct reap_work;
+	u32 reap_targets;
+	u32 stalled;
+	u32 cleanup;
+	u32 masked;
+	u32 tcs_armed;
+#endif
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
 	atomic_t vermeer_busy, vermeer_failed, vermeer_off, vermeer_on;
 #endif
@@ -142,11 +174,18 @@ struct rsc_drv {
 	u32 *regs;
 };
 
+#define RPMH_TIMEOUT_MSEC 10000
+#define RPMH_TIMEOUT_MS msecs_to_jiffies(RPMH_TIMEOUT_MSEC)
+#define RPMH_TIMEOUT_NS (RPMH_TIMEOUT_MSEC * (u64)NSEC_PER_MSEC)
 int rpmh_rsc_send_data(struct rsc_drv *drv, const struct tcs_request *msg);
-#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
+#ifdef CONFIG_XIAOMI_VERMEER
+void rpmh_commit_active(struct rpmh_ctrlr *ctrlr, const struct tcs_request *msg);
+void rpmh_rsc_detach(struct rsc_drv *drv, struct rpmh_request *msgs, int count);
+#endif
 #define CMD_STATUS_ISSUED		BIT(8)
 #define CMD_STATUS_COMPL		BIT(16)
 
+#if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
 struct vermeer_banks {
 	u32 expected[2], enabled[2], busy;
 };

@@ -22,12 +22,11 @@
 #endif
 #include <linux/wait.h>
 
+#include <dt-bindings/soc/qcom,rpmh-rsc.h>
 #include <soc/qcom/cmd-db.h>
 #include <soc/qcom/rpmh.h>
 
 #include "rpmh-internal.h"
-
-#define RPMH_TIMEOUT_MS			msecs_to_jiffies(10000)
 
 #define DEFINE_RPMH_MSG_ONSTACK(device, s, q, name)	\
 	struct rpmh_request name = {			\
@@ -889,30 +888,13 @@ static struct cache_req *__find_req(struct rpmh_ctrlr *ctrlr, u32 addr)
 	return req;
 }
 
-static struct cache_req *cache_rpm_request(struct rpmh_ctrlr *ctrlr, const struct device *dev,
-					   enum rpmh_state state,
-					   struct tcs_cmd *cmd)
+static void rpmh_update_cache_locked(struct rpmh_ctrlr *ctrlr, const struct device *dev,
+				     struct cache_req *req, enum rpmh_state state,
+				     const struct tcs_cmd *cmd)
 {
-	struct cache_req *req;
-	unsigned long flags;
 	u32 old_sleep_val, old_wake_val;
 
-	spin_lock_irqsave(&ctrlr->cache_lock, flags);
-	req = __find_req(ctrlr, cmd->addr);
-	if (req)
-		goto existing;
-
-	req = kzalloc(sizeof(*req), GFP_ATOMIC);
-	if (!req) {
-		req = ERR_PTR(-ENOMEM);
-		goto unlock;
-	}
-
-	req->addr = cmd->addr;
-	req->sleep_val = req->wake_val = UINT_MAX;
-	list_add_tail(&req->list, &ctrlr->cache);
-
-existing:
+	lockdep_assert_held(&ctrlr->cache_lock);
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
 	/* Track the cache writer, including active writes that replace wake. */
 	if (((cmd->addr >> 16) & 7) == CMD_DB_HW_ARC) {
@@ -943,12 +925,61 @@ existing:
 			 req->wake_val != old_wake_val) &&
 			 req->sleep_val != UINT_MAX &&
 			 req->wake_val != UINT_MAX;
+}
+
+static struct cache_req *cache_rpm_request(struct rpmh_ctrlr *ctrlr, const struct device *dev,
+					   enum rpmh_state state,
+					   struct tcs_cmd *cmd)
+{
+	struct cache_req *req;
+	unsigned long flags;
+
+	spin_lock_irqsave(&ctrlr->cache_lock, flags);
+	req = __find_req(ctrlr, cmd->addr);
+	if (req)
+		goto existing;
+
+	req = kzalloc(sizeof(*req), GFP_ATOMIC);
+	if (!req) {
+		req = ERR_PTR(-ENOMEM);
+		goto unlock;
+	}
+
+	req->addr = cmd->addr;
+	req->sleep_val = req->wake_val = UINT_MAX;
+	list_add_tail(&req->list, &ctrlr->cache);
+
+existing:
+	/* Active requests publish in TCS reservation order, not caller order. */
+	if (!IS_ENABLED(CONFIG_XIAOMI_VERMEER) || state != RPMH_ACTIVE_ONLY_STATE)
+		rpmh_update_cache_locked(ctrlr, dev, req, state, cmd);
 
 unlock:
 	spin_unlock_irqrestore(&ctrlr->cache_lock, flags);
 
 	return req;
 }
+
+#ifdef CONFIG_XIAOMI_VERMEER
+/* __rpmh_write preallocates these entries. Batches do not update wake votes. */
+void rpmh_commit_active(struct rpmh_ctrlr *ctrlr, const struct tcs_request *msg)
+{
+	const struct rpmh_request *req = container_of(msg, struct rpmh_request, msg);
+	int i;
+
+	if (!req->dev)
+		return;
+
+	guard(spinlock_irqsave)(&ctrlr->cache_lock);
+	for (i = 0; i < msg->num_cmds; i++) {
+		struct cache_req *entry = __find_req(ctrlr, msg->cmds[i].addr);
+
+		if (WARN_ON_ONCE(!entry))
+			continue;
+		rpmh_update_cache_locked(ctrlr, req->dev, entry, msg->state, &msg->cmds[i]);
+	}
+}
+#endif
 
 /**
  * __rpmh_write: Cache and send the RPMH request
@@ -1016,6 +1047,16 @@ static int __fill_rpmh_msg(struct rpmh_request *req, enum rpmh_state state,
 int rpmh_write_async(const struct device *dev, enum rpmh_state state,
 		     const struct tcs_cmd *cmd, u32 n)
 {
+#ifdef CONFIG_XIAOMI_VERMEER
+	/* The RSC copies active commands into the reserved slot before return. */
+	struct rpmh_request local = { .dev = dev };
+	int ret;
+
+	ret = __fill_rpmh_msg(&local, state, cmd, n);
+	if (ret)
+		return ret;
+	return __rpmh_write(dev, state, &local);
+#else
 	struct rpmh_request *rpm_msg;
 	int ret;
 
@@ -1031,6 +1072,7 @@ int rpmh_write_async(const struct device *dev, enum rpmh_state state,
 	}
 
 	return __rpmh_write(dev, state, rpm_msg);
+#endif
 }
 EXPORT_SYMBOL_GPL(rpmh_write_async);
 
@@ -1060,7 +1102,14 @@ int rpmh_write(const struct device *dev, enum rpmh_state state,
 		return ret;
 
 	ret = wait_for_completion_timeout(&compl, RPMH_TIMEOUT_MS);
+#ifdef CONFIG_XIAOMI_VERMEER
+	if (!ret) {
+		rpmh_rsc_detach(ctrlr_to_drv(get_rpmh_ctrlr(dev)), &rpm_msg, 1);
+		dev_err_ratelimited(dev, "RPMh transfer timed out\n");
+	}
+#else
 	WARN_ON(!ret);
+#endif
 	return (ret > 0) ? 0 : -ETIMEDOUT;
 }
 EXPORT_SYMBOL_GPL(rpmh_write);
@@ -1125,7 +1174,8 @@ static int flush_batch(struct rpmh_ctrlr *ctrlr, bool drop_floor, bool *rewritte
 }
 
 static int rpmh_do_batch(const struct device *dev, enum rpmh_state state,
-			 const struct tcs_cmd *cmd, u32 *n, bool mc_floor)
+			 const struct tcs_cmd *cmd, u32 *n, bool mc_floor,
+			 struct batch_cache_req **prepared)
 {
 	struct batch_cache_req *req;
 	struct rpmh_request *rpm_msgs;
@@ -1139,8 +1189,15 @@ static int rpmh_do_batch(const struct device *dev, enum rpmh_state state,
 	if (!cmd || !n)
 		return -EINVAL;
 
-	while (n[count] > 0)
+	while (n[count] > 0) {
+#ifdef CONFIG_XIAOMI_VERMEER
+		/* Validate the entire batch before any slot can be triggered. */
+		if (n[count] > MAX_RPMH_PAYLOAD ||
+		    n[count] > ctrlr_to_drv(ctrlr)->tcs[ACTIVE_TCS].ncpt)
+			return -EINVAL;
+#endif
 		count++;
+	}
 	if (!count)
 		return -EINVAL;
 
@@ -1158,12 +1215,17 @@ static int rpmh_do_batch(const struct device *dev, enum rpmh_state state,
 	rpm_msgs = req->rpm_msgs;
 
 	for (i = 0; i < count; i++) {
-		__fill_rpmh_msg(rpm_msgs + i, state, cmd, n[i]);
+		ret = __fill_rpmh_msg(rpm_msgs + i, state, cmd, n[i]);
+		if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) && ret)
+			goto exit;
 		cmd += n[i];
 	}
 
 	if (state != RPMH_ACTIVE_ONLY_STATE) {
-		cache_batch(ctrlr, req);
+		if (prepared)
+			*prepared = req;
+		else
+			cache_batch(ctrlr, req);
 		return 0;
 	}
 
@@ -1184,12 +1246,17 @@ static int rpmh_do_batch(const struct device *dev, enum rpmh_state state,
 	while (i--) {
 		time_left = wait_for_completion_timeout(&compls[i], time_left);
 		if (!time_left) {
+#ifdef CONFIG_XIAOMI_VERMEER
+			rpmh_rsc_detach(ctrlr_to_drv(ctrlr), rpm_msgs, i + 1);
+			dev_err_ratelimited(dev, "RPMh batch timed out\n");
+#else
 			/*
 			 * Better hope they never finish because they'll signal
 			 * the completion that we're going to free once
 			 * we've returned from this function.
 			 */
 			WARN_ON(1);
+#endif
 			ret = -ETIMEDOUT;
 			goto exit;
 		}
@@ -1221,16 +1288,48 @@ exit:
 int rpmh_write_batch(const struct device *dev, enum rpmh_state state,
 		     const struct tcs_cmd *cmd, u32 *n)
 {
-	return rpmh_do_batch(dev, state, cmd, n, false);
+	return rpmh_do_batch(dev, state, cmd, n, false, NULL);
 }
 EXPORT_SYMBOL_GPL(rpmh_write_batch);
 
 #if IS_ENABLED(CONFIG_INTERCONNECT_QCOM_BCM_VOTER_VERMEER)
 int vermeer_cache_mc_floor(const struct device *dev, const struct tcs_cmd *cmd, u32 *n)
 {
-	return rpmh_do_batch(dev, RPMH_SLEEP_STATE, cmd, n, true);
+	return rpmh_do_batch(dev, RPMH_SLEEP_STATE, cmd, n, true, NULL);
 }
 EXPORT_SYMBOL_GPL(vermeer_cache_mc_floor);
+#endif
+
+#ifdef CONFIG_XIAOMI_VERMEER
+/* Never expose a partial BCM pair to rpmh_flush(), even on allocation failure. */
+int vermeer_rpmh_replace_batch(const struct device *dev, const struct tcs_cmd *wake,
+			       const struct tcs_cmd *sleep, u32 *n, bool mc_floor)
+{
+	struct rpmh_ctrlr *ctrlr = get_rpmh_ctrlr(dev);
+	struct batch_cache_req *w, *s, *req, *tmp;
+	LIST_HEAD(old);
+	int ret;
+
+	ret = rpmh_do_batch(dev, RPMH_WAKE_ONLY_STATE, wake, n, false, &w);
+	if (ret)
+		return ret;
+	ret = rpmh_do_batch(dev, RPMH_SLEEP_STATE, sleep, n, mc_floor, &s);
+	if (ret) {
+		kfree(w);
+		return ret;
+	}
+
+	scoped_guard(spinlock_irqsave, &ctrlr->cache_lock) {
+		list_splice_init(&ctrlr->batch_cache, &old);
+		list_add_tail(&w->list, &ctrlr->batch_cache);
+		list_add_tail(&s->list, &ctrlr->batch_cache);
+		ctrlr->dirty = true;
+	}
+	list_for_each_entry_safe(req, tmp, &old, list)
+		kfree(req);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(vermeer_rpmh_replace_batch);
 #endif
 
 static int send_single(struct rpmh_ctrlr *ctrlr, enum rpmh_state state,

@@ -9,6 +9,8 @@
 #include <linux/atomic.h>
 #include <linux/cpu_pm.h>
 #include <linux/delay.h>
+#include <linux/devm-helpers.h>
+#include <linux/freezer.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
@@ -26,10 +28,12 @@
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/suspend.h>
+#include <linux/timekeeping.h>
 #include <linux/wait.h>
 
 #include <clocksource/arm_arch_timer.h>
 #include <soc/qcom/cmd-db.h>
+#include <soc/qcom/rpmh.h>
 #include <soc/qcom/tcs.h>
 #include <dt-bindings/soc/qcom,rpmh-rsc.h>
 
@@ -441,7 +445,7 @@ static const struct tcs_request *get_req_from_tcs(struct rsc_drv *drv,
  * Note that the AP is only in charge of triggering active-only transfers.
  * The AP never triggers sleep/wake values using this function.
  */
-static void __tcs_set_trigger(struct rsc_drv *drv, int tcs_id, bool trigger)
+static void __maybe_unused __tcs_set_trigger(struct rsc_drv *drv, int tcs_id, bool trigger)
 {
 	u32 enable;
 	u32 reg = drv->regs[RSC_DRV_CONTROL];
@@ -488,6 +492,486 @@ static void enable_tcs_irq(struct rsc_drv *drv, int tcs_id, bool enable)
 	writel_relaxed(data, drv->tcs_base + reg);
 }
 
+#ifdef CONFIG_XIAOMI_VERMEER
+/*
+ * A missing IRQ must not pin caller memory. Keep the exact command list
+ * for resource exclusion even if CMD_ENABLE subsequently reads as zero.
+ * Only one of ACTIVE and borrowed WAKE can serve a given controller.
+ */
+static const struct tcs_request *rpmh_slot_copy(struct rsc_drv *drv, int index,
+						const struct tcs_request *msg)
+{
+	struct rpmh_request *copy = &drv->slot_copy[index];
+
+	lockdep_assert_held(&drv->lock);
+	memcpy(copy->cmd, msg->cmds, msg->num_cmds * sizeof(*copy->cmd));
+	copy->msg = *msg;
+	copy->msg.cmds = copy->cmd;
+	return &copy->msg;
+}
+
+/* Device prepare runs after the freezer has waited for active workers. */
+static bool rpmh_poll_interrupted(void)
+{
+#if defined(CONFIG_FREEZER) && IS_BUILTIN(CONFIG_QCOM_RPMH)
+	if (READ_ONCE(pm_freezing))
+		return true;
+#endif
+	return pm_suspend_in_progress();
+}
+
+/* Bound IRQ latency even if a control register stops accepting writes. */
+static bool rpmh_active_write(struct rsc_drv *drv, int reg, int id, u32 value, bool can_sleep)
+{
+	void __iomem *addr = tcs_reg_addr(drv, reg, id);
+	u32 actual;
+	int i;
+
+	writel(value, addr);
+	for (i = 0; i < 10; i++) {
+		if (readl(addr) == value)
+			return true;
+		udelay(1);
+	}
+	if (readl(addr) == value)
+		return true;
+	if (!can_sleep || rpmh_poll_interrupted())
+		return false;
+
+	/* Only a submitting task may sleep. Stop polling when suspend starts. */
+	if (readl_poll_timeout(addr, actual, actual == value || rpmh_poll_interrupted(),
+			       1000, USEC_PER_SEC))
+		return false;
+	return actual == value;
+}
+
+static bool rpmh_disarm(struct rsc_drv *drv, int id, bool can_sleep)
+{
+	u32 reg = drv->regs[RSC_DRV_CONTROL];
+	u32 value = read_tcs_reg(drv, reg, id) & ~TCS_AMC_MODE_TRIGGER;
+
+	/* Hardware requires trigger low before clearing AMC mode. */
+	return rpmh_active_write(drv, reg, id, value, can_sleep) &&
+	       rpmh_active_write(drv, reg, id, value & ~TCS_AMC_MODE_ENABLE, can_sleep);
+}
+
+/* Only the selected bit is stable across concurrent slot completions. */
+static bool rpmh_irq_matches(struct rsc_drv *drv, int reg, int id, bool set)
+{
+	int i;
+
+	lockdep_assert_held(&drv->lock);
+	for (i = 0; i < 10; i++) {
+		if (!!(readl(drv->tcs_base + drv->regs[reg]) & BIT(id)) == set)
+			return true;
+		udelay(1);
+	}
+	return !!(readl(drv->tcs_base + drv->regs[reg]) & BIT(id)) == set;
+}
+
+static void rpmh_mask_slot(struct rsc_drv *drv, int id)
+{
+	lockdep_assert_held(&drv->lock);
+	enable_tcs_irq(drv, id, false);
+	/* A delayed disable can land even if the immediate read still says on. */
+	drv->masked |= BIT(id);
+	if (!rpmh_irq_matches(drv, RSC_DRV_IRQ_ENABLE, id, false))
+		dev_err_ratelimited(drv->dev, "RPMh TCS %d IRQ mask failed\n", id);
+}
+
+static void rpmh_defer_cleanup(struct rsc_drv *drv, int id, bool backoff)
+{
+	lockdep_assert_held(&drv->lock);
+	rpmh_mask_slot(drv, id);
+	drv->cleanup |= BIT(id);
+	/* First retry on the next natural tick, then back off on worker failure. */
+	drv->deadline_ns[id] = backoff ? ktime_get_boottime_ns() + RPMH_TIMEOUT_NS : 0;
+	if (!drv->reap_paused)
+		timer_reduce(&drv->reap_timer, jiffies + (backoff ? RPMH_TIMEOUT_MS : 1));
+	/* A sender may already be asleep when the IRQ hands off cleanup. */
+	if (drv->freezing)
+		wake_up(&drv->tcs_wait);
+	dev_err_ratelimited(drv->dev, "RPMh TCS %d cleanup deferred\n", id);
+}
+
+enum rpmh_reap_source {
+	RPMH_REAP_IRQ,
+	RPMH_REAP_POLL,
+	RPMH_REAP_WORK,
+};
+
+/*
+ * IRQ and timeout recovery compete for the same latched status. Claim it
+ * once, retaining tcs_in_use throughout the slow hardware disarm sequence.
+ * No caller-owned pointer may escape the final locked section.
+ */
+static u32 rpmh_rsc_reap(struct rsc_drv *drv, enum rpmh_reap_source source)
+{
+	struct tcs_group *tcs = &drv->tcs[ACTIVE_TCS];
+	unsigned long pending, stale, retry;
+	bool released = false;
+	u32 status, remaining;
+	int i;
+
+	if (!tcs->num_tcs)
+		tcs = &drv->tcs[WAKE_TCS];
+
+	scoped_guard(spinlock_irqsave, &drv->lock) {
+		if (source == RPMH_REAP_POLL && !drv->tcs_armed && !drv->cleanup)
+			return 0;
+		if (source == RPMH_REAP_WORK && !drv->reap_targets)
+			return 0;
+		status = readl(drv->tcs_base + drv->regs[RSC_DRV_IRQ_STATUS]) & tcs->mask;
+		pending = status & drv->tcs_armed;
+		/* Cleanup owns only completed or never-triggered reservations. */
+		retry = drv->cleanup;
+		if (source == RPMH_REAP_WORK) {
+			pending = (pending | retry) & drv->reap_targets;
+		} else if (source == RPMH_REAP_POLL) {
+			/* Backoff can expire while the timer and worker are frozen. */
+			u64 now = retry ? ktime_get_boottime_ns() : 0;
+
+			for_each_set_bit(i, &retry, MAX_TCS_NR)
+				if (drv->deadline_ns[i] <= now)
+					pending |= BIT(i);
+		}
+		drv->cleanup &= ~pending;
+		drv->tcs_armed &= ~pending;
+		drv->reap_targets &= ~pending;
+		remaining = drv->reap_targets;
+		drv->stalled &= ~pending;
+		if (source == RPMH_REAP_IRQ && (status & ~pending)) {
+			writel_relaxed(status & ~pending,
+				       drv->tcs_base + drv->regs[RSC_DRV_IRQ_CLEAR]);
+			stale = readl(drv->tcs_base + drv->regs[RSC_DRV_IRQ_STATUS]) &
+				status & ~pending;
+			if (stale & drv->masked)
+				stale &= ~drv->masked |
+					 readl(drv->tcs_base + drv->regs[RSC_DRV_IRQ_ENABLE]);
+			for_each_set_bit(i, &stale, MAX_TCS_NR)
+				rpmh_mask_slot(drv, i);
+		}
+	}
+
+	for_each_set_bit(i, &pending, MAX_TCS_NR) {
+		const struct tcs_request *req;
+		bool backoff = source == RPMH_REAP_WORK && (retry & BIT(i));
+		bool clean;
+
+		/* Never hold other claimed completions across a sleeping poll. */
+		clean = rpmh_disarm(drv, i, false) &&
+			rpmh_active_write(drv, drv->regs[RSC_DRV_CMD_ENABLE], i, 0, false);
+
+		guard(spinlock_irqsave)(&drv->lock);
+		if (!clean) {
+			rpmh_defer_cleanup(drv, i, backoff);
+			continue;
+		}
+		writel_relaxed(BIT(i), drv->tcs_base + drv->regs[RSC_DRV_IRQ_CLEAR]);
+		if (!drv->tcs[ACTIVE_TCS].num_tcs) {
+			enable_tcs_irq(drv, i, false);
+			clean = rpmh_irq_matches(drv, RSC_DRV_IRQ_ENABLE, i, false);
+		}
+		if (!clean || !rpmh_irq_matches(drv, RSC_DRV_IRQ_STATUS, i, false)) {
+			rpmh_defer_cleanup(drv, i, backoff);
+			continue;
+		}
+
+		req = get_req_from_tcs(drv, i);
+		tcs->req[i - tcs->offset] = NULL;
+		clear_bit(i, drv->tcs_in_use);
+		released = true;
+		if (req) {
+			trace_rpmh_tx_done(drv, i, req);
+			if (req != &drv->slot_copy[i - tcs->offset].msg)
+				rpmh_tx_done(req);
+		}
+	}
+	if (released)
+		wake_up(&drv->tcs_wait);
+	return remaining;
+}
+
+static irqreturn_t tcs_tx_done(int irq, void *p)
+{
+	rpmh_rsc_reap(p, RPMH_REAP_IRQ);
+	return IRQ_HANDLED;
+}
+
+/* Detach without freeing hardware slots or waiting on an unrelated IRQ. */
+void rpmh_rsc_detach(struct rsc_drv *drv, struct rpmh_request *msgs, int count)
+{
+	struct tcs_group *tcs = get_tcs_for_msg(drv, &msgs->msg);
+	int i;
+
+	if (IS_ERR(tcs) || count <= 0)
+		return;
+
+	rpmh_rsc_reap(drv, RPMH_REAP_POLL);
+	guard(spinlock_irqsave)(&drv->lock);
+	for (i = 0; i < tcs->num_tcs; i++) {
+		const struct tcs_request *req = tcs->req[i];
+
+		/* Bound IRQ-off work by the slot count, even for large batches. */
+		if (req && (unsigned long)req >= (unsigned long)&msgs[0].msg &&
+		    (unsigned long)req <= (unsigned long)&msgs[count - 1].msg)
+			tcs->req[i] = rpmh_slot_copy(drv, i, req);
+	}
+}
+
+/*
+ * CPU PM and genpd can run with the tick frozen and RCU idle. Check for
+ * missed completions on a natural wakeup, outside both notifier chains.
+ */
+static void rpmh_scan_stalled(struct rsc_drv *drv)
+{
+	unsigned long armed, delay;
+	u64 now, delay_ns = RPMH_TIMEOUT_NS;
+	u32 targets = 0;
+	int i;
+
+	scoped_guard(spinlock_irqsave, &drv->lock) {
+		armed = drv->tcs_armed | drv->cleanup;
+		if (drv->reap_paused || !armed)
+			return;
+
+		now = ktime_get_boottime_ns();
+		for_each_set_bit(i, &armed, MAX_TCS_NR) {
+			u64 deadline = drv->deadline_ns[i];
+
+			if (deadline > now) {
+				if (deadline - now < delay_ns)
+					delay_ns = deadline - now;
+			} else if (!(drv->stalled & BIT(i))) {
+				targets |= BIT(i);
+			}
+		}
+		/* Already reported slots need work only on a late completion. */
+		if (drv->stalled & armed)
+			targets |= readl(drv->tcs_base + drv->regs[RSC_DRV_IRQ_STATUS]) &
+				   drv->stalled & armed;
+		targets &= ~drv->reap_targets;
+		drv->reap_targets |= targets;
+		delay = nsecs_to_jiffies(delay_ns);
+		mod_timer(&drv->reap_timer, jiffies + (delay ?: 1));
+	}
+	if (targets)
+		queue_work(system_freezable_wq, &drv->reap_work);
+}
+
+static void rpmh_check_stalled(struct timer_list *timer)
+{
+	struct rsc_drv *drv = timer_container_of(drv, timer, reap_timer);
+
+	rpmh_scan_stalled(drv);
+}
+
+static void rpmh_stop_retry(void *data)
+{
+	struct vermeer_rpmh_retry *retry = data;
+	struct rsc_drv *drv = dev_get_drvdata(retry->dev->parent);
+
+	scoped_guard(spinlock_irqsave, &drv->lock) {
+		retry->stopped = true;
+		list_del_init(&retry->pending);
+	}
+	cancel_work_sync(&retry->work);
+}
+
+int devm_vermeer_rpmh_retry_init(struct device *dev, struct vermeer_rpmh_retry *retry,
+				work_func_t fn)
+{
+	retry->dev = dev;
+	retry->stopped = false;
+	INIT_LIST_HEAD(&retry->pending);
+	INIT_WORK(&retry->work, fn);
+	return devm_add_action_or_reset(dev, rpmh_stop_retry, retry);
+}
+EXPORT_SYMBOL_GPL(devm_vermeer_rpmh_retry_init);
+
+/* Serialize enrolment with PM_POST, including the suspend abort path. */
+bool vermeer_rpmh_defer_retry(struct vermeer_rpmh_retry *retry,
+			      enum vermeer_rpmh_retry_action action)
+{
+	struct rsc_drv *drv = dev_get_drvdata(retry->dev->parent);
+
+	guard(spinlock_irqsave)(&drv->lock);
+	if (retry->stopped)
+		return true;
+	if (action == VERMEER_RETRY_CANCEL) {
+		list_del_init(&retry->pending);
+		return true;
+	}
+	if (drv->freezing) {
+		if (list_empty(&retry->pending))
+			list_add_tail(&retry->pending, &drv->post_retries);
+		return true;
+	}
+	if (action == VERMEER_RETRY_CHECK) {
+		retry->post_seq = drv->post_seq;
+		return false;
+	}
+	/* Never loop on a persistent rejection within the same PM cycle. */
+	if (action == VERMEER_RETRY_RESUBMIT && retry->post_seq == drv->post_seq)
+		return false;
+	queue_work(system_freezable_wq, &retry->work);
+	return true;
+}
+EXPORT_SYMBOL_GPL(vermeer_rpmh_defer_retry);
+
+static void rpmh_dispatch_retries(struct rsc_drv *drv)
+{
+	struct vermeer_rpmh_retry *retry, *tmp;
+
+	lockdep_assert_held(&drv->lock);
+	list_for_each_entry_safe(retry, tmp, &drv->post_retries, pending) {
+		list_del_init(&retry->pending);
+		queue_work(system_freezable_wq, &retry->work);
+	}
+}
+
+/* PM prepare notifiers precede task and workqueue freezing. */
+static int rpmh_wait_pm_notify(struct notifier_block *nb, unsigned long event, void *unused)
+{
+	struct rsc_drv *drv = container_of(nb, struct rsc_drv, wait_pm);
+	bool entering;
+
+	switch (event) {
+	case PM_SUSPEND_PREPARE:
+	case PM_HIBERNATION_PREPARE:
+	case PM_RESTORE_PREPARE:
+		entering = true;
+		break;
+	case PM_POST_SUSPEND:
+	case PM_POST_HIBERNATION:
+	case PM_POST_RESTORE:
+		entering = false;
+		break;
+	default:
+		return NOTIFY_DONE;
+	}
+
+	guard(spinlock_irqsave)(&drv->lock);
+	drv->freezing = entering;
+	if (entering && drv->cleanup)
+		wake_up(&drv->tcs_wait);
+	if (!entering) {
+		drv->post_seq++;
+		rpmh_dispatch_retries(drv);
+	}
+	return NOTIFY_OK;
+}
+
+static void rpmh_wait_pm_unregister(void *data)
+{
+	unregister_pm_notifier(data);
+}
+
+#ifdef CONFIG_PM_SLEEP
+static int rpmh_reap_prepare(struct device *dev)
+{
+	struct rsc_drv *drv = dev_get_drvdata(dev);
+
+	/* Block both rearm paths before waiting for a running callback. */
+	scoped_guard(spinlock_irqsave, &drv->lock)
+		drv->reap_paused = true;
+	timer_delete_sync(&drv->reap_timer);
+
+	/*
+	 * The timer queues outside drv->lock. Stop it before removing work
+	 * stranded by the freezer. Never flush a frozen queue or hold the
+	 * RSC lock while cancelling. Complete rebuilds targets from deadlines.
+	 */
+	cancel_work_sync(&drv->reap_work);
+	scoped_guard(spinlock_irqsave, &drv->lock)
+		drv->reap_targets = 0;
+
+	return 0;
+}
+
+static int rpmh_reap_pm_pending(struct device *dev)
+{
+	struct rsc_drv *drv = dev_get_drvdata(dev);
+
+	/* Drain latched completions while the background worker is frozen. */
+	rpmh_rsc_reap(drv, RPMH_REAP_POLL);
+
+	return 0;
+}
+
+static void rpmh_reap_complete(struct device *dev)
+{
+	struct rsc_drv *drv = dev_get_drvdata(dev);
+
+	/*
+	 * A completion can latch after resume_early, or an aborted suspend
+	 * can skip it entirely. Drain before rebuilding the frozen work.
+	 */
+	rpmh_rsc_reap(drv, RPMH_REAP_POLL);
+	scoped_guard(spinlock_irqsave, &drv->lock)
+		drv->reap_paused = false;
+
+	/* Jiffies can stand still across s2idle. Also handle suspend abort. */
+	rpmh_scan_stalled(drv);
+}
+
+static const struct dev_pm_ops rpmh_reap_pm_ops = {
+	.prepare = rpmh_reap_prepare,
+	.suspend_late = rpmh_reap_pm_pending,
+	.resume_early = rpmh_reap_pm_pending,
+	.complete = rpmh_reap_complete,
+};
+#endif
+
+static void rpmh_stop_reap_timer(void *data)
+{
+	struct rsc_drv *drv = data;
+
+	timer_shutdown_sync(&drv->reap_timer);
+}
+
+static void rpmh_reap_work(struct work_struct *work)
+{
+	struct rsc_drv *drv = container_of(work, struct rsc_drv, reap_work);
+	unsigned long armed;
+	int i;
+
+	/* A new timeout queued during disarm belongs to the next run. */
+	armed = rpmh_rsc_reap(drv, RPMH_REAP_WORK);
+
+	for_each_set_bit(i, &armed, MAX_TCS_NR) {
+		unsigned long enabled;
+		u32 idle, issued = 0, complete = 0;
+		int j;
+
+		/* An IRQ may have retired the old transfer and reused the slot. */
+		scoped_guard(spinlock_irqsave, &drv->lock) {
+			if (!(drv->reap_targets & BIT(i)))
+				goto next_slot;
+			drv->reap_targets &= ~BIT(i);
+			if (drv->stalled & BIT(i))
+				goto next_slot;
+			drv->stalled |= BIT(i);
+			idle = read_tcs_reg(drv, drv->regs[RSC_DRV_STATUS], i);
+			enabled = read_tcs_reg(drv, drv->regs[RSC_DRV_CMD_ENABLE], i);
+			for_each_set_bit(j, &enabled, MAX_CMDS_PER_TCS) {
+				u32 state = read_tcs_cmd(drv, drv->regs[RSC_DRV_CMD_STATUS], i, j);
+
+				if (state & CMD_STATUS_ISSUED)
+					issued |= BIT(j);
+				if (state & CMD_STATUS_COMPL)
+					complete |= BIT(j);
+			}
+		}
+		/* Command flags are diagnostic only, never authority to reuse a TCS. */
+		dev_err_ratelimited(drv->dev,
+				    "RPMh stalled TCS=%d idle=%u enabled=%#lx issued=%#x complete=%#x\n",
+				    i, !!idle, enabled, issued, complete);
+next_slot:
+		;
+	}
+}
+#else
 /**
  * tcs_tx_done() - TX Done interrupt handler.
  * @irq: The IRQ number (ignored).
@@ -539,6 +1023,7 @@ skip:
 
 	return IRQ_HANDLED;
 }
+#endif
 
 /**
  * __tcs_buffer_write() - Write to TCS hardware from a request; don't trigger.
@@ -581,6 +1066,52 @@ static void __tcs_buffer_write(struct rsc_drv *drv, int tcs_id, int cmd_id,
 	cmd_enable |= read_tcs_reg(drv, drv->regs[RSC_DRV_CMD_ENABLE], tcs_id);
 	write_tcs_reg(drv, drv->regs[RSC_DRV_CMD_ENABLE], tcs_id, cmd_enable);
 }
+
+#ifdef CONFIG_XIAOMI_VERMEER
+static int rpmh_start_active(struct rsc_drv *drv, struct tcs_group *tcs, int id,
+			     const struct tcs_request *msg)
+{
+	u32 reg = drv->regs[RSC_DRV_CONTROL];
+	bool ready;
+
+	/* The reservation excludes both reuse and conflicting addresses. */
+	ready = rpmh_disarm(drv, id, true);
+	if (ready && tcs->type != ACTIVE_TCS)
+		ready = rpmh_active_write(drv, drv->regs[RSC_DRV_CMD_ENABLE], id, 0, true);
+	if (ready) {
+		__tcs_buffer_write(drv, id, 0, msg);
+		ready = rpmh_active_write(drv, reg, id, TCS_AMC_MODE_ENABLE, true);
+	}
+
+	guard(spinlock_irqsave)(&drv->lock);
+	if (ready) {
+		writel_relaxed(BIT(id), drv->tcs_base + drv->regs[RSC_DRV_IRQ_CLEAR]);
+		ready = rpmh_irq_matches(drv, RSC_DRV_IRQ_STATUS, id, false);
+	}
+	if (ready && (tcs->type != ACTIVE_TCS || (drv->masked & BIT(id)))) {
+		enable_tcs_irq(drv, id, true);
+		ready = rpmh_irq_matches(drv, RSC_DRV_IRQ_ENABLE, id, true);
+		if (ready)
+			drv->masked &= ~BIT(id);
+	}
+	if (!ready) {
+		/* No trigger was sent. Never complete the rejected caller later. */
+		tcs->req[id - tcs->offset] = rpmh_slot_copy(drv, id - tcs->offset, msg);
+		rpmh_defer_cleanup(drv, id, false);
+		return -EIO;
+	}
+
+	rpmh_commit_active(&drv->client, msg);
+	drv->deadline_ns[id] = ktime_get_boottime_ns() + RPMH_TIMEOUT_NS;
+	if (!drv->reap_paused && !timer_pending(&drv->reap_timer))
+		mod_timer(&drv->reap_timer, jiffies + RPMH_TIMEOUT_MS);
+	drv->reap_targets &= ~BIT(id);
+	drv->stalled &= ~BIT(id);
+	drv->tcs_armed |= BIT(id);
+	write_tcs_reg(drv, reg, id, TCS_AMC_MODE_ENABLE | TCS_AMC_MODE_TRIGGER);
+	return 0;
+}
+#endif
 
 #ifdef CONFIG_QCOM_DCVS_FP
 /*
@@ -640,10 +1171,8 @@ out:
  *
  * Must be called with the drv->lock held since that protects tcs_in_use.
  *
- * Return: 0 if nothing in flight or -EBUSY if we should try again later.
- *         The caller must re-enable interrupts between tries since that's
- *         the only way tcs_in_use will ever be updated and the only way
- *         RSC_DRV_CMD_ENABLE will ever be cleared.
+ * Return: 0 if nothing conflicts, -EBUSY for an active conflict or
+ * -EAGAIN if the caller must assist cleanup during a sleep transition.
  */
 static int check_for_req_inflight(struct rsc_drv *drv, struct tcs_group *tcs,
 				  const struct tcs_request *msg)
@@ -654,6 +1183,22 @@ static int check_for_req_inflight(struct rsc_drv *drv, struct tcs_group *tcs,
 	int i = tcs->offset;
 
 	for_each_set_bit_from(i, drv->tcs_in_use, tcs->offset + tcs->num_tcs) {
+#ifdef CONFIG_XIAOMI_VERMEER
+		const struct tcs_request *pending = tcs->req[i - tcs->offset];
+
+		/* The reservation is visible before CMD_ENABLE is programmed. */
+		if (pending) {
+			bool cleanup = drv->freezing && (drv->cleanup & BIT(i));
+
+			for (j = 0; j < pending->num_cmds; j++)
+				for (k = 0; k < msg->num_cmds; k++)
+					if (cmd_db_match_resource_addr(msg->cmds[k].addr,
+								       pending->cmds[j].addr))
+						return cleanup ? -EAGAIN : -EBUSY;
+			continue;
+		}
+		/* A detached transfer still owns its programmed addresses. */
+#endif
 		curr_enabled = read_tcs_reg(drv, drv->regs[RSC_DRV_CMD_ENABLE], i);
 
 		for_each_set_bit(j, &curr_enabled, MAX_CMDS_PER_TCS) {
@@ -703,7 +1248,7 @@ static int find_free_tcs(struct tcs_group *tcs)
  * tcs_in_use.
  *
  * Return: The id of the claimed tcs or -EBUSY if a matching msg is in flight
- * or the tcs_group is full.
+ * or the tcs_group is full. During system sleep -EAGAIN requests cleanup.
  */
 static int claim_tcs_for_req(struct rsc_drv *drv, struct tcs_group *tcs,
 			     const struct tcs_request *msg)
@@ -718,8 +1263,45 @@ static int claim_tcs_for_req(struct rsc_drv *drv, struct tcs_group *tcs,
 	if (ret)
 		return ret;
 
+#ifdef CONFIG_XIAOMI_VERMEER
+	if (drv->freezing && (drv->cleanup & tcs->mask) == tcs->mask)
+		return -EAGAIN;
+#endif
 	return find_free_tcs(tcs);
 }
+
+#ifdef CONFIG_XIAOMI_VERMEER
+/* Return with drv->lock held so the caller can immediately reserve the slot. */
+static int rpmh_wait_for_tcs(struct rsc_drv *drv, struct tcs_group *tcs,
+			     const struct tcs_request *msg)
+{
+	unsigned long deadline = jiffies + RPMH_TIMEOUT_MS;
+	long left = RPMH_TIMEOUT_MS;
+	int id;
+
+	for (;;) {
+		left = wait_event_lock_irq_timeout(drv->tcs_wait,
+				(id = claim_tcs_for_req(drv, tcs, msg)) != -EBUSY,
+				drv->lock, left);
+		if (id >= 0)
+			return id;
+
+		/* Recheck a missed IRQ or help a worker that cannot run until thaw. */
+		spin_unlock_irq(&drv->lock);
+		rpmh_rsc_reap(drv, RPMH_REAP_POLL);
+		spin_lock_irq(&drv->lock);
+		id = claim_tcs_for_req(drv, tcs, msg);
+		if (id >= 0)
+			return id;
+		left = deadline - jiffies;
+		if (left <= 0)
+			return -ETIMEDOUT;
+		if (id == -EAGAIN)
+			return -EBUSY;
+		/* A concurrent voter won the slot. Keep the remaining budget. */
+	}
+}
+#endif
 
 /**
  * rpmh_rsc_send_data() - Write / trigger active-only message.
@@ -730,8 +1312,8 @@ static int claim_tcs_for_req(struct rsc_drv *drv, struct tcs_group *tcs,
  * - This is only used for "ACTIVE_ONLY" since the limitations of this
  *   function don't make sense for sleep/wake cases.
  * - To do the transfer, we will grab a whole TCS for ourselves--we don't
- *   try to share. If there are none available we'll wait indefinitely
- *   for a free one.
+ *   try to share. Vermeer bounds the wait for a free slot to avoid
+ *   wedging a regulator caller behind a lost completion.
  * - This function will not wait for the commands to be finished, only for
  *   data to be programmed into the RPMh. See rpmh_tx_done() which will
  *   be called when the transfer is fully complete.
@@ -741,28 +1323,58 @@ static int claim_tcs_for_req(struct rsc_drv *drv, struct tcs_group *tcs,
  *   the interrupt handler to run. If the interrupts is set to run on the
  *   active CPU this can never happen if interrupts are disabled.
  *
- * Return: 0 on success, -EINVAL on error.
+ * Return: 0 on success, -EINVAL on invalid input, -ETIMEDOUT if busy,
+ * -EBUSY for blocked cleanup during sleep, -EWOULDBLOCK for atomic
+ * callers, or -EIO if slot preparation failed.
  */
 int rpmh_rsc_send_data(struct rsc_drv *drv, const struct tcs_request *msg)
 {
 	struct tcs_group *tcs;
 	int tcs_id;
 
+#ifdef CONFIG_XIAOMI_VERMEER
+	/* Both slot allocation and active register preparation may sleep. */
+	if (!in_task() || irqs_disabled())
+		return -EWOULDBLOCK;
+	if (IS_ENABLED(CONFIG_PREEMPT_COUNT) && !preemptible())
+		return -EWOULDBLOCK;
+#endif
+
 	might_sleep();
 
 	tcs = get_tcs_for_msg(drv, msg);
 	if (IS_ERR(tcs))
 		return PTR_ERR(tcs);
+	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) &&
+	    (!msg->num_cmds || msg->num_cmds > tcs->ncpt || !tcs->num_tcs))
+		return -EINVAL;
 
 	spin_lock_irq(&drv->lock);
 
+#ifdef CONFIG_XIAOMI_VERMEER
+	tcs_id = rpmh_wait_for_tcs(drv, tcs, msg);
+	if (tcs_id < 0) {
+		spin_unlock_irq(&drv->lock);
+		return tcs_id;
+	}
+#else
 	/* Wait forever for a free tcs. It better be there eventually! */
 	wait_event_lock_irq(drv->tcs_wait,
 			    (tcs_id = claim_tcs_for_req(drv, tcs, msg)) >= 0,
 			    drv->lock);
+#endif
 
-	tcs->req[tcs_id - tcs->offset] = msg;
+#ifdef CONFIG_XIAOMI_VERMEER
+	if (!container_of(msg, struct rpmh_request, msg)->completion)
+		tcs->req[tcs_id - tcs->offset] = rpmh_slot_copy(drv, tcs_id - tcs->offset, msg);
+	else
+#endif
+		tcs->req[tcs_id - tcs->offset] = msg;
 	set_bit(tcs_id, drv->tcs_in_use);
+#ifdef CONFIG_XIAOMI_VERMEER
+	spin_unlock_irq(&drv->lock);
+	return rpmh_start_active(drv, tcs, tcs_id, msg);
+#else
 	if (msg->state == RPMH_ACTIVE_ONLY_STATE && tcs->type != ACTIVE_TCS) {
 		/*
 		 * Clear previously programmed WAKE commands in selected
@@ -786,6 +1398,7 @@ int rpmh_rsc_send_data(struct rsc_drv *drv, const struct tcs_request *msg)
 	__tcs_set_trigger(drv, tcs_id, true);
 
 	return 0;
+#endif
 }
 
 /**
@@ -1061,9 +1674,21 @@ static int rpmh_rsc_pd_callback(struct notifier_block *nfb,
 
 	/* genpd serializes the transitions. Preserve the busy veto before flush. */
 	if (action == GENPD_NOTIFY_PRE_OFF) {
-		bool busy = rpmh_rsc_ctrlr_is_busy(drv);
+		bool busy, failed;
 
-		if (busy || rpmh_flush(&drv->client, true)) {
+#ifdef CONFIG_XIAOMI_VERMEER
+		unsigned long flags;
+
+		/* Serialize the busy check and sleep/wake programming with claims. */
+		if (!spin_trylock_irqsave(&drv->lock, flags))
+			return NOTIFY_BAD;
+#endif
+		busy = rpmh_rsc_ctrlr_is_busy(drv);
+		failed = busy || rpmh_flush(&drv->client, true);
+#ifdef CONFIG_XIAOMI_VERMEER
+		spin_unlock_irqrestore(&drv->lock, flags);
+#endif
+		if (failed) {
 #if defined(CONFIG_XIAOMI_VERMEER_DEBUG) && defined(CONFIG_QCOM_RPMH)
 			if (pm_suspend_target_state == PM_SUSPEND_TO_IDLE)
 				atomic_inc(busy ? &drv->vermeer_busy : &drv->vermeer_failed);
@@ -1246,6 +1871,24 @@ static int rpmh_rsc_probe(struct platform_device *pdev)
 	init_waitqueue_head(&drv->tcs_wait);
 	bitmap_zero(drv->tcs_in_use, MAX_TCS_NR);
 
+#ifdef CONFIG_XIAOMI_VERMEER
+	ret = devm_work_autocancel(&pdev->dev, &drv->reap_work, rpmh_reap_work);
+	if (ret)
+		return ret;
+	/* Devres shuts down the timer before cancelling queued work. */
+	timer_setup(&drv->reap_timer, rpmh_check_stalled, TIMER_DEFERRABLE);
+	ret = devm_add_action_or_reset(&pdev->dev, rpmh_stop_reap_timer, drv);
+	if (ret)
+		return ret;
+	INIT_LIST_HEAD(&drv->post_retries);
+	drv->wait_pm.notifier_call = rpmh_wait_pm_notify;
+	ret = register_pm_notifier(&drv->wait_pm);
+	if (ret)
+		return ret;
+	ret = devm_add_action_or_reset(&pdev->dev, rpmh_wait_pm_unregister, &drv->wait_pm);
+	if (ret)
+		return ret;
+#endif
 	irq = platform_get_irq(pdev, drv->id);
 	if (irq < 0)
 		return irq;
@@ -1319,6 +1962,9 @@ static struct platform_driver rpmh_driver = {
 	.probe = rpmh_rsc_probe,
 	.driver = {
 		  .name = "rpmh",
+#if defined(CONFIG_XIAOMI_VERMEER) && defined(CONFIG_PM_SLEEP)
+		  .pm = &rpmh_reap_pm_ops,
+#endif
 		  .of_match_table = rpmh_drv_match,
 		  .suppress_bind_attrs = true,
 	},

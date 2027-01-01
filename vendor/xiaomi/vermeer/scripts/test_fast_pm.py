@@ -1648,6 +1648,687 @@ int main(void) {
 }
 """)
 
+    def test_rpmh_async_ownership(self):
+        src = (ROOT / 'drivers/soc/qcom/rpmh.c').read_text()
+        rsc = (ROOT / 'drivers/soc/qcom/rpmh-rsc.c').read_text()
+        copy = rsc[rsc.index('static const struct tcs_request *rpmh_slot_copy('):].split('\n}', 1)[0]
+        self.assertIn('rpmh_slot_copy(drv, tcs_id - tcs->offset, msg)', rsc)
+        def body(name):
+            start = src.index(name)
+            return src[start:src.index('\n}', start) + 2]
+        self.execute(r"""
+#include <stdlib.h>
+#include <string.h>
+#define CONFIG_XIAOMI_VERMEER 1
+#define IS_ENABLED(x) (x)
+#define MAX_RPMH_PAYLOAD 16
+typedef uint32_t u32;
+enum rpmh_state { RPMH_SLEEP_STATE, RPMH_WAKE_ONLY_STATE, RPMH_ACTIVE_ONLY_STATE };
+struct device { int x; };
+struct rpmh_ctrlr { int x; };
+struct tcs_cmd { u32 addr; };
+struct tcs_request { enum rpmh_state state; struct tcs_cmd *cmds; int num_cmds; };
+struct rpmh_request { struct tcs_request msg; struct tcs_cmd cmd[16]; struct completion *completion;
+                      const struct device *dev; bool needs_free; };
+struct rsc_drv { struct rpmh_request slot_copy[3]; int lock; };
+static struct rsc_drv drv;
+#define lockdep_assert_held(l) ((void)0)
+struct cache_req { int x; };
+static struct cache_req entry;
+static struct rpmh_ctrlr ctrl;
+static int fault,allocs;
+static const struct tcs_request *pending;
+static void drop(void *ptr) { assert(allocs==1); allocs--; free(ptr); }
+#define container_of(m,t,f) ((t *)(m))
+#define complete(c) abort()
+#define get_rpmh_ctrlr(d) (&ctrl)
+#define ctrlr_to_drv(c) (c)
+#define kzalloc(n,f) (allocs++,calloc(1,n))
+#define kfree(p) drop(p)
+#define IS_ERR(p) (!(p))
+#define PTR_ERR(p) (-ENOMEM)
+#define cache_rpm_request(c,d,s,cmd) (fault==1 ? NULL : &entry)
+""" + copy + "\n}" + body('void rpmh_tx_done(') + r"""
+static int rpmh_rsc_send_data(struct rpmh_ctrlr *c,const struct tcs_request *m)
+{
+    assert(!pending && !allocs);
+    if (fault==2) return -ETIMEDOUT;
+    pending=rpmh_slot_copy(&drv,0,m);
+    if (fault==3) pending=NULL;
+    return 0;
+}
+""" + body('static int __rpmh_write(') + body('static int __fill_rpmh_msg(') +
+        body('int rpmh_write_async(') + r"""
+int main(void)
+{
+    struct device d={0};
+    struct tcs_cmd cmd={1};
+    assert(rpmh_write_async(&d,RPMH_ACTIVE_ONLY_STATE,&cmd,0)==-EINVAL && !allocs);
+    assert(!rpmh_write_async(&d,RPMH_SLEEP_STATE,&cmd,1) && !allocs);
+    for (fault=1;fault<=4;fault++) {
+        int rc=rpmh_write_async(&d,RPMH_ACTIVE_ONLY_STATE,&cmd,1);
+        assert(rc==(fault==1 ? -ENOMEM : fault==2 ? -ETIMEDOUT : 0));
+        if (fault==4) {
+            assert(!allocs && pending==&drv.slot_copy[0].msg);
+            cmd.addr=2;
+            assert(pending->cmds[0].addr==1);
+            assert(!drv.slot_copy[0].needs_free && !drv.slot_copy[0].completion);
+            pending=NULL;
+        }
+        assert(!allocs && !pending);
+    }
+    return 0;
+}
+""")
+
+    def test_rpmh_batch_lifetime(self):
+        src = (ROOT / 'drivers/soc/qcom/rpmh.c').read_text()
+        def body(name):
+            start = src.index(name)
+            return src[start:src.index('\n}', start) + 2]
+        self.execute(r"""
+#include <stdlib.h>
+#include <string.h>
+#define CONFIG_XIAOMI_VERMEER 1
+#define IS_ENABLED(x) (x)
+#define MAX_RPMH_PAYLOAD 16
+#define ACTIVE_TCS 0
+#define RPMH_TIMEOUT_MS 10
+typedef uint32_t u32;
+enum rpmh_state { RPMH_SLEEP_STATE, RPMH_WAKE_ONLY_STATE, RPMH_ACTIVE_ONLY_STATE };
+struct device { int x; };
+struct list_head { struct batch_cache_req *first, *last; };
+struct rpmh_ctrlr { struct { int ncpt; } tcs[1]; struct list_head batch_cache; bool dirty; };
+#define LIST_HEAD(x) struct list_head x={0}
+#define scoped_guard(t,l) for (int once=1;once;once=0)
+#define list_splice_init(h,o) do { *(o)=*(h); (h)->first=(h)->last=NULL; } while(0)
+#define list_add_tail(link,h) do { if (!(h)->first) (h)->first=(void *)(link); (h)->last=(void *)(link); } while(0)
+#define list_for_each_entry_safe(i,tmp,h,m) for(i=(h)->first,tmp=(h)->last;i;i=tmp,tmp=NULL)
+struct completion { int nr; };
+struct tcs_cmd { u32 addr, data; };
+struct tcs_request { enum rpmh_state state; struct tcs_cmd *cmds; int num_cmds; };
+struct rpmh_request { struct tcs_request msg; struct tcs_cmd cmd[16]; struct completion *completion; };
+struct batch_cache_req { int list; int count; bool mc_floor; struct rpmh_request rpm_msgs[]; };
+static struct rpmh_ctrlr ctrl={.tcs={{4}}};
+static int issued, fail, timeout, waited, detached, allocs;
+#define get_rpmh_ctrlr(d) (&ctrl)
+#define ctrlr_to_drv(c) (c)
+static int fail_alloc;
+#define kzalloc(n,f) (fail_alloc && !--fail_alloc ? NULL : (allocs++,calloc(1,n)))
+#define kfree(p) do { assert(allocs>0); allocs--; free(p); } while(0)
+#define init_completion(c) ((c)->nr=issued+1)
+#define cache_batch(c,r) abort()
+#define dev_err_ratelimited(...) ((void)0)
+#define pr_err(...) ((void)0)
+#define wait_for_completion_timeout(c,t) (waited++, (c)->nr==timeout ? 0 : (t))
+#define rpmh_rsc_detach(c,m,n) do { assert(allocs==1); detached=(n); } while(0)
+static int rpmh_rsc_send_data(struct rpmh_ctrlr *c,struct tcs_request *m)
+{
+    assert(m->num_cmds==1 && m->cmds->addr==(u32)issued);
+    return ++issued==fail ? -EBUSY : 0;
+}
+""" + body('static int __fill_rpmh_msg(') + body('static int rpmh_do_batch(') + body('int vermeer_rpmh_replace_batch(') + r"""
+int main(void)
+{
+    struct device d={0};
+    struct tcs_cmd cmd[3]={{0},{1},{2}};
+    u32 n[]={1,1,1,0};
+    for (fail=0;fail<=3;fail++) {
+        for (timeout=0;timeout<=3;timeout++) {
+            issued=waited=detached=0;
+            int sent=fail ? fail-1 : 3;
+            int late=timeout && timeout<=sent;
+            int rc=rpmh_do_batch(&d,RPMH_ACTIVE_ONLY_STATE,cmd,n,false,NULL);
+            assert(rc==(late ? -ETIMEDOUT : fail ? -EBUSY : 0));
+            assert(detached==(late ? timeout : 0));
+            assert(!allocs && waited==(late ? sent-timeout+1 : sent));
+        }
+    }
+    issued=0;
+    for (int i=5;i<=17;i+=12) {
+        n[2]=i;
+        assert(rpmh_do_batch(&d,RPMH_ACTIVE_ONLY_STATE,cmd,n,false,NULL)==-EINVAL);
+        assert(!issued && !allocs);
+    }
+    n[2]=1;
+    assert(!vermeer_rpmh_replace_batch(&d,cmd,cmd,n,true));
+    struct list_head old=ctrl.batch_cache;
+    assert(allocs==2 && ctrl.dirty && !old.first->mc_floor && old.last->mc_floor);
+    ctrl.dirty=false;
+    for (int i=1;i<=2;i++) {
+        fail_alloc=i;
+        assert(vermeer_rpmh_replace_batch(&d,cmd,cmd,n,false)==-ENOMEM);
+        assert(!ctrl.dirty && allocs==2 && ctrl.batch_cache.first==old.first && ctrl.batch_cache.last==old.last);
+    }
+    assert(!vermeer_rpmh_replace_batch(&d,cmd,cmd,n,false));
+    assert(allocs==2 && ctrl.dirty && !ctrl.batch_cache.last->mc_floor);
+    kfree(ctrl.batch_cache.first); kfree(ctrl.batch_cache.last);
+    return 0;
+}
+""")
+
+    def test_rpmh_active_cache_order(self):
+        src = (ROOT / 'drivers/soc/qcom/rpmh.c').read_text()
+        rsc = (ROOT / 'drivers/soc/qcom/rpmh-rsc.c').read_text()
+        send = rsc[rsc.index('int rpmh_rsc_send_data('):].split('\n}', 1)[0]
+        self.assertLess(send.index('set_bit(tcs_id'), send.index('rpmh_start_active('))
+        start = rsc[rsc.index('static int rpmh_start_active('):].split('\n}', 1)[0]
+        self.assertLess(start.index('return -EIO'), start.index('rpmh_commit_active('))
+        self.assertLess(start.index('rpmh_commit_active('), start.index('write_tcs_reg('))
+        code = src[src.index('static void rpmh_update_cache_locked'):src.index('/**\n * __rpmh_write:')]
+        self.execute(r"""
+#include <limits.h>
+#define CONFIG_XIAOMI_VERMEER 1
+#define IS_ENABLED(x) (x)
+typedef uint32_t u32;
+struct device { int x; };
+enum rpmh_state { RPMH_SLEEP_STATE, RPMH_WAKE_ONLY_STATE, RPMH_ACTIVE_ONLY_STATE };
+struct tcs_cmd { u32 addr, data; };
+struct tcs_request { enum rpmh_state state; struct tcs_cmd *cmds; int num_cmds; };
+struct rpmh_request { struct tcs_request msg; struct device *dev; };
+struct cache_req { u32 addr,sleep_val,wake_val; };
+struct rpmh_ctrlr { int cache_lock; bool dirty; };
+static struct cache_req fake_entry={1,2,3};
+#define lockdep_assert_held(l) ((void)0)
+#define guard(t) (void)
+#define __find_req(c,a) (&fake_entry)
+#define container_of(m,t,f) ((const t *)(m))
+#define spin_lock_irqsave(l,f) ((f)=0)
+#define spin_unlock_irqrestore(l,f) assert(!(f))
+#define kzalloc(n,f) NULL
+#define ERR_PTR(e) NULL
+#define list_add_tail(a,b) ((void)0)
+#define WARN_ON_ONCE(x) (x)
+""" + code + r"""
+int main(void)
+{
+    struct device d={0};
+    struct rpmh_ctrlr c={0};
+    struct tcs_cmd a={1,4}, b={1,5};
+    struct rpmh_request first={{RPMH_ACTIVE_ONLY_STATE,&a,1},&d};
+    struct rpmh_request second={{RPMH_ACTIVE_ONLY_STATE,&b,1},&d};
+    cache_rpm_request(&c,&d,RPMH_ACTIVE_ONLY_STATE,&a);
+    cache_rpm_request(&c,&d,RPMH_ACTIVE_ONLY_STATE,&b);
+    assert(fake_entry.wake_val==3 && !c.dirty);
+    rpmh_commit_active(&c,&second.msg);
+    assert(fake_entry.wake_val==5 && c.dirty);
+    rpmh_commit_active(&c,&first.msg);
+    assert(fake_entry.wake_val==4);
+    second.dev=NULL; rpmh_commit_active(&c,&second.msg);
+    assert(fake_entry.wake_val==4);
+    cache_rpm_request(&c,&d,RPMH_WAKE_ONLY_STATE,&b);
+    assert(fake_entry.wake_val==5);
+    return 0;
+}
+""")
+
+    def test_rpmh_control_readback_budget(self):
+        src = (ROOT / 'drivers/soc/qcom/rpmh-rsc.c').read_text()
+        start = src.index('static bool rpmh_poll_interrupted(')
+        end = src.index('static bool rpmh_disarm(', start)
+        send = src[src.index('int rpmh_rsc_send_data('):]
+        self.assertLess(send.index('!in_task() || irqs_disabled()'), send.index('might_sleep();'))
+        self.assertLess(send.index('!preemptible()'), send.index('might_sleep();'))
+        self.assertLess(send.index('rpmh_wait_for_tcs(drv, tcs, msg)'),
+                        send.index('set_bit(tcs_id, drv->tcs_in_use)'))
+        self.execute(r"""
+typedef uint32_t u32;
+struct rsc_drv { int unused; };
+static unsigned int reads, writes, delays, sleeps, accept;
+static u32 data;
+#define __iomem
+#define USEC_PER_SEC 1000000
+#define CONFIG_FREEZER 1
+#define IS_BUILTIN(c) 1
+#define READ_ONCE(x) (x)
+static bool pm_freezing, suspended, freeze_on_poll;
+#define pm_suspend_in_progress() suspended
+#define tcs_reg_addr(d,r,i) (&data)
+#define writel(v,a) do { writes++; data=(v); } while(0)
+#define readl(a) (++reads>=accept ? *(u32 *)(a) : 0)
+#define udelay(n) (delays+=(n))
+#define readl_poll_timeout(a,v,c,d,t) ({ assert((t)==USEC_PER_SEC && (d)>0); sleeps++; \
+    pm_freezing=freeze_on_poll; (v)=readl(a); if (freeze_on_poll) assert(c); (c)?0:-1; })
+""" + src[start:end] + r"""
+int main(void) {
+    accept=12;
+    assert(!rpmh_active_write(NULL,0,0,1,false));
+    assert(reads==11 && delays==10 && !sleeps && writes==1);
+    reads=0;
+    assert(rpmh_active_write(NULL,0,0,1,true));
+    assert(sleeps==1 && writes==2);
+    accept=100;
+    assert(!rpmh_active_write(NULL,0,0,1,true));
+    assert(sleeps==2 && writes==3);
+    freeze_on_poll=true;
+    assert(!rpmh_active_write(NULL,0,0,1,true));
+    assert(pm_freezing && sleeps==3);
+    assert(!rpmh_active_write(NULL,0,0,1,true));
+    pm_freezing=false; suspended=true;
+    assert(!rpmh_active_write(NULL,0,0,1,true));
+    assert(sleeps==3 && writes==6);
+    accept=1;
+    assert(rpmh_active_write(NULL,0,0,1,true) && sleeps==3);
+    return 0;
+}
+""")
+
+    def test_rpmh_reservation_and_late_irq(self):
+        src = (ROOT / 'drivers/soc/qcom/rpmh-rsc.c').read_text()
+        busy = src[src.index('static bool rpmh_rsc_ctrlr_is_busy('):].split('\n}', 1)[0]
+        self.assertNotIn('schedule_work', busy)
+        self.assertIn('.resume_early = rpmh_reap_pm_pending,', src)
+        self.assertIn('.suspend_late = rpmh_reap_pm_pending,', src)
+        self.assertIn('queue_work(system_freezable_wq, &drv->reap_work)', src)
+        self.assertNotIn('rpmh_check_stalled', busy)
+        self.assertIn('timer_setup(&drv->reap_timer, rpmh_check_stalled, TIMER_DEFERRABLE)', src)
+        self.assertLess(src.index('devm_work_autocancel('), src.index('rpmh_stop_reap_timer, drv'))
+        def body(name):
+            start = src.index(name)
+            return src[start:src.index('\n}', start) + 2]
+        self.execute(r"""
+#define CONFIG_XIAOMI_VERMEER 1
+typedef uint32_t u32;
+typedef int irqreturn_t;
+struct tcs_cmd { u32 addr; };
+struct tcs_request { int num_cmds; struct tcs_cmd *cmds; };
+#include <string.h>
+struct rpmh_request { struct tcs_request msg; struct tcs_cmd cmd[16]; };
+struct work_struct { int queued; bool pending; };
+struct timer_list { bool pending; unsigned long expires; };
+#define timer_container_of(v,t,m) container_of(t,typeof(*v),m)
+#define timer_pending(t) ((t)->pending)
+#define mod_timer(t,e) do { (t)->pending=true; (t)->expires=(e); } while (0)
+static unsigned long jiffies;
+static int reports, errors, commits;
+#define time_before(a,b) ((long)((a)-(b))<0)
+#define RPMH_TIMEOUT_MS 10
+typedef uint64_t u64;
+static u64 slept;
+#define RPMH_TIMEOUT_NS 100ULL
+#define ktime_get_boottime_ns() (jiffies*10ULL+slept)
+#define timer_reduce(t,e) do { if (!(t)->pending || time_before(e,(t)->expires)) mod_timer(t,e); } while(0)
+#define udelay(n) ((void)0)
+#define nsecs_to_jiffies(n) ((n)/10)
+struct device { struct rsc_drv *data; };
+#define dev_get_drvdata(d) ((d)->data)
+#define timer_delete_sync(t) do { assert(!drv->lock); (t)->pending=false; } while(0)
+#define queue_work(q,w) do { assert(!drv->lock); (w)->queued++; (w)->pending=true; } while(0)
+#define cancel_work_sync(w) do { assert(!drv->lock && drv->reap_paused && !drv->reap_timer.pending); (w)->pending=false; } while(0)
+#define lockdep_assert_held(l) ((void)0)
+#define CMD_STATUS_ISSUED (1U<<8)
+#define CMD_STATUS_COMPL (1U<<16)
+static void report(const char *f,int i,...) { assert(i==2); if (strstr(f,"deferred")) errors++; else reports++; }
+#define dev_err_ratelimited(d,...) report(__VA_ARGS__)
+#define container_of(p,t,m) ((t *)((char *)(p)-offsetof(t,m)))
+struct tcs_group { int offset,num_tcs,type; u32 mask; const struct tcs_request *req[3]; };
+struct notifier_block { int dummy; };
+enum { PM_SUSPEND_PREPARE, PM_HIBERNATION_PREPARE, PM_RESTORE_PREPARE,
+       PM_POST_SUSPEND, PM_POST_HIBERNATION, PM_POST_RESTORE, NOTIFY_DONE, NOTIFY_OK };
+struct rsc_drv {
+    struct notifier_block wait_pm;
+    u32 post_seq;
+    bool freezing;
+    struct tcs_group tcs[2];
+    unsigned long tcs_in_use;
+    struct rpmh_request slot_copy[3];
+    struct timer_list reap_timer; u32 reap_targets;
+    struct work_struct reap_work;
+    u64 deadline_ns[12]; bool reap_paused;
+    u32 tcs_armed,stalled,cleanup,masked; int lock,tcs_base,regs[7],tcs_wait,num_tcs;
+};
+enum { ACTIVE_TCS, WAKE_TCS, RSC_DRV_IRQ_STATUS, RSC_DRV_IRQ_CLEAR, RSC_DRV_CMD_ENABLE, RSC_DRV_CONTROL, RSC_DRV_IRQ_ENABLE };
+static unsigned long status, mask;
+static int done,cleared,triggered,inject;
+static struct rsc_drv drv;
+#define IS_ERR(t) (!(t))
+#define get_tcs_for_msg(d,m) ((d)->tcs)
+#define test_bit(i,b) ((b)&(1UL<<(i)))
+#define clear_bit(i,b) ((b)&=~(1UL<<(i)))
+#define spin_lock(l) do { assert(!*(l)); *(l)=1; } while(0)
+#define spin_unlock(l) do { assert(*(l)); *(l)=0; } while(0)
+#define scoped_guard(t,l) for(int *s __attribute__((cleanup(release))) = acquire(l); *s; *s=0)
+static int *acquire(int *l) { spin_lock(l); return l; }
+static void release(int **l) { if (**l) spin_unlock(*l); }
+#define guard(t) int *held __attribute__((cleanup(release))) = acquire
+#define BIT(i) (1UL<<(i))
+#define TCS_AMC_MODE_TRIGGER 2
+#define TCS_AMC_MODE_ENABLE 1
+#define for_each_set_bit_from(i,b,n) for (;i<(n);i++) if(test_bit(i,b))
+#define for_each_set_bit(i,b,n) for (i=0;i<(n);i++) if(test_bit(i,*(b)))
+#define MAX_CMDS_PER_TCS 16
+#define MAX_TCS_NR 12
+#define BITS_PER_TYPE(t) 32
+#define read_tcs_reg(d,r,i) mask
+#define read_tcs_cmd(d,r,i,j) 123
+#define cmd_db_match_resource_addr(a,b) ((a)==(b))
+static u32 irq_enable=28;
+static bool block_irq, delay_mask;
+#define readl(x) ((x)==RSC_DRV_IRQ_ENABLE ? irq_enable : status_read())
+static u32 posted, stuck;
+static u32 status_read(void) {
+    assert(drv.lock);
+    status &= ~(posted & ~stuck);
+    posted=0;
+    return status;
+}
+#define writel_relaxed(v,a) clear_status(v)
+static void clear_status(u32 bits) { assert(drv.lock); posted |= bits; }
+""" + body('enum rpmh_reap_source {') + r""";
+static u32 rpmh_rsc_reap(struct rsc_drv *d,enum rpmh_reap_source source);
+static void disarm(struct rsc_drv *d) {
+    assert(!d->lock);
+    if (inject) {
+        unsigned long reserved=d->tcs_in_use;
+        inject=0;
+        rpmh_rsc_reap(d,RPMH_REAP_IRQ);
+        assert(!posted && d->tcs_in_use==reserved);
+    }
+}
+static int fail_write, slow_writes;
+static bool rpmh_active_write(struct rsc_drv *d,int reg,int id,u32 val,bool slow) {
+    if (slow) slow_writes++;
+    disarm(d);
+    if (fail_write && !--fail_write) return false;
+    if (reg==RSC_DRV_CMD_ENABLE) { mask=0; cleared++; }
+    return true;
+}
+#define __tcs_buffer_write(d,i,o,m) ((void)0)
+#define rpmh_commit_active(c,m) do { assert(drv->lock); commits++; } while(0)
+#define write_tcs_reg(d,r,i,v) do { assert((d)->lock); if (v) triggered++; else { mask=0; cleared++; } } while (0)
+#define get_req_from_tcs(d,i) ((d)->tcs->req[(i)-(d)->tcs->offset])
+#define trace_rpmh_tx_done(d,i,r) assert(r)
+
+#define enable_tcs_irq(d,i,e) do { if (!(e)) { if (!delay_mask) irq_enable &= ~BIT(i); } else if (!block_irq) irq_enable |= BIT(i); } while(0)
+static int wakes;
+#define rpmh_dispatch_retries(d) assert(!(d)->freezing)
+#define wake_up(x) (wakes++)
+#define rpmh_tx_done(r) do { assert(drv->lock); done++; } while(0)
+#define IRQ_HANDLED 1
+""" + body('static const struct tcs_request *rpmh_slot_copy(') +
+        body('static bool rpmh_disarm(') + body('static bool rpmh_irq_matches(') +
+        body('static void rpmh_mask_slot(') +
+        body('static void rpmh_defer_cleanup(') + body('static int rpmh_start_active(') +
+        body('static u32 rpmh_rsc_reap(') +
+        body('void rpmh_rsc_detach(') + body('static int check_for_req_inflight(') +
+        body('static irqreturn_t tcs_tx_done(') + body('static void rpmh_scan_stalled(') +
+        body('static void rpmh_check_stalled(') + body('static int rpmh_reap_prepare(') +
+        body('static int rpmh_reap_pm_pending(') + body('static void rpmh_reap_complete(') +
+        body('static void rpmh_reap_work(') + body('static int rpmh_wait_pm_notify(') + r"""
+static int find_free_tcs(struct tcs_group *g) {
+    for(int i=g->offset;i<g->offset+g->num_tcs;i++)
+        if (!(drv.tcs_in_use & BIT(i))) return i;
+    return -EBUSY;
+}
+static int during_wait;
+static bool abort_on_unlock;
+static void simulate_wait(void) {
+    int before=wakes;
+    assert(!drv.lock && during_wait);
+    if (during_wait==1) {
+        fail_write=1; status=4; tcs_tx_done(0,&drv);
+    } else if (during_wait==3) {
+        assert(!drv.freezing && drv.cleanup==4);
+        jiffies++;
+        rpmh_check_stalled(&drv.reap_timer);
+        rpmh_reap_work(&drv.reap_work);
+    } else {
+        rpmh_wait_pm_notify(&drv.wait_pm,PM_SUSPEND_PREPARE,NULL);
+    }
+    assert(wakes>before);
+    during_wait=0;
+}
+#define spin_unlock_irq(l) do { spin_unlock(l); if (abort_on_unlock) { \
+    abort_on_unlock=false; rpmh_wait_pm_notify(&drv->wait_pm,PM_POST_SUSPEND,NULL); } } while (0)
+#define spin_lock_irq(l) spin_lock(l)
+#define wait_event_lock_irq_timeout(q,c,l,t) ({ long remain=(t); if (!(c)) { \
+    spin_unlock(&(l)); simulate_wait(); spin_lock(&(l)); assert(c); remain--; } remain; })
+""" + body('static int claim_tcs_for_req(') + body('static int rpmh_wait_for_tcs(') + r"""
+int main(void)
+{
+    struct tcs_group *g=drv.tcs;
+    struct tcs_cmd a={123}, b={456};
+    struct rpmh_request batch[2]={{{1,&a}},{{1,&b}}}, other={{1,&b}};
+    drv.regs[RSC_DRV_IRQ_ENABLE]=RSC_DRV_IRQ_ENABLE;
+    drv.regs[RSC_DRV_CMD_ENABLE]=RSC_DRV_CMD_ENABLE;
+    g->offset=2; g->num_tcs=3; g->mask=28; g->req[0]=&batch[0].msg;
+    drv.tcs_in_use=4; drv.num_tcs=5;
+    /* Stale status must not complete a reservation before trigger. */
+    status=4; tcs_tx_done(0,&drv);
+    assert(!status && drv.tcs_in_use==4 && !done && !cleared);
+    status=4; assert(!rpmh_start_active(&drv,g,2,g->req[0]));
+    assert(!status && triggered==1 && drv.tcs_armed==4);
+    assert(!mask && check_for_req_inflight(&drv,g,&batch[0].msg)==-EBUSY);
+    assert(!check_for_req_inflight(&drv,g,&other.msg));
+    g->req[1]=&batch[1].msg; g->req[2]=&other.msg; drv.tcs_in_use=28;
+    drv.tcs_armed=28; rpmh_rsc_detach(&drv,batch,2);
+    assert(g->req[0]==&drv.slot_copy[0].msg && g->req[1]==&drv.slot_copy[1].msg);
+    assert(g->req[2]==&other.msg && !mask);
+    batch[0].msg.cmds=NULL;
+    assert(g->req[0]->cmds[0].addr==123);
+    batch[0].msg.cmds=&a;
+    assert(drv.tcs_in_use==28 && check_for_req_inflight(&drv,g,&batch[0].msg)==-EBUSY);
+    inject=1; status=12; tcs_tx_done(0,&drv);
+    assert(drv.tcs_in_use==16 && !done && cleared==2);
+    status=16; tcs_tx_done(0,&drv); tcs_tx_done(0,&drv);
+    assert(!drv.tcs_in_use && done==1 && cleared==3 && !drv.lock && !g->req[2]);
+    /* Lost IRQ with a latched status is recoverable without another IRQ. */
+    g->req[0]=&other.msg; status=drv.tcs_armed=drv.tcs_in_use=4;
+    rpmh_rsc_detach(&drv,&other,1);
+    assert(!status && !drv.tcs_in_use && !g->req[0] && done==2 && cleared==4);
+    /* No IRQ and no completion: keep the slot, veto sleep, no polling loop. */
+    g->req[0]=rpmh_slot_copy(&drv,0,&other.msg);
+    drv.tcs_in_use=4; jiffies=100; assert(!rpmh_start_active(&drv,g,2,g->req[0]));
+    jiffies=109; rpmh_check_stalled(&drv.reap_timer); assert(!drv.reap_work.queued);
+    assert(drv.reap_timer.expires==110);
+    jiffies=110; rpmh_check_stalled(&drv.reap_timer); assert(drv.reap_work.queued==1);
+    rpmh_check_stalled(&drv.reap_timer); assert(drv.reap_work.queued==1);
+    rpmh_reap_work(&drv.reap_work);
+    assert(drv.tcs_in_use==4 && drv.tcs_armed==4 && reports==1 && done==2);
+    for (int i=0;i<100;i++) rpmh_check_stalled(&drv.reap_timer);
+    assert(drv.reap_work.queued==1 && reports==1 && !mask);
+    assert(check_for_req_inflight(&drv,g,&other.msg)==-EBUSY);
+    assert(!check_for_req_inflight(&drv,g,&batch[0].msg));
+    status=4; rpmh_check_stalled(&drv.reap_timer); assert(drv.reap_work.queued==2);
+    rpmh_reap_work(&drv.reap_work);
+    assert(!drv.tcs_in_use && !g->req[0] && done==2 && cleared==5);
+    /* Queued work from an older generation cannot retire a new vote. */
+    g->req[0]=&other.msg; drv.tcs_in_use=4; assert(!rpmh_start_active(&drv,g,2,g->req[0]));
+    rpmh_reap_work(&drv.reap_work);
+    assert(!drv.stalled && drv.tcs_in_use==4 && reports==1);
+    jiffies+=10; rpmh_check_stalled(&drv.reap_timer); assert(drv.reap_targets==4);
+    status=4; tcs_tx_done(0,&drv); assert(done==3 && !drv.tcs_in_use);
+    g->req[0]=&other.msg; drv.tcs_in_use=4; assert(!rpmh_start_active(&drv,g,2,g->req[0]));
+    status=4; rpmh_reap_work(&drv.reap_work);
+    assert(status==4 && drv.tcs_in_use==4 && done==3 && !drv.reap_targets);
+    /* Only slot 2 is overdue. Slot 3 and the DCVS status must be untouched. */
+    jiffies+=10; rpmh_check_stalled(&drv.reap_timer);
+    g->req[1]=&batch[1].msg; drv.tcs_in_use|=8; assert(!rpmh_start_active(&drv,g,3,g->req[1]));
+    status=12|128; rpmh_reap_work(&drv.reap_work);
+    assert(status==(8|128) && drv.tcs_in_use==8 && done==4);
+    tcs_tx_done(0,&drv); assert(status==128 && !drv.tcs_in_use && done==5);
+    drv.reap_timer.pending=false;
+    rpmh_check_stalled(&drv.reap_timer); assert(!drv.reap_timer.pending);
+    struct device dev={&drv};
+    int queued=drv.reap_work.queued;
+    g->req[0]=&other.msg; drv.tcs_in_use=4; assert(!rpmh_start_active(&drv,g,2,g->req[0]));
+    assert(drv.reap_timer.pending && !rpmh_reap_prepare(&dev));
+    slept+=95;
+    rpmh_check_stalled(&drv.reap_timer);
+    assert(!drv.reap_timer.pending && drv.reap_work.queued==queued);
+    rpmh_reap_complete(&dev);
+    assert(drv.reap_timer.pending && drv.reap_timer.expires==jiffies+1);
+    assert(!rpmh_reap_prepare(&dev));
+    status=4; tcs_tx_done(0,&drv);
+    assert(done==6 && !drv.tcs_in_use);
+    g->req[0]=&other.msg; drv.tcs_in_use=4; assert(!rpmh_start_active(&drv,g,2,g->req[0]));
+    assert(!drv.reap_timer.pending);
+    assert(!rpmh_reap_pm_pending(&dev) && drv.tcs_in_use==4);
+    slept+=1ULL<<40;
+    status=4; rpmh_check_stalled(&drv.reap_timer);
+    assert(!drv.reap_timer.pending && drv.reap_work.queued==queued);
+    rpmh_reap_complete(&dev);
+    assert(drv.reap_work.queued==queued && !drv.reap_targets && !drv.reap_timer.pending);
+    assert(done==7 && !drv.tcs_in_use && reports==1);
+    /* Cancel frozen work before suspend_late and slot reuse. */
+    g->req[0]=&other.msg; drv.tcs_in_use=4; assert(!rpmh_start_active(&drv,g,2,g->req[0]));
+    jiffies+=10; rpmh_check_stalled(&drv.reap_timer);
+    assert(drv.reap_targets==4 && drv.reap_work.pending && !rpmh_reap_prepare(&dev));
+    assert(!drv.reap_targets && !drv.reap_work.pending);
+    status=4; assert(!rpmh_reap_pm_pending(&dev));
+    assert(done==8 && !drv.reap_targets && !drv.tcs_in_use);
+    g->req[0]=&other.msg; drv.tcs_in_use=4; assert(!rpmh_start_active(&drv,g,2,g->req[0]));
+    rpmh_reap_complete(&dev);
+    status=4; rpmh_reap_work(&drv.reap_work);
+    assert(done==8 && drv.tcs_in_use==4 && status==4);
+    /* Lost IRQ after suspend_late: resume_early drains before thaw. */
+    status=0; assert(!rpmh_reap_prepare(&dev));
+    assert(!rpmh_reap_pm_pending(&dev) && drv.tcs_in_use==4);
+    slept+=1000; status=12; assert(!rpmh_reap_pm_pending(&dev));
+    assert(status==8 && done==9);
+    tcs_tx_done(0,&drv);
+    rpmh_reap_complete(&dev);
+    assert(done==9 && !drv.tcs_in_use && !drv.reap_work.pending && !drv.reap_timer.pending);
+    /* An aborted suspend must reconstruct cancelled targets without an IRQ. */
+    g->req[0]=&other.msg; drv.tcs_in_use=4; assert(!rpmh_start_active(&drv,g,2,g->req[0]));
+    jiffies+=10; rpmh_check_stalled(&drv.reap_timer);
+    assert(drv.reap_work.pending && !rpmh_reap_prepare(&dev));
+    assert(!drv.reap_work.pending && !drv.reap_targets);
+    rpmh_reap_complete(&dev);
+    assert(drv.reap_work.pending && drv.reap_targets==4);
+    status=4; rpmh_reap_work(&drv.reap_work);
+    assert(done==10 && !drv.tcs_in_use);
+    /* An IRQ interrupts resume_early disarm. A delayed IRQ then sees the
+       next owner's reservation, before the new trigger. */
+    assert(!rpmh_reap_prepare(&dev));
+    g->req[0]=&other.msg; drv.tcs_in_use=4; assert(!rpmh_start_active(&drv,g,2,g->req[0]));
+    status=4; inject=1; assert(!rpmh_reap_pm_pending(&dev));
+    assert(done==11 && !drv.tcs_in_use && !posted && !inject);
+    g->req[0]=&batch[0].msg; drv.tcs_in_use=4;
+    status=4; tcs_tx_done(0,&drv);
+    assert(!posted && !status && done==11 && drv.tcs_in_use==4);
+    assert(!rpmh_start_active(&drv,g,2,g->req[0]));
+    tcs_tx_done(0,&drv);
+    assert(done==11 && drv.tcs_armed==4);
+    /* Completion after resume_early, still below the timeout. */
+    status=4; rpmh_reap_complete(&dev);
+    assert(done==12 && !drv.tcs_in_use && !drv.reap_timer.pending && !posted);
+    /* A stale W1C that won't drain must not publish or trigger a vote. */
+    g->req[0]=&other.msg; drv.tcs_in_use=4; stuck=status=4;
+    int old=triggered;
+    assert(rpmh_start_active(&drv,g,2,&other.msg)==-EIO);
+    assert(triggered==old && commits==old && drv.cleanup==4 && drv.masked==4);
+    assert(g->req[0]==&drv.slot_copy[0].msg && drv.tcs_in_use==4);
+    tcs_tx_done(0,&drv); assert(done==12 && !drv.tcs_armed);
+    stuck=0; jiffies+=10; rpmh_check_stalled(&drv.reap_timer);
+    rpmh_reap_work(&drv.reap_work);
+    assert(done==12 && !drv.cleanup && !drv.tcs_in_use && !status);
+    /* Each disarm phase, command clear, and final W1C can fail separately. */
+    for (int step=1;step<=4;step++) {
+        g->req[0]=&other.msg; drv.tcs_in_use=4;
+        assert(!rpmh_start_active(&drv,g,2,&other.msg) && !drv.masked);
+        assert(!rpmh_reap_prepare(&dev));
+        int before=wakes;
+        status=4;
+        if (step==4) stuck=4; else fail_write=step;
+        rpmh_reap_complete(&dev);
+        assert(drv.cleanup==4 && drv.tcs_in_use==4 && !drv.tcs_armed);
+        assert(check_for_req_inflight(&drv,g,&other.msg)==-EBUSY);
+        tcs_tx_done(0,&drv); assert(done==11+step && wakes==before);
+        stuck=0; jiffies+=10; rpmh_check_stalled(&drv.reap_timer);
+        rpmh_reap_work(&drv.reap_work);
+        assert(done==12+step && !drv.cleanup && !drv.tcs_in_use && wakes==before+1);
+        assert(triggered==old+step && commits==triggered);
+    }
+    assert(errors==5);
+    block_irq=true;
+    g->req[0]=&other.msg; drv.tcs_in_use=4;
+    assert(rpmh_start_active(&drv,g,2,&other.msg)==-EIO);
+    assert(errors==6 && triggered==old+4 && drv.cleanup==4 && drv.masked==4);
+    assert(drv.reap_timer.expires==jiffies+1);
+    /* The first cleanup retry must beat the synchronous caller timeout. */
+    block_irq=false; jiffies++; rpmh_check_stalled(&drv.reap_timer);
+    int slow=slow_writes;
+    fail_write=1; rpmh_reap_work(&drv.reap_work);
+    assert(slow_writes==slow && drv.cleanup==4 && !drv.reap_targets);
+    assert(drv.reap_timer.expires==jiffies+10);
+    assert(!rpmh_reap_pm_pending(&dev) && drv.cleanup==4);
+    jiffies+=10; rpmh_check_stalled(&drv.reap_timer);
+    rpmh_reap_work(&drv.reap_work);
+    assert(!drv.tcs_in_use && done==16);
+    /* An IRQ cannot sleep. Frozen timers cannot prevent a PM retry. */
+    g->req[0]=&other.msg; drv.tcs_in_use=4;
+    assert(!rpmh_start_active(&drv,g,2,&other.msg));
+    slow=slow_writes;
+    status=4; fail_write=1; tcs_tx_done(0,&drv);
+    assert(slow_writes==slow && drv.cleanup==4 && drv.reap_timer.expires==jiffies+1);
+    assert(!rpmh_reap_prepare(&dev) && !rpmh_reap_pm_pending(&dev));
+    assert(done==17 && !drv.tcs_in_use && slow_writes==slow);
+    rpmh_reap_complete(&dev);
+    assert(!drv.reap_timer.pending);
+    /* A disable posted after its readback must still be undone at reuse.
+       Keep a second active vote live during the first slot's cleanup. */
+    g->req[0]=&other.msg; drv.tcs_in_use=4;
+    assert(!rpmh_start_active(&drv,g,2,&other.msg));
+    g->req[1]=&batch[0].msg; drv.tcs_in_use|=8;
+    assert(!rpmh_start_active(&drv,g,3,&batch[0].msg));
+    delay_mask=true; fail_write=1; status=4;
+    tcs_tx_done(0,&drv);
+    assert((irq_enable&12)==12 && drv.masked==4 && drv.cleanup==4 && drv.tcs_armed==8);
+    delay_mask=false; irq_enable &= ~4;
+    jiffies++; rpmh_check_stalled(&drv.reap_timer);
+    rpmh_reap_work(&drv.reap_work);
+    assert(done==18 && drv.tcs_in_use==8 && (irq_enable&12)==8);
+    g->req[0]=&other.msg; drv.tcs_in_use|=4;
+    assert(!rpmh_start_active(&drv,g,2,&other.msg));
+    assert(!drv.masked && (irq_enable&12)==12);
+    status=12; tcs_tx_done(0,&drv);
+    assert(done==20 && !drv.tcs_in_use);
+    /* Cleanup appears after the sender goes to sleep. */
+    rpmh_wait_pm_notify(&drv.wait_pm,PM_SUSPEND_PREPARE,NULL);
+    g->req[0]=&other.msg; drv.tcs_in_use=4;
+    assert(!rpmh_start_active(&drv,g,2,&other.msg));
+    during_wait=1; spin_lock(&drv.lock);
+    assert(rpmh_wait_for_tcs(&drv,g,&other.msg)==2 && drv.lock);
+    spin_unlock(&drv.lock);
+    assert(!during_wait && !drv.cleanup && done==21);
+    rpmh_wait_pm_notify(&drv.wait_pm,PM_POST_SUSPEND,NULL);
+    /* Freeze starts while a sender waits for deferred cleanup. */
+    g->req[0]=&other.msg; drv.tcs_in_use=4;
+    assert(!rpmh_start_active(&drv,g,2,&other.msg));
+    fail_write=1; status=4; tcs_tx_done(0,&drv);
+    assert(!drv.freezing && drv.cleanup==4);
+    during_wait=2; fail_write=1; spin_lock(&drv.lock);
+    assert(rpmh_wait_for_tcs(&drv,g,&other.msg)==-EBUSY && drv.lock);
+    assert(!during_wait && drv.tcs_in_use==4 && drv.freezing);
+    assert(rpmh_wait_for_tcs(&drv,g,&batch[0].msg)==3 && drv.lock);
+    /* PM_POST races with the sender dropping the RSC lock to help cleanup.
+       Recheck the current PM state and let the thawed worker make progress. */
+    abort_on_unlock=true; during_wait=3; fail_write=1;
+    assert(rpmh_wait_for_tcs(&drv,g,&other.msg)==2 && drv.lock);
+    assert(!during_wait && !drv.freezing && !drv.tcs_in_use);
+    spin_unlock(&drv.lock);
+    /* Backoff elapsed during sleep, before the worker could run. */
+    g->req[0]=&other.msg; drv.tcs_in_use=4;
+    assert(!rpmh_start_active(&drv,g,2,&other.msg));
+    fail_write=1; status=4; tcs_tx_done(0,&drv);
+    jiffies++; rpmh_check_stalled(&drv.reap_timer);
+    fail_write=1; rpmh_reap_work(&drv.reap_work);
+    assert(drv.cleanup==4 && drv.deadline_ns[2]>ktime_get_boottime_ns());
+    rpmh_wait_pm_notify(&drv.wait_pm,PM_SUSPEND_PREPARE,NULL);
+    slept+=1000; spin_lock(&drv.lock);
+    assert(rpmh_wait_for_tcs(&drv,g,&other.msg)==2 && drv.lock);
+    assert(!drv.cleanup && !drv.tcs_in_use);
+    g->req[0]=&other.msg;
+    drv.cleanup=drv.tcs_in_use=28;
+    assert(claim_tcs_for_req(&drv,g,&batch[0].msg)==-EAGAIN);
+    spin_unlock(&drv.lock);
+    rpmh_wait_pm_notify(&drv.wait_pm,PM_POST_SUSPEND,NULL);
+    assert(!drv.freezing && claim_tcs_for_req(&drv,g,&other.msg)==-EBUSY);
+    return 0;
+}
+""")
+
     def test_ufs_resume_reset_publication(self):
         src = (ROOT / 'drivers/ufs/core/ufshcd.c').read_text()
         fn = src[src.rindex('static int ufshcd_reset_and_restore('):]
