@@ -9,6 +9,16 @@ struct fastrpc_channel_ctx;
 struct fastrpc_user;
 
 #ifdef CONFIG_XIAOMI_VERMEER_ADSPRPC_COMPAT
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+struct vermeer_rpc_stats {
+	u32 waiting, clients, release;
+	u32 handle, sc;
+};
+
+void fastrpc_compat_snapshot(struct fastrpc_channel_ctx *cctx, struct vermeer_rpc_stats *stats);
+void vermeer_adsprpc_snapshot(const char *phase, u32 seq);
+#endif
+
 void vermeer_adsprpc_cdsp_probe(struct fastrpc_channel_ctx *cctx);
 void vermeer_adsprpc_cdsp_remove(struct fastrpc_channel_ctx *cctx);
 

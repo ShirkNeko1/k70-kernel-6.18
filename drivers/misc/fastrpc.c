@@ -17,6 +17,7 @@
 #include <linux/sort.h>
 #include <linux/of_platform.h>
 #include <linux/rpmsg.h>
+#include <linux/rwsem.h>
 #include <linux/scatterlist.h>
 #include <linux/slab.h>
 #include <linux/firmware/qcom/qcom_scm.h>
@@ -242,6 +243,9 @@ struct fastrpc_invoke_ctx {
 	struct list_head node; /* list of ctxs */
 	struct completion work;
 	struct work_struct put_work;
+#ifdef CONFIG_XIAOMI_VERMEER_ADSPRPC_COMPAT
+	bool response_pending; /* protected by cctx->lock */
+#endif
 	struct fastrpc_msg msg;
 	struct fastrpc_user *fl;
 	union fastrpc_remote_arg *rpra;
@@ -268,6 +272,9 @@ struct fastrpc_channel_ctx {
 	struct fastrpc_session_ctx session[FASTRPC_MAX_SESSIONS];
 	spinlock_t lock;
 	struct idr ctx_idr;
+#ifdef CONFIG_XIAOMI_VERMEER_ADSPRPC_COMPAT
+	struct rw_semaphore compat_send;
+#endif
 	struct list_head users;
 	struct kref refcount;
 	/* Flag if dsp attributes are cached */
@@ -305,6 +312,9 @@ struct fastrpc_user {
 	int client_id;
 	int pd;
 	bool is_secure_dev;
+#ifdef CONFIG_XIAOMI_VERMEER_ADSPRPC_COMPAT
+	bool vermeer_cdsp;
+#endif
 	/* Lock for lists */
 	spinlock_t lock;
 	/* lock for allocations */
@@ -1186,6 +1196,64 @@ cleanup_fdlist:
 	return ret;
 }
 
+#ifdef CONFIG_XIAOMI_VERMEER_ADSPRPC_COMPAT
+/* Reply, send failure and channel removal share one transport reference. */
+static bool fastrpc_claim_response(struct fastrpc_invoke_ctx *ctx)
+{
+	lockdep_assert_held(&ctx->cctx->lock);
+	if (!ctx->response_pending)
+		return false;
+	ctx->response_pending = false;
+	return true;
+}
+
+static int fastrpc_compat_send(struct fastrpc_invoke_ctx *ctx)
+{
+	struct fastrpc_channel_ctx *cctx = ctx->cctx;
+	unsigned long flags;
+	bool drop;
+	int ret;
+
+	/* Removal waits for sends, never for the DSP reply. */
+	guard(rwsem_read)(&cctx->compat_send);
+	if (!cctx->rpdev)
+		return -EPIPE;
+
+	fastrpc_context_get(ctx);
+	spin_lock_irqsave(&cctx->lock, flags);
+	ctx->response_pending = true;
+	spin_unlock_irqrestore(&cctx->lock, flags);
+
+	ret = rpmsg_send(cctx->rpdev->ept, &ctx->msg, sizeof(ctx->msg));
+	if (ret) {
+		spin_lock_irqsave(&cctx->lock, flags);
+		drop = fastrpc_claim_response(ctx);
+		spin_unlock_irqrestore(&cctx->lock, flags);
+		if (drop)
+			fastrpc_context_put(ctx);
+	}
+	return ret;
+}
+#endif
+
+static int fastrpc_message_client_id(const struct fastrpc_user *fl, u32 kernel,
+				     u32 handle, u32 sc)
+{
+	if (!kernel)
+		return fl->client_id;
+#ifdef CONFIG_XIAOMI_VERMEER_ADSPRPC_COMPAT
+	/*
+	 * Kalama adsprpc sends INIT_RELEASE as KERNEL_MSG_WITH_NONZERO_PID.
+	 * Use the same ID as the release payload, even on deferred fput.
+	 * The arguments still live in kernel memory.
+	 */
+	if (fl->vermeer_cdsp && handle == FASTRPC_INIT_HANDLE &&
+	    sc == FASTRPC_SCALARS(FASTRPC_RMID_INIT_RELEASE, 1, 0))
+		return fl->client_id;
+#endif
+	return 0;
+}
+
 static int fastrpc_invoke_send(struct fastrpc_session_ctx *sctx,
 			       struct fastrpc_invoke_ctx *ctx,
 			       u32 kernel, uint32_t handle)
@@ -1196,17 +1264,18 @@ static int fastrpc_invoke_send(struct fastrpc_session_ctx *sctx,
 	int ret;
 
 	cctx = fl->cctx;
-	msg->client_id = fl->client_id;
+	msg->client_id = fastrpc_message_client_id(fl, kernel, handle, ctx->sc);
 	msg->tid = current->pid;
-
-	if (kernel)
-		msg->client_id = 0;
 
 	msg->ctx = ctx->ctxid | fl->pd;
 	msg->handle = handle;
 	msg->sc = ctx->sc;
 	msg->addr = ctx->buf ? ctx->buf->dma_addr : 0;
 	msg->size = roundup(ctx->msg_sz, PAGE_SIZE);
+#ifdef CONFIG_XIAOMI_VERMEER_ADSPRPC_COMPAT
+	if (fl->vermeer_cdsp)
+		return fastrpc_compat_send(ctx);
+#endif
 	fastrpc_context_get(ctx);
 
 	ret = rpmsg_send(cctx->rpdev->ept, (void *)msg, sizeof(*msg));
@@ -1587,7 +1656,7 @@ static void fastrpc_session_free(struct fastrpc_channel_ctx *cctx,
 
 static int fastrpc_release_current_dsp_process(struct fastrpc_user *fl)
 {
-	struct fastrpc_invoke_args args[1];
+	struct fastrpc_invoke_args args[1] = {};
 	int client_id = 0;
 	u32 sc;
 
@@ -2187,6 +2256,8 @@ struct fastrpc_user *fastrpc_compat_open_user(struct fastrpc_channel_ctx *cctx,
 	INIT_LIST_HEAD(&fl->user);
 	fl->cctx = cctx;
 	fl->is_secure_dev = secure;
+	fl->vermeer_cdsp = cctx->domain_id == CDSP_DOMAIN_ID &&
+			   of_machine_is_compatible("xiaomi,vermeer");
 
 	fl->sctx = fastrpc_session_alloc(fl);
 	if (!fl->sctx) {
@@ -2208,16 +2279,66 @@ void fastrpc_compat_release_user(struct fastrpc_user *fl)
 {
 	struct fastrpc_channel_ctx *cctx = fl->cctx;
 	unsigned long flags;
+	int ret;
 
-	fastrpc_release_current_dsp_process(fl);
+	ret = fastrpc_release_current_dsp_process(fl);
 
 	spin_lock_irqsave(&cctx->lock, flags);
 	list_del(&fl->user);
 	spin_unlock_irqrestore(&cctx->lock, flags);
 
+	if (fl->vermeer_cdsp && ret)
+		pr_warn_ratelimited("vermeer-adsprpc: CDSP release failed: %d\n", ret);
+	if (fl->vermeer_cdsp) {
+		struct fastrpc_invoke_ctx *ctx, *next;
+		unsigned int pending = 0, waiting = 0;
+
+		/*
+		 * Final fput excludes ioctls. Each abandoned caller holds fl,
+		 * so user_free cannot break this cycle. A late DSP reply still
+		 * owns its own reference, tracked via ctx_idr even after close.
+		 */
+		list_for_each_entry_safe(ctx, next, &fl->pending, node) {
+			spin_lock_irqsave(&cctx->lock, flags);
+			waiting += ctx->response_pending;
+			spin_unlock_irqrestore(&cctx->lock, flags);
+			list_del(&ctx->node);
+			fastrpc_context_put(ctx);
+			pending++;
+		}
+		if (IS_ENABLED(CONFIG_XIAOMI_VERMEER_DEBUG))
+			pr_info_ratelimited("K70CDSPRelease: client=%d ret=%d pending=%u waiting=%u\n",
+					    fl->client_id, ret, pending, waiting);
+	}
+
 	fastrpc_session_free(cctx, fl->sctx);
 	fastrpc_user_put(fl);
 }
+
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+void fastrpc_compat_snapshot(struct fastrpc_channel_ctx *cctx, struct vermeer_rpc_stats *stats)
+{
+	struct fastrpc_invoke_ctx *ctx;
+	unsigned long flags;
+	int id;
+
+	spin_lock_irqsave(&cctx->lock, flags);
+	idr_for_each_entry(&cctx->ctx_idr, ctx, id) {
+		if (!ctx->response_pending)
+			continue;
+		if (!stats->waiting) {
+			stats->handle = ctx->msg.handle;
+			stats->sc = ctx->msg.sc;
+		}
+		stats->waiting++;
+		stats->clients |= BIT(ctx->client_id - 1);
+		if (ctx->msg.handle == FASTRPC_INIT_HANDLE &&
+		    ctx->sc == FASTRPC_SCALARS(FASTRPC_RMID_INIT_RELEASE, 1, 0))
+			stats->release++;
+	}
+	spin_unlock_irqrestore(&cctx->lock, flags);
+}
+#endif
 
 bool fastrpc_compat_channel_ready(struct fastrpc_channel_ctx *cctx)
 {
@@ -2727,6 +2848,9 @@ static int fastrpc_rpmsg_probe(struct rpmsg_device *rpdev)
 	INIT_LIST_HEAD(&data->invoke_interrupted_mmaps);
 	spin_lock_init(&data->lock);
 	idr_init(&data->ctx_idr);
+#ifdef CONFIG_XIAOMI_VERMEER_ADSPRPC_COMPAT
+	init_rwsem(&data->compat_send);
+#endif
 	data->domain_id = domain_id;
 	data->rpdev = rpdev;
 	dev_set_drvdata(&rpdev->dev, data);
@@ -2786,12 +2910,37 @@ static void fastrpc_rpmsg_remove(struct rpmsg_device *rpdev)
 	if (cctx->secure_fdevice)
 		misc_deregister(&cctx->secure_fdevice->miscdev);
 
+#ifdef CONFIG_XIAOMI_VERMEER_ADSPRPC_COMPAT
+	down_write(&cctx->compat_send);
+#endif
 	/* No invocations past this point */
 	spin_lock_irqsave(&cctx->lock, flags);
 	cctx->rpdev = NULL;
-	list_for_each_entry(user, &cctx->users, user)
+#ifdef CONFIG_XIAOMI_VERMEER_ADSPRPC_COMPAT
+	{
+		struct fastrpc_invoke_ctx *ctx;
+		int id;
+
+		idr_for_each_entry(&cctx->ctx_idr, ctx, id) {
+			if (!ctx->fl->vermeer_cdsp || !fastrpc_claim_response(ctx))
+				continue;
+			ctx->retval = -EPIPE;
+			complete(&ctx->work);
+			schedule_work(&ctx->put_work);
+		}
+	}
+#endif
+	list_for_each_entry(user, &cctx->users, user) {
+#ifdef CONFIG_XIAOMI_VERMEER_ADSPRPC_COMPAT
+		if (user->vermeer_cdsp)
+			continue;
+#endif
 		fastrpc_notify_users(user);
+	}
 	spin_unlock_irqrestore(&cctx->lock, flags);
+#ifdef CONFIG_XIAOMI_VERMEER_ADSPRPC_COMPAT
+	up_write(&cctx->compat_send);
+#endif
 
 	list_for_each_entry_safe(buf, b, &cctx->invoke_interrupted_mmaps, node)
 		list_del(&buf->node);
@@ -2840,6 +2989,10 @@ static int fastrpc_rpmsg_callback(struct rpmsg_device *rpdev, void *data,
 
 	spin_lock_irqsave(&cctx->lock, flags);
 	ctx = idr_find(&cctx->ctx_idr, ctxid);
+#ifdef CONFIG_XIAOMI_VERMEER_ADSPRPC_COMPAT
+	if (ctx && ctx->fl->vermeer_cdsp && !fastrpc_claim_response(ctx))
+		ctx = NULL;
+#endif
 	spin_unlock_irqrestore(&cctx->lock, flags);
 
 	if (!ctx) {

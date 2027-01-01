@@ -54,6 +54,24 @@ void vermeer_adsprpc_cdsp_remove(struct fastrpc_channel_ctx *cctx)
 	pr_info("vermeer-adsprpc: CDSP FastRPC channel detached\n");
 }
 
+#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
+void vermeer_adsprpc_snapshot(const char *phase, u32 seq)
+{
+	struct vermeer_rpc_stats stats = {};
+	int ret = -EBUSY;
+
+	if (mutex_trylock(&vermeer_cdsp_lock)) {
+		ret = vermeer_cdsp_cctx ? 0 : -ENODEV;
+		if (!ret)
+			fastrpc_compat_snapshot(vermeer_cdsp_cctx, &stats);
+		mutex_unlock(&vermeer_cdsp_lock);
+	}
+	pr_info("K70CDSPRPC: seq=%u phase=%s ret=%d waiting=%u clients=%#x release=%u first=%#x/%#x\n",
+		seq, phase, ret, stats.waiting, stats.clients, stats.release,
+		stats.handle, stats.sc);
+}
+#endif
+
 static bool vermeer_adsprpc_cdsp_present(void)
 {
 	bool ready;

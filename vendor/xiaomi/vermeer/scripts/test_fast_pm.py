@@ -411,6 +411,90 @@ class FastPM(unittest.TestCase):
                             '-', '-o', exe], input=COMMON + source, text=True, check=True)
             subprocess.run([exe], cwd=tmp, check=True)
 
+    def test_cdsp_transport_reference(self):
+        src = (ROOT / 'drivers/misc/fastrpc.c').read_text()
+        body = src[src.index('static bool fastrpc_claim_response('):
+                   src.index('#endif', src.index('static int fastrpc_compat_send('))]
+        self.execute("""
+struct rpdev { int ept; };
+struct fastrpc_channel_ctx { struct rpdev *rpdev; int compat_send; };
+struct fastrpc_invoke_ctx {
+    struct fastrpc_channel_ctx *cctx;
+    bool response_pending;
+    int msg, refs;
+};
+#define lockdep_assert_held(x) ((void)0)
+#define guard(type) (void)
+#define spin_lock_irqsave(l,f) ((f)=0)
+#define spin_unlock_irqrestore(l,f) ((void)(f))
+#define fastrpc_context_get(c) ((c)->refs++)
+#define fastrpc_context_put(c) ((c)->refs--)
+static int result;
+#define rpmsg_send(e,m,s) (result)
+""" + body + """
+int main(void)
+{
+    struct rpdev dev = {};
+    struct fastrpc_channel_ctx ch = {};
+    struct fastrpc_invoke_ctx ctx = { .cctx = &ch, .refs = 1 };
+    assert(fastrpc_compat_send(&ctx) == -EPIPE && ctx.refs == 1);
+    ch.rpdev = &dev;
+    result = -ETIMEDOUT;
+    assert(fastrpc_compat_send(&ctx) == result && ctx.refs == 1);
+    assert(!fastrpc_claim_response(&ctx));
+    result = 0;
+    assert(!fastrpc_compat_send(&ctx) && ctx.refs == 2);
+    fastrpc_context_put(&ctx);
+    assert(ctx.refs == 1 && fastrpc_claim_response(&ctx));
+    assert(!fastrpc_claim_response(&ctx));
+    fastrpc_context_put(&ctx);
+    assert(!ctx.refs);
+    return 0;
+}
+""")
+
+    def test_cdsp_release(self):
+        src = (ROOT / 'drivers/misc/fastrpc.c').read_text()
+        code = src[src.index('#define FASTRPC_BUILD_SCALARS'):
+                   src.index('#define FASTRPC_CREATE_PROCESS_NARGS')]
+        code += """
+typedef uint32_t u32;
+typedef uint64_t u64;
+#define FASTRPC_INIT_HANDLE 1
+#define FASTRPC_RMID_INIT_RELEASE 1
+struct fastrpc_user { int client_id; bool vermeer_cdsp; };
+struct fastrpc_invoke_args { u64 ptr, length; int fd, attr; };
+"""
+        code += src[src.index('static int fastrpc_message_client_id('):
+                    src.index('static int fastrpc_invoke_send(')]
+        code += """
+static int fastrpc_internal_invoke(struct fastrpc_user *fl, bool kernel,
+        u32 handle, u32 sc, struct fastrpc_invoke_args *arg)
+{
+    assert(kernel && handle == 1 && sc == 0x01010000);
+    assert(arg->fd == -1 && !arg->attr && arg->length == sizeof(int));
+    assert(*(int *)(uintptr_t)arg->ptr == fl->client_id);
+    return fastrpc_message_client_id(fl, kernel, handle, sc);
+}
+"""
+        code += src[src.index('static int fastrpc_release_current_dsp_process('):
+                    src.index('static int fastrpc_device_release(')]
+        code += """
+int main(void)
+{
+    struct fastrpc_user fl = { .client_id = 7 };
+    assert(fastrpc_release_current_dsp_process(&fl) == 0);
+    fl.vermeer_cdsp = true;
+    assert(fastrpc_release_current_dsp_process(&fl) == EXPECTED);
+    assert(fastrpc_message_client_id(&fl, true, 2, 0x01010000) == 0);
+    assert(fastrpc_message_client_id(&fl, true, 1, 0x00010000) == 0);
+    assert(fastrpc_message_client_id(&fl, false, 2, 0) == 7);
+    return 0;
+}
+"""
+        self.execute('#define EXPECTED 0\n' + code)
+        self.execute('#define CONFIG_XIAOMI_VERMEER_ADSPRPC_COMPAT 1\n#define EXPECTED 7\n' + code)
+
     def test_tcs_banks(self):
         src = (ROOT / 'drivers/soc/qcom/rpmh-rsc.c').read_text()
         body = src[src.index('bool vermeer_read_banks('):src.index('u32 vermeer_solver_config(')]
