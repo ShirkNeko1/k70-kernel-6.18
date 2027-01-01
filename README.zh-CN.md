@@ -350,6 +350,10 @@ grep ' debugfs ' /proc/mounts
 cat /sys/kernel/debug/qcom_stats/vermeer_sleep
 ```
 
+调试版仅在 AOP 目录公布 Kalama 监视区且映射成功时提供 `qcom_stats/aoss_sample` 和 `aoss_blockers`。在已有授权、debugfs 可写的独立诊断窗口向前者写入 `1`，约 15 秒后读取后者。固件每隔 5 秒采样一次，共三次，结果为各组在采样时未就绪的次数。计时器会干扰待机，勿用于测量自然唤醒率。读取不发送命令。未发起、数据未写完、格式不符分别返回 ENODATA、EAGAIN、EPROTO。已有其他监视数据或本次请求尚未确认完成时拒绝再次启动。不要与其他 lpm_mon 客户端同时使用。
+
+`wlan_rf` 和 `wlan_bb` 只表示就绪位，不能区分蓝牙与 WLAN，也不提供 XO 请求次数或 ARC 实时聚合等级。对照 WLAN 固件时仅在测试边界读取 `/sys/kernel/kiwi_v2/power_stats`，读取会主动发出 WMI 请求。比较同次启动的 `deep_sleep_enter_counter` 和累计睡眠时间增量，避免把 WLAN 睡眠次数当作整个 SoC 的切换次数。
+
 需要核对 DDR 投票时，在清醒状态单独读取调试版的 `/sys/kernel/debug/qcom_stats/drvs_ddr_votes`。当前仅支持 19 行 DDR 表，其他行数不发送投票查询。读取会向 AOP 请求一次即时快照，恢复后的值无法证明睡眠期间是否撤票。不要在挂起过程中轮询。见[20 个 DRV 槽位的采集和比较](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#ddr-投票快照)。
 
 Vermeer 调试版在 s2idle 的 suspend_late 被动采样睡眠计数与 CDSP 资源请求，resume_early 才向 AOP 请求 DDR 投票。保留完整的 `PM: suspend entry` 到 `PM: suspend exit` 内核日志。用 [suspend_votes.py](vendor/xiaomi/vermeer/scripts/suspend_votes.py) 配对 `K70DRV`。请求可能影响时序，挂起失败回滚也可能产生恢复快照。见[采集和解释方法](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#挂起与恢复的-ddr-投票)。
@@ -422,7 +426,7 @@ Vermeer 上若互连提交失败，ICC 会尝试恢复原带宽。回滚时某�
 
 时钟活动请求遇到 `-EBUSY` 时会恢复已改动的睡眠和唤醒值。时钟关闭回调无法返回错误，RSC 在恢复或挂起中止的 PM 后置通知中解除冻结并派发补试。时钟重新启用会取消旧撤票，共享时钟按当前两端需求重新计算。同一轮不会循环补试。若看到 `retry disabling ... failed`，检查同一时段的 RSC 清理和超时错误，持续失败可能使时钟保持开启。
 
-分析 CX、MX、EBI、XO 和 MMCX 引用时请保留 K70Links、K70Domain、K70ARCInput、K70ARCSource、K70ARC 和 K70Extra。用 [suspend_votes.py](vendor/xiaomi/vermeer/scripts/suspend_votes.py) 读取同轮子域状态、缓存写入者、MC0 命令候选槽和各子系统驻留。K70ARCInput 记录最近一次聚合尝试的发起域及对端输入。peer=none 时只提交活动请求，sleep_input 不代表已发送睡眠票。K70ARCSource 的 equal 表示缓存两端相同，partial 表示缺少一端。槽位匹配本身无法确认硬件执行。
+分析 CX、MX、EBI、XO 和 MMCX 引用时请保留 K70Links、K70Domain、K70ARCInput、K70ARCSource、K70ARC 和 K70Extra。用 [suspend_votes.py](vendor/xiaomi/vermeer/scripts/suspend_votes.py) 读取同轮子域状态、缓存写入者、MC0 命令候选槽和各子系统驻留。K70ARCInput 记录最近一次聚合尝试的发起域及对端输入。peer=none 时只提交活动请求，sleep_input 不代表已发送睡眠票。K70ARCSource 的 equal 表示缓存两端相同，partial 表示缺少一端。槽位匹配本身无法确认硬件执行。报告的 `apss_cache` 行只配对同轮成功刷新的 K70TCS、K70TCSClock、K70ARCSource 和 K70ARC。来源存在但值缺失、重复、冲突或不完整时显示 `unverified`。该行表示 APSS 缓存，不包含 AOP 聚合等级或无线侧自主 XO 请求。
 
 排查 DRV 2 时同时保留 K70RSC、K70MCSource、K70MCScale、K70TCS、K70Vote 和 K70DRV。按[MC0 峰值来源与换算](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#mc0-峰值来源与换算)核对唤醒、睡眠命令以及实际峰值来源。low14 没有直接的 MHz 单位。
 
@@ -457,7 +461,7 @@ Vermeer 默认内建 `CONFIG_INTERCONNECT_QCOM_BCM_VOTER_VERMEER=y`。`bcm-voter
 
 在主机上运行 `python3 vendor/xiaomi/vermeer/scripts/suspend_residency.py < dmesg.txt`，输入同一次启动保存的内核日志。脚本配对 `K70PM(pre_suspend)` 和 `K70PM(post_suspend)`，沿用高通统计驱动的 19.2 MHz 计数器换算。各域单独统计有效窗口、进入次数、累计休眠毫秒数和按时长加权的驻留率。计数回退、缺失或超出窗口的异常样本会被排除。窗口含准备、恢复和中止尝试，需结合休眠成功计数和唤醒来源判断。驻留率不能直接换算为耗电量。
 
-`suspend_votes.py` 的 `firmware` 行按同轮两次采样的时差计算各域进入频率，`cpu_d4` 是这一轮 CPU 集群 D4 计数增量。AOSD、CXSD 或 DDR 的计数、累计时间和进出时间戳全部不变时标记 `record=unchanged` 和 `rate_hz=unknown`。`last_exit_age_ms` 表示截至第二次采样距记录中最后一次退出的毫秒数，时间戳无效或尚未退出时为 `unknown`。仅凭未变化的记录无法判断硬件驻留率。各域计数不能相加推算 Android 唤醒次数。调试版 `K70DSPState` 在 s2idle 平台回调中读取 ADSP 睡眠票（606）与 island（613），恢复后输出。读取失败、计数回退或采样未覆盖机器休眠区间时跳过该项频率。`K70DSPClient` 只列版本 1 的活跃保护域槽，pd 为固件标识低 7 位，无法直接对应 Android 进程。
+`suspend_votes.py` 的 `firmware` 行按同轮两次采样的时差计算各域进入频率，`cpu_d4` 是这一轮 CPU 集群 D4 计数增量。AOSD、CXSD 或 DDR 的计数、累计时间和进出时间戳全部不变时标记 `record=unchanged` 和 `rate_hz=unknown`。`last_exit_age_ms` 表示截至第二次采样距记录中最后一次退出的毫秒数，时间戳无效或尚未退出时为 `unknown`。仅凭未变化的记录无法判断硬件驻留率。AOSD 有更新但末次进出不在窗口内、累计时长与窗口或末次驻留不符、计数未增加等情况标记为 `record=unattributed`，保留增量并将频率列为未知。各域计数不能相加推算 Android 唤醒次数。调试版 `K70DSPState` 在 s2idle 平台回调中读取 ADSP 睡眠票（606）与 island（613），恢复后输出。读取失败、计数回退或采样未覆盖机器休眠区间时跳过该项频率。`K70DSPClient` 只列版本 1 的活跃保护域槽，pd 为固件标识低 7 位，无法直接对应 Android 进程。
 
 ### CPUCP、DCVS 与内存带宽
 
