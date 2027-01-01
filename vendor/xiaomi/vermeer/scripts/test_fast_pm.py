@@ -411,6 +411,35 @@ class FastPM(unittest.TestCase):
                             '-', '-o', exe], input=COMMON + source, text=True, check=True)
             subprocess.run([exe], cwd=tmp, check=True)
 
+    def test_kiwi_rx_batch_wakelock(self):
+        src = (ROOT / 'vendor/xiaomi/vermeer/modules/network/wlan/qcacld-3.0'
+               '/components/dp/core/src/wlan_dp_txrx.c').read_text()
+        start = src.index('/* hold configurable wakelock for unicast traffic */')
+        gate = src[start:src.index('cds_host_diag_log_work', start)]
+        self.execute(r"""
+struct ctx { struct { int rx_wakelock_timeout; } dp_cfg; };
+struct link { struct { bool is_authenticated; } conn_info; };
+#define dp_is_current_high_throughput(ctx) (i == 3)
+#define dp_is_rx_wake_lock_needed(dev, buf, arp) (i != 6)
+int main(void)
+{
+    struct ctx ctx = { {50} }, *dp_ctx = &ctx;
+    struct link link = { {true} }, *dp_link = &link;
+    unsigned held = 0;
+    /* Unicast, IP multicast, unicast, busy, unauthenticated, off, broadcast. */
+    for (int i = 0; i < 7; ++i) {
+        bool is_ip_mcast = i == 1;
+        link.conn_info.is_authenticated = i != 4;
+        ctx.dp_cfg.rx_wakelock_timeout = i == 5 ? 0 : 50;
+""" + gate + r"""
+            held |= 1U << i;
+        }
+    }
+    assert(held == 5);
+    return 0;
+}
+""")
+
     def test_vermeer_sleep_veto(self):
         src = (ROOT / 'drivers/soc/qcom/qcom_aoss.c').read_text()
         code = src[src.index('struct qmp_debugfs_entry {'):src.index('static ssize_t qmp_debugfs_write')]

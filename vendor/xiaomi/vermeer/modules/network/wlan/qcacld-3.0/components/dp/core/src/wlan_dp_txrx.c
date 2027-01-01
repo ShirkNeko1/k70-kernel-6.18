@@ -2084,8 +2084,6 @@ QDF_STATUS dp_rx_packet_cbk(void *dp_link_context,
 	qdf_nbuf_t next = NULL;
 	unsigned int cpu_index;
 	struct qdf_mac_addr *mac_addr, *dest_mac_addr;
-	bool wake_lock = false;
-	bool track_arp = false;
 	bool is_arp_req;
 	enum qdf_proto_subtype subtype = QDF_PROTO_INVALID;
 	bool is_eapol, send_over_nl;
@@ -2110,6 +2108,8 @@ QDF_STATUS dp_rx_packet_cbk(void *dp_link_context,
 	next = rxBuf;
 
 	while (next) {
+		bool track_arp = false;
+
 		nbuf = next;
 		next = qdf_nbuf_next(nbuf);
 		qdf_nbuf_set_next(nbuf, NULL);
@@ -2240,12 +2240,8 @@ QDF_STATUS dp_rx_packet_cbk(void *dp_link_context,
 		/* hold configurable wakelock for unicast traffic */
 		if (!dp_is_current_high_throughput(dp_ctx) &&
 		    dp_ctx->dp_cfg.rx_wakelock_timeout &&
-		    dp_link->conn_info.is_authenticated && !is_ip_mcast)
-			wake_lock = dp_is_rx_wake_lock_needed(dp_intf,
-							      nbuf,
-							      is_arp_req);
-
-		if (wake_lock) {
+		    dp_link->conn_info.is_authenticated && !is_ip_mcast &&
+		    dp_is_rx_wake_lock_needed(dp_intf, nbuf, is_arp_req)) {
 			cds_host_diag_log_work(&dp_ctx->rx_wake_lock,
 					dp_ctx->dp_cfg.rx_wakelock_timeout,
 					WIFI_POWER_EVENT_WAKELOCK_HOLD_RX);
