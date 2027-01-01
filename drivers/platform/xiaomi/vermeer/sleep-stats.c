@@ -395,6 +395,121 @@ static int vermeer_votes_show(struct seq_file *s, void *unused)
 }
 DEFINE_SHOW_ATTRIBUTE(vermeer_votes);
 
+/*
+ * Kalama sys-pm-vx. Only use the fixed region if the AOP directory
+ * publishes it. Never follow an arbitrary firmware pointer.
+ */
+#define VX_BASE 0x0c320000
+#define VX_MODE 0x24aa
+#define VX_CONFIG ((3U << 24) | 5000U)
+
+struct vermeer_rbsc {
+	void __iomem *base;
+	struct qmp *qmp;
+	struct mutex lock;
+	u32 previous;
+	bool armed;
+};
+
+static u32 rbsc_count(const u32 *row, unsigned int drv)
+{
+	return (row[3 + drv / 4] >> (8 * (drv % 4))) & 0xff;
+}
+
+static int rbsc_snapshot(struct vermeer_rbsc *mon, u32 *row)
+{
+	int i;
+
+	/* Two header words, timestamp and six packed counter words. */
+	for (i = 0; i < 9; i++)
+		row[i] = readl(mon->base + i * 4);
+	if (!mon->armed)
+		return -ENODATA;
+	if (row[0] != VX_MODE || row[1] != VX_CONFIG)
+		return -EPROTO;
+	/*
+	 * KAILUA_E-1 writes the timestamp first. Unmapped slot 20 in
+	 * the final word increments on every sample, even in idle.
+	 */
+	if (!row[2] || row[2] == mon->previous || rbsc_count(row, 20) != 3)
+		return -EAGAIN;
+	for (i = 0; i < 9; i++)
+		if (row[i] != readl(mon->base + i * 4))
+			return -EAGAIN;
+	for (i = 0; i <= 20; i++)
+		if (rbsc_count(row, i) > 3)
+			return -EPROTO;
+	return 0;
+}
+
+static int rbsc_start(void *data, u64 val)
+{
+	static const char msg[] =
+		"{class: lpm_mon, type: rbsc, dur: 5000, flush: 3, log_once: 1}";
+	struct vermeer_rbsc *mon = data;
+	u32 row[9];
+	int ret;
+
+	BUILD_BUG_ON(sizeof(msg) > 64);
+	if (val != 1)
+		return -EINVAL;
+
+	guard(mutex)(&mon->lock);
+	ret = rbsc_snapshot(mon, row);
+	/* Firmware clears its shared buffer on every request. */
+	if (mon->armed ? ret != 0 : row[0] || row[1] || row[2])
+		return -EBUSY;
+	mon->previous = row[2];
+	/* A transport timeout does not exclude late execution. */
+	mon->armed = true;
+	return qmp_send(mon->qmp, "%s", msg);
+}
+DEFINE_DEBUGFS_ATTRIBUTE(rbsc_start_fops, NULL, rbsc_start, "%llu\n");
+
+static int rbsc_show(struct seq_file *s, void *unused)
+{
+	/* One representative per readiness bit, excluding unmapped slots. */
+	static const char * const names[] = {
+		[2] = "hlos", [4] = "secproc", [5] = "audio", [6] = "aop",
+		[7] = "debug", [8] = "gpu", [9] = "display", [10] = "cdsp",
+		[11] = "time", [13] = "mdm", [15] = "wlan_rf", [16] = "wlan_bb",
+		[17] = "cam_ife",
+	};
+	struct vermeer_rbsc *mon = s->private;
+	u32 row[9];
+	unsigned int i;
+	int ret;
+
+	guard(mutex)(&mon->lock);
+	ret = rbsc_snapshot(mon, row);
+	if (ret)
+		return ret;
+
+	seq_printf(s, "timestamp=%#x samples=3 interval_ms=5000\n", row[2]);
+	for (i = 0; i < ARRAY_SIZE(names); i++)
+		if (names[i])
+			seq_printf(s, "%s=%u\n", names[i], rbsc_count(row, i));
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(rbsc);
+
+static void rbsc_debugfs(struct device *dev, struct dentry *root, struct qmp *qmp)
+{
+	struct resource res = DEFINE_RES_MEM(VX_BASE, 0x400);
+	struct vermeer_rbsc *mon;
+
+	mon = devm_kzalloc(dev, sizeof(*mon), GFP_KERNEL);
+	if (!mon)
+		return;
+	mon->base = devm_ioremap_resource(dev, &res);
+	if (IS_ERR(mon->base))
+		return;
+	mon->qmp = qmp;
+	mutex_init(&mon->lock);
+	debugfs_create_file("aoss_blockers", 0400, root, mon, &rbsc_fops);
+	debugfs_create_file("aoss_sample", 0200, root, mon, &rbsc_start_fops);
+}
+
 /* DPM serializes the two callbacks per device, including suspend unwind. */
 void vermeer_snapshot_votes(struct vermeer_votes *v, bool resume)
 {
@@ -468,6 +583,8 @@ vermeer_sleep_debugfs(struct device *dev, struct dentry *root, void __iomem *bas
 	mutex_init(&v->lock);
 	if (!IS_ERR_OR_NULL(root))
 		debugfs_create_file("drvs_ddr_votes", 0400, root, v, &vermeer_votes_fops);
+	if (!IS_ERR_OR_NULL(root) && readl(base + 0x24) == VX_BASE)
+		rbsc_debugfs(dev, root, qmp);
 	return v;
 }
 
