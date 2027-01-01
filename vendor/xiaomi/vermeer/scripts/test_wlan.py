@@ -91,6 +91,9 @@ insert() {
                 verify_wlan(dtb, {**config, option: 'n'})
         for path, name, value in (
                 ('/soc/pcie@1c00000', 'wake-gpios', '84 61 0'),
+                ('/cnss', 'qcom,pdc_init_table', '0'),
+                ('/cnss', 'qcom,pmu_vreg_map', '0'),
+                ('/cnss', 'qcom,vreg_pdc_map', '0'),
                 ('/cnss', 'power-ctrl-mode', '0'),
                 ('/cnss', 'qcom,wlan-ramdump-dynamic', '420000'),
                 ('/cnss', 'qcom,qmp', '70b9'),

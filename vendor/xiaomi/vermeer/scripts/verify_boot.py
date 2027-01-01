@@ -151,6 +151,25 @@ def verify_wlan(dtb, config):
     check(b'/cnss', b'power-ctrl-mode', struct.pack('>I', 2))
     check(b'/cnss', b'qcom,wlan-ramdump-dynamic', struct.pack('>I', 0x780000))
     check(b'/cnss', b'qcom,qmp', handle(qmp))
+    # Kiwi transfers S2G from RF to BB before applying the BB voltage pairs.
+    commands = []
+    def voltages(group, rails):
+        for rail, up, down in rails:
+            for field, value in (('upval', up), ('dwnval', down)):
+                commands.append(f'{{class: wlan_pdc, ss: {group}, res: {rail}.v, {field}: {value}}}')
+
+    voltages('rf', [('s4e', 916, 612), ('s4g', 1316, 944), ('s6g', 1864, 1820)])
+    commands.extend(['{class: wlan_pdc, ss: rf, res: s2g.m, enable: 0}',
+                     '{class: wlan_pdc, ss: rf, res: s2g.v, enable: 0}',
+                     '{class: wlan_pdc, ss: bb, res: pdc, enable: 1}'])
+    voltages('bb', [('s2g', 976, 512), ('s5g', 940, 420)])
+    check(b'/cnss', b'qcom,pdc_init_table', b''.join(x.encode() + b'\0' for x in commands))
+    check(b'/cnss', b'qcom,vreg_pdc_map',
+          b's4e\0rf\0l15B\0rf\0l3g\0rf\0s4g\0rf\0s6g\0rf\0s2g\0bb\0s5g\0bb\0')
+    check(b'/cnss', b'qcom,pmu_vreg_map',
+          b'VDD095_MX_PMU\0s2g\0VDD095_PMU\0s5g\0VDD_PMU_AON_I\0s4e\0VDD095_PMU_BT\0s4e\0'
+          b'VDD09_PMU_RFA_I\0s4e\0VDD13_PMU_PCIE_I\0s4g\0VDD13_PMU_RFA_I\0s4g\0'
+          b'VDD19_PMU_PCIE_I\0s6g\0VDD19_PMU_RFA_I\0s6g\0')
     check(endpoint, b'compatible', b'pci17cb,1107\0')
     check(endpoint, b'memory-region', handle(pool))
     check(pool, b'compatible', b'shared-dma-pool\0')
