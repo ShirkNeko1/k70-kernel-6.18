@@ -516,13 +516,22 @@ def firmware_activity(block, entry, end, d4):
     """Compare firmware entry rates, never interpret a count as a wake IRQ."""
     for name, code in [('aosd', '64736f61'), ('cxsd', '64737863'), ('ddr', '20726464')]:
         rows = re.findall(r'K70Boundary: phase=(late|early) type=0x' + code +
-                          r' count=(\d+) ticks=(\d+) entered=\d+ exited=\d+ now=(\d+)', block)
+                          r' count=(\d+) ticks=(\d+) entered=(\d+) exited=(\d+) now=(\d+)', block)
         if [r[0] for r in rows] != ['late', 'early']:
             continue
-        start, stop = int(rows[0][3]), int(rows[1][3])
+        start, stop = int(rows[0][-1]), int(rows[1][-1])
         count = int(rows[1][1]) - int(rows[0][1])
         ticks = int(rows[1][2]) - int(rows[0][2])
         if not (0 < start <= entry < end <= stop and count >= 0 and ticks >= 0):
+            continue
+        if rows[0][1:5] == rows[1][1:5]:
+            # AOP publishes AOSD only on return from its deep idle path.
+            # An unchanged snapshot cannot establish hardware residency.
+            entered, exited = map(int, rows[1][3:5])
+            age = (f'{(stop - exited) / 19200:.1f}'
+                   if 0 < entered <= exited <= start else 'unknown')
+            yield (f'  firmware={name} entries=0 rate_hz=unknown cpu_d4={d4} '
+                   f'record=unchanged last_exit_age_ms={age}')
             continue
         rate = count * 19200000 / (stop - start)
         yield f'  firmware={name} entries={count} rate_hz={rate:.2f} cpu_d4={d4}'

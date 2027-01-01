@@ -24,6 +24,18 @@ K70DSPState: phase=exit item=613 counter=19200120 count=38 entered=300 exited=40
             broken = log.replace('entered=300' if bad == 'entered=0' else 'count=38', bad)
             self.assertEqual(list(firmware_activity(broken, 150, 19200000, 1)), rows[:1])
 
+    def test_unchanged_sleep_record(self):
+        from suspend_votes import firmware_activity
+        row = 'K70Boundary: phase={} type=0x64736f61 count=9 ticks=10 entered=10 exited=20 now={}'
+        log = row.format('late', 100) + '\n' + row.format('early', 19200020)
+        def read(data):
+            return next(firmware_activity(data, 150, 19200000, 1))
+        self.assertEqual(read(log), '  firmware=aosd entries=0 rate_hz=unknown cpu_d4=1 '
+                         'record=unchanged last_exit_age_ms=1000.0')
+        self.assertIn('last_exit_age_ms=unknown', read(log.replace('exited=20', 'exited=0')))
+        for field in ('ticks=10', 'entered=10', 'exited=20'):
+            self.assertNotIn('unchanged', read(log.replace(field, field.split('=')[0] + '=9', 1)))
+
     def test_handoff(self):
         from suspend_votes import handoff_evidence
         log = 'K70Banks: seq=1 on=1 expected=0x7/0x3 pre=0x3/0x7 post=0x3/0x5 busy=0/0'
