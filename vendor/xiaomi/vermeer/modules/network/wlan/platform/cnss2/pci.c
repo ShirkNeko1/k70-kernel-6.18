@@ -5833,13 +5833,10 @@ static int cnss_rc0_suspend_late(struct cnss_pci_data *priv)
 
 	if (!pci_device_is_present(pdev))
 		return -ENOLINK;
-#ifdef CONFIG_XIAOMI_VERMEER_DEBUG
-	if (priv->fast_id) {
-		cnss_fast_link_snapshot(pci_upstream_bridge(pdev), priv->fast_id);
-		cnss_fast_link_snapshot(pdev, priv->fast_id);
-	}
-#endif
-	/* As in main, state_saved keeps the PCI core from entering D3hot. */
+	/*
+	 * Keep diagnostic config reads outside the WoW-to-RC0 handoff.
+	 * state_saved keeps the PCI core from entering D3hot.
+	 */
 	ret = pci_save_state(pdev);
 	if (ret)
 		return ret;

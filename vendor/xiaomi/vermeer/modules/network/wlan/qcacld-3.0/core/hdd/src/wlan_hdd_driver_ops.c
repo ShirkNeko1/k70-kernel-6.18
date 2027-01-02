@@ -1447,7 +1447,9 @@ static int __wlan_hdd_bus_suspend(struct wow_enable_params wow_params,
 
 	status = ucfg_dp_dal_notify_suspend(cds_get_context(QDF_MODULE_ID_SOC));
 	if (QDF_IS_STATUS_ERROR(status)) {
-		vermeer_wow_stage("reject_dal", type, status, 0);
+		/* Resume overwrites status. Preserve the rejection for PCI PM. */
+		err = qdf_status_to_os_return(status);
+		vermeer_wow_stage("reject_dal", type, err, 0);
 		hdd_err("Prevent suspend, dal suspend rejected");
 		goto resume_txrx;
 	}

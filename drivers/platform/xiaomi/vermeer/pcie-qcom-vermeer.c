@@ -401,10 +401,15 @@ EXPORT_SYMBOL_GPL(vermeer_drv_request);
 
 void vermeer_drv_ack(u32 id, u32 flags)
 {
+	bool valid;
+
 	guard(mutex)(&drv_lock);
-	if (drv_current(id))
+	/* PMO already checked the firmware reply. Report local acceptance. */
+	valid = drv_current(id);
+	if (valid)
 		acknowledged = (flags & 0x30) == 0x30;
-	pr_info("KiwiFast %u WoW flags=%#x ack=%d\n", id, flags, acknowledged);
+	pr_info("KiwiFast %u WoW flags=%#x ack=%d valid=%d wake_seen=%d\n",
+		id, flags, valid && acknowledged, valid, id == ticket && wake_seen);
 }
 EXPORT_SYMBOL_GPL(vermeer_drv_ack);
 

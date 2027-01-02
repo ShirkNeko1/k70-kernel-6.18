@@ -141,6 +141,7 @@ int main(void) {
     assert(!vermeer_drv_prepare(&id) && !vermeer_drv_wow_gate(false));
     wake_at = 0;
     vermeer_drv_ack(id, 0x70);
+    assert(strstr(logline, "ack=0 valid=0 wake_seen=1"));
     wake_at = -1;
     vermeer_drv_ack(id, 0x70);
     assert(vermeer_drv_wow_gate(true) == -EAGAIN);
@@ -151,8 +152,12 @@ int main(void) {
     vermeer_drv_ack(id + 1, 0x70);
     assert(vermeer_drv_validate(id, true) < 0);
     vermeer_drv_ack(id, 0x60);
+    assert(strstr(logline, "ack=0 valid=1 wake_seen=0"));
     assert(vermeer_drv_validate(id, false) < 0);
     vermeer_drv_ack(id, 0x70);
+    assert(strstr(logline, "ack=1 valid=1 wake_seen=0"));
+    vermeer_drv_ack(id + 1, 0x70);
+    assert(strstr(logline, "ack=0 valid=0 wake_seen=0"));
     assert(!vermeer_drv_validate(id, false) && !vermeer_drv_armed());
     assert(!vermeer_drv_validate(id, true) && vermeer_drv_armed());
     wrong_aux = true;
@@ -826,6 +831,33 @@ int main(void) {
     assert(cnss_vermeer_wiphy_stopped(&ep.dev));
     board.driver_state |= 1<<CNSS_DRIVER_RECOVERY;
     assert(!cnss_vermeer_wiphy_stopped(&ep.dev) && !bus);
+}
+""")
+
+    def test_dal_reject_survives_unwind(self):
+        wlan = ROOT / 'vendor/xiaomi/vermeer/modules/network/wlan/qcacld-3.0'
+        src = (wlan / 'core/hdd/src/wlan_hdd_driver_ops.c').read_text()
+        start = src.index('status = ucfg_dp_dal_notify_suspend(')
+        end = src.index('if (hif_try_prevent_ep_vote_access', start)
+        self.execute(r"""
+#define ucfg_dp_dal_notify_suspend(...) injected
+#define QDF_IS_STATUS_ERROR(status) ((status) != 0)
+#define qdf_status_to_os_return(status) (-(status))
+#define vermeer_wow_stage(...)
+#define hdd_err(...)
+static int suspend(int injected) {
+    int err = 0, status;
+""" + src[start:end] + r"""
+    return 0;
+resume_txrx:
+    status = 0;
+    return err;
+}
+int main(void) {
+    assert(suspend(0) == 0);
+    assert(suspend(EAGAIN) == -EAGAIN);
+    assert(suspend(EBUSY) == -EBUSY);
+    return 0;
 }
 """)
 
@@ -4237,6 +4269,10 @@ int main(void) {
 
     def test_pci_snapshot(self):
         src = (ROOT / 'vendor/xiaomi/vermeer/modules/network/wlan/platform/cnss2/pci.c').read_text()
+        late = src.index('static int cnss_rc0_suspend_late(')
+        body = src[late:src.index('\n}', late)]
+        self.assertNotIn('cnss_fast_link_snapshot(', body)
+        self.assertLess(body.index('pci_save_state(pdev)'), body.index('vermeer_drv_validate('))
         start = src.index('static void cnss_fast_link_snapshot(')
         self.execute(r"""
 #include <stdio.h>
