@@ -3359,12 +3359,14 @@ int main(void) {
     vermeer_snapshot_votes(&v, false);
     assert(v.pending && calls == 3 && strstr(output, "seq=1 phase=late passive=1"));
     assert(!strstr(output, "words="));
+    mock_time++;
     vermeer_snapshot_votes(&v, true);
     assert(!v.pending && calls == 4 && strstr(output, "seq=1 phase=early"));
     assert(strstr(output, "changed=0x4 drv2=0/0x200007c2"));
     assert(strstr(output, "words=deaddeadffffdead") && strstr(output, "f0008003"));
     output[0] = 0;
     vermeer_snapshot_votes(&v, false);
+    mock_time++;
     error = -ETIMEDOUT;
     vermeer_snapshot_votes(&v, true);
     assert(!v.pending && calls == 5 && strstr(output, "seq=2 phase=early"));
@@ -3376,6 +3378,12 @@ int main(void) {
     v.sync_due = true;
     vermeer_freqsync(&v, false);
     assert(!v.sync_due && !syncs);
+    output[0] = 0;
+    vermeer_snapshot_votes(&v, false);
+    vermeer_snapshot_votes(&v, true);
+    vermeer_freqsync(&v, true);
+    assert(!v.pending && !v.sync_due && !syncs && calls == 5);
+    assert(strstr(output, "skipped=no_sleep"));
     output[0] = 0;
     error = 0;
     mem[0xbc/4] = 2;

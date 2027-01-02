@@ -681,6 +681,10 @@ def summarize(block):
         return
     matches = [ROW.search(line.rstrip()) for line in rows]
     passive = re.search(r'K70DRV: seq=(\d+) phase=late passive=1$', rows[0].rstrip())
+    if passive and len(rows) == 2 and rows[1].rstrip().endswith(
+            f'K70DRV: seq={passive[1]} phase=early skipped=no_sleep'):
+        yield f'seq={passive[1]} late=passive early=skipped_no_sleep'
+        return
     if passive and len(matches) == 2 and matches[1]:
         early = matches[1]
         if (early[2] != 'early' or passive[1] != early[1]

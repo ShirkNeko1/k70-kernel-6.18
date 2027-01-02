@@ -513,10 +513,15 @@ void vermeer_snapshot_votes(struct vermeer_votes *v, bool resume)
 		v->sync_due = false;
 		v->sleep_base = ktime_mono_to_any(0, TK_OFFS_BOOT);
 	} else {
-		s64 slept = ktime_mono_to_any(0, TK_OFFS_BOOT);
+		s64 slept = ktime_mono_to_any(0, TK_OFFS_BOOT) - v->sleep_base;
 
 		/* Skip early aborts, including time spent awake in callbacks. */
-		v->sync_due = slept - v->sleep_base >= NSEC_PER_SEC;
+		v->sync_due = slept >= NSEC_PER_SEC;
+		if (slept <= 0) {
+			v->pending = false;
+			pr_info("K70DRV: seq=%u phase=early skipped=no_sleep\n", v->seq);
+			return;
+		}
 	}
 	v->pending = !resume;
 #if defined(CONFIG_INET) && defined(CONFIG_TRACEPOINTS)

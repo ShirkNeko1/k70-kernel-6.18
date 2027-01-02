@@ -152,6 +152,12 @@ K70PSCI: seq=9 cpu=3 state=0x4100c344 begin=23 end=299 valid=0xf00 issued=0x100 
         self.assertEqual(list(psci_evidence(log.replace('valid=0xf00', 'valid=0x100'))),
                          ['  psci=invalid_slots'])
 
+    def test_aborted_before_sleep(self):
+        log = LOG.replace(LATE, 'K70DRV: seq=7 phase=late passive=1').replace(
+            EARLY, 'K70DRV: seq=7 phase=early skipped=no_sleep')
+        self.assertIn('seq=7 late=passive early=skipped_no_sleep', list(report(log)))
+        self.assertNotIn('skipped_no_sleep', str(list(report(log.replace('7 phase=late', '8 phase=late')))))
+
     def test_passive_late(self):
         log = LOG.replace(LATE, 'K70DRV: seq=7 phase=late passive=1')
         rows = list(report(log))
