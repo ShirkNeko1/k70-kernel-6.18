@@ -2,6 +2,7 @@
 /* Guard the physical partitions during Vermeer first-stage init. */
 #include <crypto/sha2.h>
 #include <linux/bio.h>
+#include <linux/magic.h>
 #include <linux/delay.h>
 #include <linux/device-mapper.h>
 #include <linux/file.h>
@@ -513,6 +514,120 @@ static int vermeer_is_partition_named(struct device *dev, const void *name)
 
 	return bdev_is_partition(bdev) && bdev->bd_meta_info &&
 	       !strcmp(bdev->bd_meta_info->volname, name);
+}
+
+/* The key directory may contain backup or partially written keys. Treat
+ * every entry other than dot and dot-dot as evidence against provisioning.
+ */
+struct vermeer_key_scan {
+	struct dir_context ctx;
+	bool found;
+};
+
+static bool vermeer_key_entry(struct dir_context *ctx, const char *name,
+			      int len, loff_t pos, u64 ino, unsigned int type)
+{
+	struct vermeer_key_scan *scan = container_of(ctx, struct vermeer_key_scan, ctx);
+
+	if ((len == 1 && name[0] == '.') ||
+	    (len == 2 && name[0] == '.' && name[1] == '.'))
+		return true;
+	scan->found = true;
+	return false;
+}
+
+static bool vermeer_no_keys(void)
+{
+	const int flags = O_DIRECTORY | O_NOFOLLOW | O_RDONLY;
+	struct file *meta __free(fput) = filp_open("/metadata", flags, 0);
+	struct file *vold __free(fput) = NULL;
+	struct file *keys __free(fput) = NULL;
+	struct vermeer_key_scan scan = { .ctx.actor = vermeer_key_entry };
+	struct super_block *sb;
+
+	if (IS_ERR(meta))
+		return false;
+	sb = file_inode(meta)->i_sb;
+	if (sb->s_magic != F2FS_SUPER_MAGIC || sb_rdonly(sb) || !sb->s_bdev ||
+	    !vermeer_is_partition_named(&sb->s_bdev->bd_device, "metadata") ||
+	    meta->f_path.dentry != sb->s_root)
+		return false;
+
+	vold = file_open_root(&meta->f_path, "vold", flags, 0);
+	if (IS_ERR(vold))
+		return PTR_ERR(vold) == -ENOENT;
+	if (vold->f_path.mnt != meta->f_path.mnt)
+		return false;
+	keys = file_open_root(&vold->f_path, "metadata_encryption", flags, 0);
+	if (IS_ERR(keys))
+		return PTR_ERR(keys) == -ENOENT;
+	return keys->f_path.mnt == meta->f_path.mnt &&
+	       !iterate_dir(keys, &scan.ctx) && !scan.found;
+}
+
+/*
+ * Skyward clears the first MiB including both F2FS superblocks. Also
+ * reject a surviving first checkpoint at the 2 MiB segment boundary or
+ * a nonzero final block. This is a bounded wipe signature, not a scan
+ * of the data area.
+ */
+static bool vermeer_wipe_signature(struct block_device *bdev)
+{
+	const sector_t end = bdev_nr_sectors(bdev);
+	const sector_t block = SZ_4K >> SECTOR_SHIFT;
+	const sector_t checkpoint = SZ_2M >> SECTOR_SHIFT;
+	void *buf __free(kfree) = kmalloc(SZ_64K, GFP_KERNEL);
+	sector_t sector;
+
+	if (!buf || end < checkpoint + 2 * block || end % block)
+		return false;
+	for (sector = 0; sector < (SZ_1M >> SECTOR_SHIFT);
+	     sector += SZ_64K >> SECTOR_SHIFT) {
+		if (bdev_rw_virt(bdev, sector, buf, SZ_64K, REQ_OP_READ) ||
+		    memchr_inv(buf, 0, SZ_64K))
+			return false;
+	}
+	if (bdev_rw_virt(bdev, checkpoint, buf, SZ_4K, REQ_OP_READ) ||
+	    memchr_inv(buf, 0, SZ_4K))
+		return false;
+	return !bdev_rw_virt(bdev, end - block, buf, SZ_4K, REQ_OP_READ) &&
+	       !memchr_inv(buf, 0, SZ_4K) && end == bdev_nr_sectors(bdev);
+}
+
+/* Called by first-stage init before the vendor fstab unlocks userdata.
+ * No format on a missing mount, a failed read, or a zero prefix alone.
+ */
+bool vermeer_blank_userdata(void)
+{
+	struct file *file __free(fput) = NULL;
+	struct block_device *bdev;
+	struct device *dev;
+	static int holder;
+	dev_t id;
+
+	if (READ_ONCE(vermeer_recovery) || READ_ONCE(vermeer_android_ready) ||
+	    !vermeer_no_keys())
+		return false;
+	dev = class_find_device(&block_class, NULL, "userdata", vermeer_is_partition_named);
+	if (!dev)
+		return false;
+	id = dev_to_bdev(dev)->bd_dev;
+	put_device(dev);
+	file = bdev_file_open_by_dev(id, BLK_OPEN_READ, &holder, NULL);
+	if (IS_ERR(file))
+		return false;
+	bdev = file_bdev(file);
+	if (!vermeer_is_partition_named(&bdev->bd_device, "userdata") ||
+	    !bdev_test_flag(bdev, BD_VERMEER_USERDATA) ||
+	    bdev_test_flag(bdev, BD_READ_ONLY) || get_disk_ro(bdev->bd_disk))
+		return false;
+	pr_info("VERMEER FSTAB: checking userdata wipe signature\n");
+	if (!vermeer_wipe_signature(bdev) || !vermeer_no_keys()) {
+		pr_warn("VERMEER FSTAB: userdata setup checks failed, keep protected policy\n");
+		return false;
+	}
+	pr_info("VERMEER FSTAB: userdata wipe signature and no keys, allow first setup\n");
+	return true;
 }
 
 #define VERMEER_VAB_SECTOR (SZ_32K >> SECTOR_SHIFT)

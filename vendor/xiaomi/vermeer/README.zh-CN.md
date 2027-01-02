@@ -100,8 +100,8 @@ RC0 使用 SM8550 DesignWare 分离窗口，DBI 从 `0x60000000` 开始，ATU �
 
 配套的原厂 `init_boot.img` 和 `vendor_boot.img` 启用原厂挂载布局并保留 Boot Control 服务。提供同版本 `vendor.img` 时检查 Composer 和 Boot Control 服务路径及 VINTF。其同目录的 `system-init.rc` 用于保留原厂 APEX 激活次序。OS4.0.2.0 使用原厂版本属性、SELinux 类型与上下文，并补充本板的显示等规则。其他版本若出现服务声明或加密配置不匹配，应先核对目标 ROM 的实际内容。
 
-- F2FS `/data` 必须使用预期的 userdata 设备和 `inlinecrypt`。`fileencryption`、`metadata_encryption`、`keydirectory` 逐项对照 ROM，并引入 `check`、`quota`、`checkpoint=fs`。默认不把 `formattable` 加入 `/data`，不要用格式化选项处理挂载故障。
-- 拆分 DDK 的 `USERDATA_FSCOMPRESS=1` 只在配套 vendor 覆盖层的 `/data` 记录中请求 `fscompress`。该项属于第五列的 Android 文件系统管理标志，第四列仍按原厂的回收策略生成。`verify-boot` 检查两条记录及内置 F2FS 压缩和 LZ4 支持。该开关默认关闭，独立于 `ALLOW_USERDATA_FORMAT`。现有卷和 Recovery 的独立 fstab 不会因此改变。
+- F2FS `/data` 必须使用预期的 userdata 设备和 `inlinecrypt`。`fileencryption`、`metadata_encryption`、`keydirectory` 逐项对照 ROM，并引入 `check`、`quota`、`checkpoint=fs`。普通挂载表不含 `formattable`。仅在 Android 首次挂载 vendor 且密钥目录为空或不存在、userdata 的前 1 MiB、2 MiB 处的 4 KiB 和末尾 4 KiB 均为零时，选择含此标志的 `fstab.blank`。metadata 必须是已挂载可写的同名 F2FS 分区。
+- 拆分 DDK 的 `USERDATA_FSCOMPRESS=1` 只在配套 vendor 覆盖层的 `/data` 记录中请求 `fscompress`。该项属于第五列的 Android 文件系统管理标志，第四列仍按原厂的回收策略生成。`verify-boot` 检查两条记录及内置 F2FS 压缩和 LZ4 支持。该开关默认关闭，不授予格式化权限。现有卷和 Recovery 的独立 fstab 不会因此改变。
 - EROFS 解包需要保留属主、权限及 `security.selinux`。脚本在已有 inode 上更新文件，新增文件继承同类文件标签，最后由 `fsck.erofs` 检查。依赖见 [工具说明](../../../tools/erofs/README.md)。
 - 拆分模式把覆盖层加入 vendor_boot 的 platform ramdisk。独立模式在最后一次链接时嵌入内核。内核将其暂存到 `ram15`，当前容量上限为 64 MiB。`GKI_DDK_COMPAT=0` 使用基础 EROFS，无法代表当前模块组合。
 

@@ -5,15 +5,8 @@ endif
 COMPOSER3_SERVICE ?= $(board)/prebuilts/composer3-service
 DISPLAYFEATURE_SERVICE ?= $(board)/prebuilts/displayfeature-service
 ALLOW_USERDATA_FORMAT ?= 0
-ifeq ($(ALLOW_USERDATA_FORMAT),1)
-ifneq ($(origin ALLOW_USERDATA_FORMAT),command line)
-$(error ALLOW_USERDATA_FORMAT=1 must be explicitly passed to make)
-endif
-ifneq ($(GKI_DDK_COMPAT),1)
-$(error ALLOW_USERDATA_FORMAT requires the DDK overlay)
-endif
-$(warning Android may format /data on mount failure; use only for clean installs)
-userdata_args := --allow-userdata-format
+ifneq ($(ALLOW_USERDATA_FORMAT),0)
+$(error Unconditional userdata formatting is disabled; blank volumes are detected at boot)
 endif
 # Request the feature from Android's formatter without granting permission
 # to format on mount failure. Keep the stock policy in ordinary builds.

@@ -940,7 +940,7 @@ def configure_camera_preview(path, props):
 
 
 def patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2, vendor_image,
-                 allow_userdata_format, rom_layout, userdata_fscompress):
+                 rom_layout, userdata_fscompress):
     # System init owns debug.renderengine.*. Select the default before
     # SurfaceFlinger primes image textures, preserving an explicit backend.
     system_rc = root / "hevc-init.rc"
@@ -1023,10 +1023,10 @@ def patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix,
     rc = root / "init.qcom.rc"
     fstab = root / "fstab.qcom"
     if vendor_image:
-        fstab.write_text(userdata_policy(fstab.read_text(), stock, allow_userdata_format,
+        fstab.write_text(userdata_policy(fstab.read_text(), stock, False,
                                          userdata_fscompress))
     else:
-        if allow_userdata_format or userdata_fscompress:
+        if userdata_fscompress:
             raise ValueError("Userdata format policy requires a matching vendor image")
         init = rc.read_text()
     rc.write_text(configure_init(init, bundled=not vendor_image))
@@ -1043,6 +1043,15 @@ def patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix,
     flags = "noatime,nosuid,nodev,barrier=1"
     replace_line(fstab, persist + "ro," + flags + ",noload\twait",
                  persist + flags + "\twait,check")
+
+    if vendor_image:
+        # Selectable only by the first-stage empty-volume check.
+        blank = root / "fstab.blank"
+        subprocess.run(["cp", "-a", fstab, blank], check=True)
+        row, = userdata_rows(fstab.read_text())
+        if "keydirectory=/metadata/vold/metadata_encryption" not in row[4].split(","):
+            raise ValueError("Unexpected metadata encryption key directory")
+        replace_line(blank, " ".join(row), " ".join(row) + ",formattable")
 
     # Inherit vendor_configs_file and ownership from a sibling policy.
     policy = root / "audio_policy_configuration.xml"
@@ -1237,7 +1246,7 @@ def pack_overlay(root, image):
 
 
 def main(out, aod, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2, modules, vendor_image,
-         allow_userdata_format, rom_layout, userdata_fscompress, clvk_dir=None, turnip_dir=None):
+         rom_layout, userdata_fscompress, clvk_dir=None, turnip_dir=None):
     sources = {Path(m).name: out / "vendor-modules" / m for m in modules}
     if len(sources) != len(modules):
         raise ValueError("Duplicate vendor module names")
@@ -1254,7 +1263,7 @@ def main(out, aod, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2
             raise RuntimeError("Cannot preserve EROFS ownership")
         labels(root)
         patch_vendor(root, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2,
-                     vendor_image, allow_userdata_format, rom_layout, userdata_fscompress)
+                     vendor_image, rom_layout, userdata_fscompress)
         snpe = root / "lib64" / SNPE_LIB
         snpe.write_bytes(disable_snpe_spin(snpe.read_bytes()))
         os402 = vendor_image and OS402 in (root / 'build.prop').read_text().splitlines()
@@ -1394,7 +1403,5 @@ if __name__ == "__main__":
     parser.add_argument("--rom-layout", action="store_true")
     parser.add_argument("--userdata-fscompress", action="store_true",
                         help="Request F2FS compression when Android creates userdata")
-    parser.add_argument("--allow-userdata-format", action="store_true",
-                        help="Allow Android to format userdata on mount failure (data loss risk)")
     parser.add_argument("modules", nargs="+")
     main(**vars(parser.parse_args()))

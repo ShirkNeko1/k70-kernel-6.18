@@ -579,8 +579,16 @@ static int vermeer_bind_vendor_fstab(void)
 	if (ret)
 		return ret;
 	for (i = 0; i < ARRAY_SIZE(vermeer_route_b_binds); i++) {
-		int brc = vermeer_bind_verified(vermeer_route_b_binds[i].src,
-						vermeer_route_b_binds[i].dst);
+		const struct vermeer_bind_entry *entry = &vermeer_route_b_binds[i];
+		const char *src = entry->src;
+		int brc;
+
+		if (!strcmp(entry->dst, VERMEER_FSTAB) &&
+		    !vermeer_check_exact_label(VERMEER_FSTAB_MOUNT "/fstab.blank",
+					       "u:object_r:vendor_configs_file:s0") &&
+		    vermeer_blank_userdata())
+			src = VERMEER_FSTAB_MOUNT "/fstab.blank";
+		brc = vermeer_bind_verified(src, entry->dst);
 		if (!brc) {
 			bind_ok++;
 		} else if (vermeer_route_b_binds[i].required) {

@@ -37,6 +37,7 @@ static inline void vermeer_dm_resumed(struct mapped_device *md) { }
 
 #ifdef CONFIG_XIAOMI_VERMEER
 void vermeer_protect_userdata(struct block_device *bdev);
+bool vermeer_blank_userdata(void);
 void vermeer_enable_writable_userdata(void);
 bool vermeer_block_write_denied(struct bio *bio);
 bool vermeer_skyward_userdata(struct block_device *bdev);

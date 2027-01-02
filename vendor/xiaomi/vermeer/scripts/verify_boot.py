@@ -213,7 +213,7 @@ def verify_chi_selector_binding(kernel):
         raise ValueError("Missing 4K HDR10+ stock selector digest in kernel")
 
 
-def verify_overlay_compat(overlay, out, kernel, vendor_image=None, allow_userdata_format=False,
+def verify_overlay_compat(overlay, out, kernel, vendor_image=None,
                           userdata_fscompress=False, clvk_dir=None, turnip_dir=None):
     if userdata_fscompress and (not vendor_image or overlay != out / "gki-ddk-assets/vendor-overlay.erofs"):
         raise ValueError("fscompress requires a matching vendor image and DDK overlay")
@@ -221,10 +221,15 @@ def verify_overlay_compat(overlay, out, kernel, vendor_image=None, allow_userdat
         if vendor_image:
             base = read_vendor_file(ASSETS / "vendor-overlay.erofs", "/fstab.qcom").decode()
             stock = read_vendor_file(vendor_image, "/etc/fstab.qcom").decode()
-            expected = userdata_policy(base, stock, allow_userdata_format, userdata_fscompress)
+            expected = userdata_policy(base, stock, False, userdata_fscompress)
             actual = read_vendor_file(overlay, "/fstab.qcom").decode()
             if userdata_rows(actual) != userdata_rows(expected):
                 raise ValueError("Unexpected second-stage userdata mount policy")
+            blank = read_vendor_file(overlay, "/fstab.blank").decode()
+            row, = userdata_rows(actual)
+            line = " ".join(row)
+            if actual.count(line) != 1 or blank != actual.replace(line, line + ",formattable"):
+                raise ValueError("Unexpected blank userdata policy")
         backend = kiwi_backend(vendor_image)
         if backend and read_vendor_file(overlay, "/lib64/" + KIWI_HAL) != backend:
             raise ValueError("Kiwi HAL differs from selected ROM")
@@ -474,7 +479,6 @@ def main():
     parser.add_argument("--vendor-image", type=Path)
     parser.add_argument("--clvk-dir", type=Path)
     parser.add_argument("--turnip-dir", type=Path)
-    parser.add_argument("--allow-userdata-format", action="store_true")
     parser.add_argument("--userdata-fscompress", action="store_true")
     parser.add_argument("--boot-size", type=int, required=True)
     parser.add_argument("--ksu-init", type=Path)
@@ -526,7 +530,7 @@ def main():
     if args.clvk_dir and read_vendor_file(args.overlay, '/clvk-NOTICE') != (
             args.out / 'hal/clvk/clvk-NOTICE').read_bytes():
         raise ValueError('Unexpected clvk notice')
-    verify_overlay_compat(args.overlay, args.out, kernel, args.vendor_image, args.allow_userdata_format,
+    verify_overlay_compat(args.overlay, args.out, kernel, args.vendor_image,
                           args.userdata_fscompress, args.clvk_dir, args.turnip_dir)
     if (config.get("CONFIG_LOGO", "n") != "n" or config.get("CONFIG_FONT_8x16") != "y" or
             b"VERMEER   /   KERNEL BOOT LOG\0" not in kernel):

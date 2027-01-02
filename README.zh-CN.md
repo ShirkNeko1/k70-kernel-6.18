@@ -110,11 +110,12 @@ make -f build.mk ROM_DIR= VENDOR_BOOT_BASE= OUT_DIR=out/standalone verify-boot v
 
 - ABL 提供当前槽位、initrd 地址和启动参数，Android 通过 `slotselect` 选择分区。官方拆分版保留 Boot Control 和 MiMD 的服务入口。蓝牙由只读覆盖层中的 `/vendor/vm-system/vermeer-btlinux` 提供。`verify-boot` 检查固定槽位参数、两阶段 fstab 和服务布局。
 - 从原厂 vendor_boot 的 `first_stage_ramdisk/fstab.qcom` 生成挂载表，保留逻辑分区的 AVB 标志。打包时去掉板级树中会覆盖 ramdisk 的 DT fstab，官方模式不强制 `androidboot.fstab_suffix`。`persist` 与 `qmcs` 留到第二阶段挂载。
-- `verify-boot` 回读两份首阶段 fstab 并与原厂挂载策略逐字节比对。首阶段移除 `/metadata`、`/data` 和 `qmcs` 的 `formattable`。第二阶段沿用匹配的 F2FS 加密、密钥目录和 `inlinecrypt` 策略。默认 `ALLOW_USERDATA_FORMAT=0`。手工开启格式化选项可能导致挂载失败时丢失全部数据，且会随镜像持续生效。
-- OS4.0.2.0.XNKCNXM 的 fstab 为 `/metadata` 和 `/data` 依次列出 `f2fs`、`mifs`。实际请求的类型以 `fs_mgr` 的挂载记录为准。默认 DDK 构建需要配套的 `vendor.img` 才会在第二阶段恢复 `/data` 的 `mifs` 条目。`verify-boot` 回读并核对这组条目。Vermeer 的 [mifs 挂载入口](drivers/platform/xiaomi/vermeer/mifs.c) 只支持内置 F2FS 能识别的卷。可在 `/proc/filesystems` 检查两个名称，挂载后的类型和统计路径仍为 `f2fs` 和 `/sys/fs/f2fs/`。遇到超级块或解密错误时保留数据并检查 ROM 和加密策略。
-- 第二阶段 `/data` 分别沿用配套 `vendor.img` 中各条目的回收和 discard 策略。OS4.0.2.0.XNKCNXM 的两项都请求 `discard,gc_merge`，仅 `f2fs` 项额外请求 `atgc`。`vold` 若以 `mifs` 挂载，`atgc_enabled=0` 符合该条目的设置。其余内核挂载选项沿用板级配置。
+- `verify-boot` 回读两份首阶段 fstab 并与原厂挂载策略逐字节比对。首阶段移除 `/metadata`、`/data` 和 `qmcs` 的 `formattable`。第二阶段沿用匹配的 F2FS 加密、密钥目录和 `inlinecrypt` 策略。构建拒绝 `ALLOW_USERDATA_FORMAT=1`，不允许普通挂载失败触发格式化。
+- 配套的 OS4.0.2.0 DDK 覆盖层提供两份第二阶段挂载表，均使用同一条 F2FS 用户卷记录，保留 `discard,gc_merge,atgc`。普通表不含用户卷格式化权限。`verify-boot` 检查备用表仅在这条记录上增加 `formattable`。
+- Android 首次挂载 vendor 时，只有已正确挂载可写的 F2FS metadata 分区、`/metadata/vold/metadata_encryption` 为空或确实不存在，且 userdata 的前 1 MiB、2 MiB 处的 4 KiB 和末尾 4 KiB 均读回为零，才能使用备用表。扫描结束后再次检查密钥目录，由 Android 创建密钥和卷。共读 1056 KiB，不扫描其余数据区。已有密钥时跳过扫描。
+- 密钥目录中有任何条目、检查范围内含非零字节、读取失败或 metadata 挂载异常时均保留普通表。局部检查无法排除其他区域的残留数据。Recovery 也不触发此逻辑。排查时检查启动日志中 `VERMEER FSTAB: checking userdata wipe signature`、`userdata wipe signature and no keys` 和后续 vold 结果。
 - 用 `/proc/mounts` 核对 `/data` 的实际选项。若请求 `discard` 后仍显示 `nodiscard`，检查映射设备的 `/sys/class/block/<设备>/queue/discard_max_bytes` 和内核日志。请求 `atgc` 后还需达到 F2FS 的文件系统累计时间阈值（默认 7 天）。检查压缩时查看 `/sys/fs/f2fs/<设备>/features`，设备名取自本次挂载。若未列出 `compression`，仅开启内核压缩支持或添加压缩挂载参数无法启用卷压缩。
-- 如需让 Android 在新建 F2FS 用户卷时请求压缩特性，构建和 `verify-boot` 都传 `USERDATA_FSCOMPRESS=1`（默认 `0`，要求拆分 DDK 和同版 `vendor.img`）。第二阶段两条 `/data` 的第五列都会加上 `fscompress`，不改首阶段或自动格式化权限。安装 ZIP 不会转换旧卷。不要为了启用此标志而打开 `ALLOW_USERDATA_FORMAT`。
+- 如需让 Android 在新建 F2FS 用户卷时请求压缩特性，构建和 `verify-boot` 都传 `USERDATA_FSCOMPRESS=1`（默认 `0`，要求拆分 DDK 和同版 `vendor.img`）。第二阶段两份表中 `/data` 的第五列都会加上 `fscompress`，不改首阶段或自动格式化权限。安装 ZIP 不会转换旧卷。
 - `getprop vold.has_compress` 用于检查 Android 是否识别创建请求。只有 `/sys/fs/f2fs/<设备>/features` 中的 `compression` 能确认当前挂载卷具备该特性。Recovery 可能使用自己的挂载表和建卷参数，清除数据前要确认实际工具会请求 `-O compression`。建卷后还需单独为目标文件或目录设置压缩策略。
 - [F2FS 压缩离线演练](vendor/xiaomi/vermeer/scripts/README.zh-CN.md#f2fs-压缩离线演练)仅在主机上生成并核对镜像副本。现有文件不会自动压缩。原厂 `fsck.f2fs -O compression` 返回成功也不能证明卷特性已改变。不要对已挂载的 `/data` 运行修复、写回副本或直接修改超级块。
 - Skyward Recovery 通过 `enable_touch_raw` 写入 `0` 选择 Goodix 已使用的直接坐标上报模式，驱动拒绝开启原始帧。`msm_drm.dsi_display0` 只读参数保留引导程序传入的面板名。`verify-boot` 检查 N11 面板在 `/soc/qcom,mdss_mdp@ae00000/` 下的原厂路径和背光上限。

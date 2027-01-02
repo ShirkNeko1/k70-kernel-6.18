@@ -27,7 +27,7 @@ Use `--release` for the ordinary build and change the output directory in both c
 | Compiler and modules | `LTO=thin`, `GKI_DDK_COMPAT=1` |
 | Debug, boot log and KASAN | All three enabled in debug and disabled in release |
 | Kiwi mode 1 | Off, available only for debug builds |
-| Userdata formatting | `ALLOW_USERDATA_FORMAT=0` |
+| Userdata initialization | Android only, after verifying mounted metadata, absent keys and zeroed userdata header, checkpoint and final block |
 
 A build suffix is a label. Check `uname -r`, module versions and image hashes before comparing results. The [Wi-Fi sleep diagnostics](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md) require a matching kernel and vendor overlay. The experimental fast suspend, L1SS override and clock retention controls default to off.
 
