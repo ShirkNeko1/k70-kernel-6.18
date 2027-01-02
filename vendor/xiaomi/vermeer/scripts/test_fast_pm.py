@@ -3154,44 +3154,44 @@ int main(void) {
 
     def test_aoss_blockers(self):
         src = (ROOT / 'drivers/platform/xiaomi/vermeer/sleep-stats.c').read_text()
+        self.assertNotIn('lpm_mon', src)
+        self.assertNotIn('"aoss_sample"', src)
+        self.assertIn('debugfs_create_file("aoss_blockers", 0400', src)
         self.execute(r"""
 #include <string.h>
 #include <stdio.h>
 typedef uint32_t u32;
 typedef uint64_t u64;
 #define __iomem
-#define guard(type) (void)
-#define BUILD_BUG_ON(x) _Static_assert(!(x), "message too long")
-#define DEFINE_DEBUGFS_ATTRIBUTE(...)
 #define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
-struct mutex { int dummy; };
 struct seq_file { void *private; };
 static char out[512];
 #define seq_printf(s, ...) snprintf(out + strlen(out), sizeof(out) - strlen(out), __VA_ARGS__)
-static int sends, error, torn;
+static int torn;
 static u32 ram[9];
 static u32 readl(void *p) {
     assert((u32 *)p >= ram && (u32 *)p < ram + 9);
     if (torn && p == ram + 8) ram[2]++;
     return *(u32 *)p;
 }
-static int qmp_send(void *q, const char *fmt, const char *msg) {
-    assert(!strcmp(fmt, "%s") && strstr(msg, "log_once: 1"));
-    sends++;
-    return error;
-}
 """ + src[src.index('#define VX_BASE'):src.index('DEFINE_SHOW_ATTRIBUTE(rbsc)')] + r"""
 int main(void) {
     struct vermeer_rbsc mon = {.base = ram};
     struct seq_file s = {&mon};
-    assert(rbsc_show(&s, NULL) == -ENODATA);
-    ram[0] = 0x24cc;
-    assert(rbsc_start(&mon, 1) == -EBUSY);
-    ram[0] = 0;
-    assert(rbsc_start(&mon, 2) == -EINVAL && !sends);
-    error = -ETIMEDOUT;
-    assert(rbsc_start(&mon, 1) == error);
-    assert(rbsc_start(&mon, 1) == -EBUSY && sends == 1);
+    assert(!rbsc_show(&s, NULL) && strstr(out, "state=idle samples=0"));
+    ram[0] = 0x1bdb1bdb; ram[1] = 0x01320010;
+    ram[2] = 0x013202d0; ram[3] = 0x01320320;
+    assert(!rbsc_show(&s, NULL) && strstr(out, "state=ddr_dump samples=0"));
+    for (int i = 0; i < 4; i++) {
+        ram[i] ^= 4;
+        out[0] = 0;
+        assert(!rbsc_show(&s, NULL) && strstr(out, "state=busy samples=0"));
+        ram[i] ^= 4;
+    }
+    torn = 1;
+    assert(rbsc_show(&s, NULL) == -EAGAIN);
+    torn = 0;
+    memset(ram, 0, sizeof(ram));
     ram[0] = 0x24aa; ram[1] = 0x03001388; ram[2] = 123;
     ram[6] = 2U << 24; ram[7] = 1;
     assert(rbsc_show(&s, NULL) == -EAGAIN);
@@ -3200,13 +3200,11 @@ int main(void) {
     torn = 0;
     assert(!rbsc_show(&s, NULL));
     assert(strstr(out, "wlan_rf=2\nwlan_bb=1\n"));
-    error = 0;
-    assert(!rbsc_start(&mon, 1) && sends == 2);
-    assert(rbsc_show(&s, NULL) == -EAGAIN);
     ram[2]++; ram[7] = 4;
     assert(rbsc_show(&s, NULL) == -EPROTO);
     ram[7] = 1; ram[0] = 0x24cc;
-    assert(rbsc_show(&s, NULL) == -EPROTO);
+    out[0] = 0;
+    assert(!rbsc_show(&s, NULL) && strstr(out, "state=busy"));
     return 0;
 }
 """)
