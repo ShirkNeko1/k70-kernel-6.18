@@ -350,13 +350,13 @@ grep ' debugfs ' /proc/mounts
 cat /sys/kernel/debug/qcom_stats/vermeer_sleep
 ```
 
-调试版仅在 AOP 目录公布 Kalama 监视区且映射成功时提供 `qcom_stats/aoss_sample` 和 `aoss_blockers`。在已有授权、debugfs 可写的独立诊断窗口向前者写入 `1`，约 15 秒后读取后者。固件每隔 5 秒采样一次，共三次，结果为各组在采样时未就绪的次数。计时器会干扰待机，勿用于测量自然唤醒率。读取不发送命令。未发起、数据未写完、格式不符分别返回 ENODATA、EAGAIN、EPROTO。已有其他监视数据或本次请求尚未确认完成时拒绝再次启动。不要与其他 lpm_mon 客户端同时使用。
+调试版仅在 AOP 目录公布 Kalama 监视区且映射成功时提供只读的 `qcom_stats/aoss_blockers`。内核不提供 `aoss_sample` 写入口。请勿通过其他接口主动启动监视。读取不发送 QMP 命令。空头、DDR 转储和其他格式分别显示 `state=idle`、`state=ddr_dump`、`state=busy`，均为 `samples=0`。仅解析已有的三次、每次间隔 5 秒的稳定 RBSC 记录。结果不能证明属于本次待机，空头也不能证明固件定时器可用。读数变化或记录未完成返回 EAGAIN，计数越界返回 EPROTO。
 
 `wlan_rf` 和 `wlan_bb` 只表示就绪位，不能区分蓝牙与 WLAN，也不提供 XO 请求次数或 ARC 实时聚合等级。对照 WLAN 固件时仅在测试边界读取 `/sys/kernel/kiwi_v2/power_stats`，读取会主动发出 WMI 请求。比较同次启动的 `deep_sleep_enter_counter` 和累计睡眠时间增量，避免把 WLAN 睡眠次数当作整个 SoC 的切换次数。
 
 需要核对 DDR 投票时，在清醒状态单独读取调试版的 `/sys/kernel/debug/qcom_stats/drvs_ddr_votes`。当前仅支持 19 行 DDR 表，其他行数不发送投票查询。读取会向 AOP 请求一次即时快照，恢复后的值无法证明睡眠期间是否撤票。不要在挂起过程中轮询。见[20 个 DRV 槽位的采集和比较](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#ddr-投票快照)。
 
-Vermeer 调试版在 s2idle 的 suspend_late 被动采样睡眠计数与 CDSP 资源请求，resume_early 才向 AOP 请求 DDR 投票。保留完整的 `PM: suspend entry` 到 `PM: suspend exit` 内核日志。用 [suspend_votes.py](vendor/xiaomi/vermeer/scripts/suspend_votes.py) 配对 `K70DRV`。请求可能影响时序，挂起失败回滚也可能产生恢复快照。见[采集和解释方法](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#挂起与恢复的-ddr-投票)。
+Vermeer 调试版在 s2idle 的 suspend_late 被动采样睡眠计数与 CDSP 资源请求，resume_early 仅在内核累计睡眠时间增加后向 AOP 请求 DDR 投票。保留完整的 `PM: suspend entry` 到 `PM: suspend exit` 内核日志。用 [suspend_votes.py](vendor/xiaomi/vermeer/scripts/suspend_votes.py) 配对 `K70DRV`。未记录到睡眠增量时显示 `skipped=no_sleep`，边界计数仍保留。见[采集和解释方法](vendor/xiaomi/vermeer/kiwi-fast-pm.zh-CN.md#挂起与恢复的-ddr-投票)。
 
 启用 `CONFIG_XIAOMI_VERMEER_ADSPRPC_COMPAT=y` 时同时接入 `cdsprmglink-apps-dsp`。调试版的 `K70CDSPRM` 中 feature=12 表示协议版本，feature=2 的 value=1/2 表示请求或撤销 CPU 延迟限制。该限制与 DDR 带宽投票分开记录。
 

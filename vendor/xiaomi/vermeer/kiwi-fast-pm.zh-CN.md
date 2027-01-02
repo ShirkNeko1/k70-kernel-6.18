@@ -245,7 +245,7 @@ python3 "$s/qcril_locks.py" after.telephony after.power
 python3 "$s/msf_locks.py" --power after.msf --kernel window < battery.window
 ```
 
-K70DRV 的 late 与 early 通过独立 seq 配对。late 行的 passive=1 表示本轮挂起前没有发起 QMP 查询。只在 early 行读取投票，回滚也可产生该行。words 包含 20 个连续的八位十六进制原字，从 DRV 0 到 19。脚本固定显示 2、5、8 和其他非零项。括号中为 high14 和 low14，特殊值单列。counter 和 ticks 以 19.2 MHz 计，分别表示读取结束时刻和查询用时。旧日志中双快照的 interval_ticks 包含挂起与恢复开销。handoff 只表示本轮有 MC0 交接和 idle 标记。结合 APSS、AOSS、DDR 计数和唤醒原因判断实际驻留。失败回滚、缺行、偏移变化和查询错误不能用于推断睡眠投票。设备在进入 late 前拒绝挂起时可完全没有快照。不要把槽位编号直接映射到某个 RSC 的局部 drv-id。
+K70DRV 的 late 与 early 通过独立 seq 配对。late 行的 passive=1 表示本轮挂起前没有发起 QMP 查询。只在 early 阶段且累计睡眠时间增加时读取投票。无增量时显示 `skipped=no_sleep`，脚本输出 `early=skipped_no_sleep`。words 包含 20 个连续的八位十六进制原字，从 DRV 0 到 19。脚本固定显示 2、5、8 和其他非零项。括号中为 high14 和 low14，特殊值单列。counter 和 ticks 以 19.2 MHz 计，分别表示读取结束时刻和查询用时。旧日志中双快照的 interval_ticks 包含挂起与恢复开销。handoff 只表示本轮有 MC0 交接和 idle 标记。结合 APSS、AOSS、DDR 计数和唤醒原因判断实际驻留。失败回滚、缺行、偏移变化和查询错误不能用于推断睡眠投票。设备在进入 late 前拒绝挂起时可完全没有快照。不要把槽位编号直接映射到某个 RSC 的局部 drv-id。
 
 KiwiFast 的 host_err 是转成 -EAGAIN 前的错误码。gate 区分 disable_pc 和 validate，KiwiReject 记录限速后的拒绝阶段和原始返回值。对照同一轮的 prepare、suspend、finish 及 Abort，避免把未到达总线的失败计入 M3。
 
