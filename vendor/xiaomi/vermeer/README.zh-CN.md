@@ -102,7 +102,6 @@ RC0 使用 SM8550 DesignWare 分离窗口，DBI 从 `0x60000000` 开始，ATU �
 
 - F2FS `/data` 必须使用预期的 userdata 设备和 `inlinecrypt`。`fileencryption`、`metadata_encryption`、`keydirectory` 逐项对照 ROM，并引入 `check`、`quota`、`checkpoint=fs`。默认不把 `formattable` 加入 `/data`，不要用格式化选项处理挂载故障。
 - 拆分 DDK 的 `USERDATA_FSCOMPRESS=1` 只在配套 vendor 覆盖层的 `/data` 记录中请求 `fscompress`。该项属于第五列的 Android 文件系统管理标志，第四列仍按原厂的回收策略生成。`verify-boot` 检查两条记录及内置 F2FS 压缩和 LZ4 支持。该开关默认关闭，独立于 `ALLOW_USERDATA_FORMAT`。现有卷和 Recovery 的独立 fstab 不会因此改变。
-- [TWRP 压缩建卷](../../../README.zh-CN.md#vermeer-twrp-压缩建卷)不随安装或开机自动执行。板级驱动固定校验 Recovery 程序、fstab 和 twrp.flags，只接受携带硬件封装 AES-XTS 上下文、或内核 F2FS GC 迁移已加密文件密文时标记 `bi_skip_dm_default_key` 且无加密上下文、并按 4 KiB 对齐的 userdata 写入，保留原始写入、丢弃块和整盘保护。工具独立校验底层设备号、完整映射范围、`wrappedkey_v0`、扇区大小和超级块，使用 `-t 0` 避免在 Recovery 发出丢弃请求。
 - EROFS 解包需要保留属主、权限及 `security.selinux`。脚本在已有 inode 上更新文件，新增文件继承同类文件标签，最后由 `fsck.erofs` 检查。依赖见 [工具说明](../../../tools/erofs/README.md)。
 - 拆分模式把覆盖层加入 vendor_boot 的 platform ramdisk。独立模式在最后一次链接时嵌入内核。内核将其暂存到 `ram15`，当前容量上限为 64 MiB。`GKI_DDK_COMPAT=0` 使用基础 EROFS，无法代表当前模块组合。
 

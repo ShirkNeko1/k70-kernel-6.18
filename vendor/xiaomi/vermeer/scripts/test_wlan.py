@@ -23,7 +23,7 @@ class WlanStartup(unittest.TestCase):
         self.assertNotIn('baseline-ready', log)
         self.assertEqual([Path(line).stem for line in log.splitlines() if line.startswith('load ')],
                          list(wlan.NAMES))
-        recovery = loader.replace('/skyward/vermeer-boot/busybox insmod', 'echo load')
+        recovery = loader.replace('/system/bin/insmod', 'echo load')
         path = '/second_stage_resources/vermeer-fstab/mnt/vendor_modprobe.sh'
         self.assertEqual(subprocess.check_output(['sh', '-c', recovery, path, 'vermeer-wlan'],
                                                  text=True), log)
@@ -215,25 +215,3 @@ int main(void)
             subprocess.run(['cc', '-Wall', '-Werror', '-x', 'c', '-', '-o', exe],
                            input=code, text=True, check=True)
             subprocess.run([exe], check=True)
-
-    def test_skyward_waits_for_firmware(self):
-        from tempfile import TemporaryDirectory
-
-        script = (Path(__file__).resolve().parents[1] / 'recovery/vermeer-skyward.sh').read_text()
-        with TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            for prefix in ('/skyward/', '/vendor/', '/second_stage_resources/'):
-                script = script.replace(prefix, '.' + prefix)
-            entry = root / 'entry'
-            entry.write_text(script.replace('/system/bin/sh', '/bin/sh').replace('sleep 0.2', ':'))
-            assets = root / 'second_stage_resources/vermeer-fstab/mnt'
-            (assets / 'wlan_modules').mkdir(parents=True)
-            (assets / 'wlan_modules/kiwi_v2.ko').touch()
-            (assets / 'vendor_modprobe.sh').write_text('echo "$1"\n')
-            busybox = root / 'skyward/vermeer-boot/busybox'
-            busybox.parent.mkdir(parents=True)
-            busybox.touch(mode=0o755)
-            cmd = ['sh', entry, 'wlan']
-            self.assertEqual(subprocess.run(cmd, cwd=root).returncode, 1)
-            (root / 'vendor/firmware_mnt/image/kiwi').mkdir(parents=True)
-            self.assertEqual(subprocess.check_output(cmd, cwd=root, text=True), 'vermeer-wlan\n')

@@ -122,35 +122,17 @@ make -f build.mk ROM_DIR= VENDOR_BOOT_BASE= OUT_DIR=out/standalone verify-boot v
 - 首屏黑屏时，对照调试版日志中的 `K70DISP: N11`，检查复位、点亮命令和首次亮度更新。分别观察冷启动、热重启和进入 Recovery 的首帧及画面交接。
 - [storage.c](drivers/platform/xiaomi/vermeer/storage.c) 在验证 vendor fstab 前保护 `userdata`，Android 通过校验并解除 `userdata` 写保护后，允许向 `misc` 起点写入单段 4 KiB 的 `boot-recovery` 消息。普通进入 Recovery 可不带参数。系统恢复出厂设置可在 `recovery\n` 后指定 `--wipe_data`、`--format_data` 或 `--prompt_and_wipe_data` 之一，可附带原因、语言、关机和保留 memtag 模式选项。仍拒绝混合清除命令、更新参数及非零 A/B 尾部。若初始 ramdisk 同时包含可执行的 `/system/bin/recovery` 和常规文件 `/system/etc/recovery.fstab`（路径不经过符号链接），允许 Recovery 从 `misc` 分区起点写入最多 4 KiB，以便 Skyward 同步启动控制消息（BCB）。整盘路径仍受保护。实机仍需检查 Boot Control 成功标记、恢复流程和加密数据读写。
 
-### Vermeer TWRP 压缩建卷
+### Recovery
 
-仅适用 B 槽的 `6.18.70-android17-6-4k-vermeer-mifs4`、同版 `OS4.0.2.0.XNKCNXM` 和 Redmi K70 TWRP `3.7.1_12-RedmiK70_v9.0_A15`。使用 `KBUILD_BUILD_VERSION=mifs4 USERDATA_FSCOMPRESS=1` 构建并校验。先在 Android 核对系统能正常启动、用户能解锁、`vold.has_compress=1`、槽位已标记成功且无 OTA 合并。安装内核本身不会格式化。TWRP 自带清除按钮不使用这里的建卷流程。
+未通过 Skyward 配置核验的 Recovery 保持 userdata 写保护，挂载 vendor 不会解除保护。
 
-**重建会清除两槽共用的全部用户数据、应用和 USB 调试授权。** 启动镜像备份无法恢复这些数据。先独立保存需要的数据和本槽启动镜像，核对账号验证条件及电量。此操作保留现有元数据加密映射和 `/metadata`，不执行密钥轮换或安全擦除。不要把它用于修复挂载失败、修复解密或转售清机。
+### Skyward 0.7.0 · Vermeer
 
-[手动建卷脚本](vendor/xiaomi/vermeer/recovery/vermeer-fscompress.sh)和[映射检查程序](vendor/xiaomi/vermeer/recovery/check_userdata.c)独立于安装 ZIP。宿主机使用 `aarch64-linux-gnu-gcc -static -O2 -Wall -Wextra -Werror -s vendor/xiaomi/vermeer/recovery/check_userdata.c -o check_userdata` 编译。在确认目标设备的 TWRP 中将两者放入新建的私有目录 `/tmp/vermeer-fscompress`，核对 SHA-256，给检查程序设置 `0700`。先确认当前映射已挂载并可正常读取。
+使用 OS4.0.2.0.XNKCNXM 的原厂 recovery 构建。内核同时核对 `/skyward/device.toml`、`/skyward/vermeer.rc`、`/system/etc/recovery.fstab`，确认 recovery 带有配套脚本并链接 init 规则后，才启用该配置。检查内核日志中的 `Skyward 0.7 profile verified`。0.7 自行发现并启动安全服务及 Boot HAL，独立的 init 规则只处理板级初始化、WLAN 和 pd-mapper。不要同时加载旧版服务清单。
 
-- 在 Recovery 运行 `sh /tmp/vermeer-fscompress/vermeer-fscompress.sh probe`，只在临时内存卷上试建、写入、卸载和重挂载。未明确指定模式时也只做探测。
-- 仅在明确决定删除全部用户数据后，手动使用同一脚本的 `rebuild-userdata-b` 模式。它要求两份原卷超级块一致、特性为 `0x1499`，再次试建，正常卸载并独占检查映射，在建卷前后检查文件系统。只允许在已验证的 `dm-default-key` 映射上重建为 `0x3499`。禁止改用物理分区路径。检查中断时先确定是否已开始重建，保留现场，避免重复格式化。
-- 成功后重启 Android 并完成初始设置。重新授权调试后核对用户解锁、`ro.crypto.type=file`、`ro.crypto.metadata.enabled=true`、硬件内联加密及实际卷的 `compression`。压缩按文件启用。仅在新建测试目录中为待写文件设置 `+c`，核对压缩计数、跨重启哈希和加密标志。不要递归修改整个数据卷。
+在系统可正常解锁且没有 OTA 合并的测试机上，检查触摸、锁屏凭据解密和用户文件可读性，再测试 WLAN 扫描、连接、DHCP 和重连。不要在失败后格式化或移除写保护。
 
-### Skyward 0.3.0-onyx.1
-
-分离镜像的 `vendor_boot` 在覆盖层旁携带 [Recovery 服务配置](vendor/xiaomi/vermeer/recovery/)。内核在初始 ramdisk 中识别 Recovery 并核对 `/skyward/device.toml` 的 SHA-256。匹配后在内存中提供 init 规则与 KeyMint VINTF 声明，原有 Recovery 分区保持不变。更换 Skyward 版本时需重新核对配置、启动顺序和依赖。
-
-- Skyward 挂载系统、厂商分区及 VNDK v33 后，`pd-mapper` 为电池驱动提供服务发现，`qseecomd` 注册监听器。`vendor.sys.listeners.registered=true` 后启动 KeyMint。依赖文件最多等待 20 秒。可用 `getprop init.svc.vermeer-keymint` 查看进程状态。在 Skyward 打开「解密」页，按原有流程验证凭据。服务注册成功并不保证数据已挂载。
-- Recovery 从只读 EROFS 获取 WCN7850 固件，在内存中的设备配置里跳过旧版 Goodix 和 WLAN 模块及 CNSS 写入。固件挂载后按依赖顺序加载 CNSS 与 kiwi_v2，保留 Skyward 自带的 supplicant 启动流程。
-- ZIP 安装完成后，用 Skyward CLI 的 `slot` 核对下次启动槽。查询失败时检查 `getprop hwservicemanager.ready` 和 `getprop init.svc.vermeer-boot-hal`。不要按当前槽推断回刷目标。Boot HAL 仅在独立挂载空间内释放挂载，不自动刷写分区。
-- 在匹配的 Skyward 中，[OTA 脚本](vendor/xiaomi/vermeer/recovery/vermeer-ota.sh) 在更新引擎成功退出后、Skyward 回刷前，核对本次安装计划的源槽、目标槽和分区名，仅恢复目标槽 `recovery`、`boot`、`init_boot`、`vendor_boot` 的读写状态。只读标志的变更仅在本次 Recovery 会话内有效。可在 `/skyward/run/update_engine.log` 搜索 `writable on _a` 或 `writable on _b`。若缺少记录，检查更新引擎版本、安装计划和 `blockdev --getro` 读数。该脚本不改变 Android 系统更新流程。
-- 安装失败时先查 `/skyward/run/recovery.log`，再查 `/skyward/run/update_engine.log` 的首个错误。遇到 `Device or resource busy`，检查服务的 `/proc/<pid>/maps`、`mountinfo` 和 `/sys/block/loop*/loop/backing_file`。VNDK v33 的内存副本约占 55 MiB，确认 Boot HAL 未保留指向 `/mnt/system_ext` 的旧 APEX。不要强制卸载。
-- 若安装 ZIP 时出现 `remove device-mapper device system_dlkm_a` 或 `system_dlkm_b` 报忙，用 `/sys/block/dm-*/dm/name` 确认映射，再按设备号查看各进程的 `mountinfo`。Boot HAL 在独立挂载空间释放从 Skyward 继承的逻辑分区挂载，保留主挂载空间和 `/data`。不要强制删除映射。
-- 若重新挂载 `/metadata` 报 `Device or resource busy`，检查 Boot HAL 的 `/proc/<pid>/mountinfo` 是否仍保留只读 F2FS 挂载。Boot HAL 启动前仅在其独立挂载空间释放 `/metadata`，不改变 Skyward 的挂载或共享分区的读写标志。
-- 遇到 `Engine(7)`，若前面有 `Can't open COW device`，核对映射的主次设备号和内核日志中的 `Vermeer: timed out waiting for`。检查快照和合并状态，不要手删快照或切到安装未完成的槽。合并状态写入仅限 `misc` 偏移 32 KiB 处经校验的单个 4 KiB 块。
-- 若 `Engine(5)` 前出现 `Failed to switch xbl boot partition`，检查目标 XBL 所在磁盘的 `/sys/block/<磁盘>/device/scsi_generic`、对应的 `/dev/sg*` 和 `/dev/ufs-bsg*`。写入进度达到 100% 后仍需确认安装结果和下次启动槽。
-- Skyward 自行挂载 vendor，无法触发 Android 首阶段的 fstab 校验回调。内核在用户空间启动前同时核对设备配置和 `/system/etc/recovery.fstab` 的 SHA-256。两者匹配才允许通过 `userdata` 分区节点写入和丢弃块，保留整盘写保护，避免 F2FS 挂载后因写回失败停止。已验证的 Skyward 可从菜单手动清除数据，系统下发的命令由 Recovery 解析执行。**执行清除可能永久删除 A/B 共用数据。** 挂载失败时仍不会自动格式化。若出现 `unknown Skyward fstab`，请停止对数据分区的操作。
-- Skyward 保留 N11 原生 120 Hz 扫描，使用与 Android 相同的四通道 DSI 链路参数，核对方法见第 6 节。
-- `CONFIG_RTC_DRV_PM8XXX=y` 配合 PMK8550 的 `rtc@6100` 提供 `/sys/class/rtc/rtc0/since_epoch`。Skyward 可读取硬件计数并结合 `persist` 上的 `time/ats_2` 偏移校时。设备树不启用 `allow-set-time`。验证时比较 `date +%s` 与可信时钟，硬件计数与校正后的系统时间可能不同。 若偏移已过期，即使 `rtc0` 注册成功也可能显示错误日期。可用 `since_epoch`（秒）加 `ats_2`（小端 64 位毫秒偏移）除以 1000 后的值复核。安装包不会修改 `persist` 或 `/data/vendor/time`。
-- N11 驱动在探测到 `/skyward/device.toml` 时使用初始亮度 200，减小启动时与界面亮度的差值。其他环境仍为 2048。
+vendor_boot 仅携带板级覆盖层。请使用自带 `/skyward/vermeer-skyward.sh` 的新版 Skyward 0.7 镜像。依赖 vendor_boot 注入服务的旧镜像不再支持。
 
 ## 4. 调试权限和开机日志
 

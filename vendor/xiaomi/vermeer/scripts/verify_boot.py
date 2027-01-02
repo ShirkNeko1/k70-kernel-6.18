@@ -58,7 +58,7 @@ from overlay import (
     KIWI_HAL,
     kiwi_backend,
 )
-from pack_vendor_boot import RECOVERY_FILES, ENTRY, FDT, LIMIT, PAGE, PROP, boot_dtb, trees, unpack
+from pack_vendor_boot import ENTRY, FDT, LIMIT, PAGE, PROP, boot_dtb, trees, unpack
 from prepare_init_boot import (FIRST_STAGE, VENDOR_MODULE_LISTS, align, check_kernelsu, decompress,
                                ota_fstab, parse_cpio, read_init_boot, require_init, same_ksu_kmi)
 
@@ -86,11 +86,7 @@ def verify_vendor(base, result, dtb, overlay):
             kind != 1 or name.rstrip(b"\0") != b"vermeer" or any(ids)):
         raise ValueError("Invalid platform fragment")
     files, _ = parse_cpio(decompress(new_ramdisk[offset:]))
-    for name, source in RECOVERY_FILES.items():
-        entry = files[name.encode()]
-        if entry.fields[1] != 0o100644 or entry.body != source.read_bytes():
-            raise ValueError(f"Wrong Skyward payload: {name}")
-    if files[b"vermeer-overlay.erofs"].body != overlay:
+    if set(files) != {b"vermeer-overlay.erofs"} or files[b"vermeer-overlay.erofs"].body != overlay:
         raise ValueError("Wrong vendor overlay")
     for old, new in zip(trees(dtbs), trees(new_dtbs), strict=True):
         length = ctypes.c_int()

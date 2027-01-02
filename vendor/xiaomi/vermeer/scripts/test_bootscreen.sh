@@ -36,7 +36,7 @@ static const char *records[] = {
         "[    0.567890][    T1] smp: Bringing up secondary CPUs ...",
         "[    0.789012][    T1] SMP: Total of 8 processors activated.",
         "[    1.000000][    T1] Run /init as init process",
-        "[    1.002345][    T1] Vermeer: unknown Skyward fstab",
+        "[    1.002345][    T1] Vermeer: incomplete Skyward profile",
         "[    1.123456][    T1] Buffer I/O error on device private",
         "[ 1234.234567][    T1] init: Entering shutdown mode",
         "[ 1235.888000][    T1] init: sync() after umount took 12ms",

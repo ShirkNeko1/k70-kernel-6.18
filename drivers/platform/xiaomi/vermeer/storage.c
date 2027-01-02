@@ -2,7 +2,6 @@
 /* Guard the physical partitions during Vermeer first-stage init. */
 #include <crypto/sha2.h>
 #include <linux/bio.h>
-#include <linux/blk-crypto.h>
 #include <linux/delay.h>
 #include <linux/device-mapper.h>
 #include <linux/file.h>
@@ -351,7 +350,6 @@ static bool __init vermeer_ramdisk_file(const char *name, umode_t required)
 bool vermeer_skyward __ro_after_init;
 
 static bool vermeer_skyward_verified __ro_after_init;
-static bool vermeer_twrp_verified __ro_after_init;
 
 /*
  * During sideload, ueventd can still be removing the old dm-N node when
@@ -463,45 +461,26 @@ static bool __init vermeer_ramdisk_matches(const char *name, const char *hash)
 	       !memcmp(expected, digest, sizeof(digest));
 }
 
-/* Redmi K70 TWRP 3.7.1_12 v9.0 A15 uses its own wrapped-key mount policy. */
-static bool __init vermeer_twrp_matches(void)
-{
-	return vermeer_ramdisk_matches("/system/etc/recovery.fstab",
-			"c47477e2cf957b4d156487e629d7033b0fb943eb56d37dfe2772d4f681203ed6") &&
-	       vermeer_ramdisk_matches("/system/etc/twrp.flags",
-			"9646e944f20bfc4d06b8562d7260945c1b8e60f0322c8c8b35469feb2bd59f66") &&
-	       vermeer_ramdisk_matches("/system/bin/recovery",
-			"41f14799d2604557596e5b26a60f053137fe2c10c4152aa922658e8cc991bb8b");
-}
-
-/* Only the tested Skyward 0.3.0-onyx.1 device profile uses these paths. */
+/* Recovery owns its services. Expose its init rules only on the matching
+ * board profile, before init parses /system/etc/init.
+ */
 static void __init vermeer_setup_skyward(void)
 {
-	static const char profile[] =
-		"6376a87de8ac6f9eec1e6bbe959d6017a19b6a2c874f572e3a13b26273dec282";
-	static const char fstab[] =
-		"176328ecdc5f0d49a86c46b617df1d6084b5715bbc253521781abad54a2a35f3";
-
-	if (!vermeer_ramdisk_matches("/skyward/device.toml", profile))
+	if (!vermeer_ramdisk_matches("/skyward/device.toml",
+			"c3f437b1699ff1dc981d12c04fc96a271b0a66f406d36f024606f81e38d38774"))
 		return;
-
-	/* Skyward mounts vendor outside PID 1. Verify its wrapped-key fstab
-	 * before F2FS can issue recovery writes through dm-default-key.
-	 */
-	if (vermeer_ramdisk_matches("/system/etc/recovery.fstab", fstab)) {
-		WRITE_ONCE(vermeer_skyward_verified, true);
-		pr_info("Vermeer: Skyward fstab verified, userdata partition writable\n");
-	} else {
-		pr_warn("Vermeer: unknown Skyward fstab, keeping userdata protected\n");
-	}
-
-	/* Publish both before init parses services and servicemanager reads VINTF. */
-	if (init_link("/vermeer-keymint.xml", "/system/etc/vintf/manifest/vermeer-keymint.xml") ||
-	    init_link("/vermeer-skyward.rc", "/system/etc/init/vermeer-skyward.rc")) {
-		pr_warn("Vermeer: Skyward service files unavailable\n");
+	if (!vermeer_ramdisk_matches("/system/etc/recovery.fstab",
+			"176328ecdc5f0d49a86c46b617df1d6084b5715bbc253521781abad54a2a35f3") ||
+	    !vermeer_ramdisk_matches("/skyward/vermeer.rc",
+			"135d1ee105e693fad71ebb3b6645bd8b78ebb35b0046dac9a03076f41195e4da") ||
+	    !vermeer_ramdisk_file("/skyward/vermeer-skyward.sh", 0) ||
+	    init_link("/skyward/vermeer.rc", "/system/etc/init/vermeer-skyward.rc")) {
+		pr_warn("Vermeer: incomplete Skyward profile, keeping userdata protected\n");
 		return;
 	}
 	vermeer_skyward = true;
+	WRITE_ONCE(vermeer_skyward_verified, true);
+	pr_info("Vermeer: Skyward 0.7 profile verified\n");
 }
 
 /* Skyward has no boot mode flag. Check the ramdisk before userspace mounts. */
@@ -512,10 +491,6 @@ static int __init vermeer_detect_recovery(void)
 	    vermeer_ramdisk_file("/system/etc/recovery.fstab", 0)) {
 		WRITE_ONCE(vermeer_recovery, true);
 		vermeer_setup_skyward();
-		if (!vermeer_skyward && vermeer_twrp_matches()) {
-			WRITE_ONCE(vermeer_twrp_verified, true);
-			pr_info("Vermeer: TWRP verified, wrapped userdata writes only\n");
-		}
 		pr_info("Vermeer: recovery ramdisk, allowing misc BCB updates\n");
 	}
 	return 0;
@@ -585,8 +560,10 @@ static int vermeer_prepare_misc(void)
 void vermeer_enable_writable_userdata(void)
 {
 	struct device *dev;
+	int ret;
 
-	if (READ_ONCE(vermeer_twrp_verified))
+	/* Recovery writes are authorized per bio, never by a vendor mount. */
+	if (READ_ONCE(vermeer_recovery))
 		return;
 
 	dev = class_find_device(&block_class, NULL, "userdata", vermeer_is_partition_named);
@@ -595,13 +572,10 @@ void vermeer_enable_writable_userdata(void)
 		return;
 	}
 	bdev_clear_flag(dev_to_bdev(dev), BD_VERMEER_USERDATA);
-	if (!READ_ONCE(vermeer_recovery)) {
-		int ret = vermeer_prepare_misc();
-
-		if (ret)
-			pr_warn("Vermeer: misc read failed (%d), keeping merge status protected\n", ret);
-		WRITE_ONCE(vermeer_android_ready, true);
-	}
+	ret = vermeer_prepare_misc();
+	if (ret)
+		pr_warn("Vermeer: misc read failed (%d), keeping merge status protected\n", ret);
+	WRITE_ONCE(vermeer_android_ready, true);
 	put_device(dev);
 	pr_info("VERMEER FSTAB: userdata writable after fstab verification\n");
 	vermeer_ice_note("userdata_unlock(rc=0); ");
@@ -703,32 +677,6 @@ static bool vermeer_android_merge(struct bio *bio)
 	return !memcmp(data + 7, saved + 7, SZ_4K - 7);
 }
 
-/*
- * Check the final bio before partition remapping. dm-default-key supplies
- * the inline key for filesystem metadata, fscrypt supplies it for file
- * contents, and F2FS GC relocates already-encrypted file blocks as raw
- * ciphertext with bi_skip_dm_default_key set and no bio_crypt_ctx. A direct
- * format or discard has neither.
- */
-static bool vermeer_twrp_encrypted_write(struct bio *bio)
-{
-	const struct bio_crypt_ctx *ctx = bio_crypt_ctx(bio);
-	const struct blk_crypto_config *cfg;
-
-	if (bio_op(bio) != REQ_OP_WRITE ||
-	    (bio->bi_iter.bi_sector & ((SZ_4K >> SECTOR_SHIFT) - 1)) ||
-	    (bio->bi_iter.bi_size & (SZ_4K - 1)))
-		return false;
-	if (!ctx)
-		return bio_should_skip_dm_default_key(bio);
-	if (!ctx->bc_key)
-		return false;
-	cfg = &ctx->bc_key->crypto_cfg;
-	return cfg->key_type == BLK_CRYPTO_KEY_TYPE_HW_WRAPPED &&
-	       cfg->crypto_mode == BLK_ENCRYPTION_MODE_AES_256_XTS &&
-	       cfg->data_unit_size == SZ_4K;
-}
-
 static bool bio_writes_vermeer_protected_partition(struct bio *bio)
 {
 	struct block_device *bdev = bio->bi_bdev;
@@ -742,9 +690,6 @@ static bool bio_writes_vermeer_protected_partition(struct bio *bio)
 		return false;
 	if (bdev_is_partition(bdev)) {
 		/* Keep whole-disk access guarded even in the verified recovery. */
-		if (unlikely(READ_ONCE(vermeer_twrp_verified)) &&
-		    bdev_test_flag(bdev, BD_VERMEER_USERDATA))
-			return !vermeer_twrp_encrypted_write(bio);
 		if (unlikely(READ_ONCE(vermeer_skyward_verified)) &&
 		    bdev_test_flag(bdev, BD_VERMEER_USERDATA))
 			return false;

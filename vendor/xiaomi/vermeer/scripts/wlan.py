@@ -6,7 +6,7 @@ HEADER = '#!/vendor/bin/sh\n'
 LOADER = '''if [ "$1" = "vermeer-wlan" ]; then
   W=/second_stage_resources/vermeer-fstab/mnt/wlan_modules
   if [ "$0" = "/second_stage_resources/vermeer-fstab/mnt/vendor_modprobe.sh" ]; then
-    set -- /skyward/vermeer-boot/busybox insmod
+    set -- /system/bin/insmod
   else
     set -- /vendor/bin/insmod
   fi
