@@ -28,6 +28,16 @@
 static uint frame_interval_para;
 module_param(frame_interval_para,uint,0644);
 
+/*
+ * CamX UpdateMipiErrorProperty() reads 20 comma-separated epoch-second
+ * timestamps (one per camera slot). Keep entries zeroed until CSID CRC
+ * interrupts can be attributed to a camera slot rather than a CSID index.
+ */
+static char ife_mqs_node1_buf[40] =
+	"0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0";
+module_param_string(ife_mqs_node1, ife_mqs_node1_buf,
+	sizeof(ife_mqs_node1_buf), 0444);
+
 static const char isp_dev_name[] = "cam-isp";
 
 static struct cam_isp_ctx_debug isp_ctx_debug;

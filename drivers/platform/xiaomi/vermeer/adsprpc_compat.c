@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Downstream SM8550 adsprpc character device bridge for Vermeer CDSP.
+ * Downstream SM8550 adsprpc character device bridge for Vermeer ADSP/CDSP.
  *
  * Exposes /dev/adsprpc-smd and /dev/adsprpc-smd-secure and translates the
  * stock OS4.0.2.0 libcdsprpc.so ioctl ABI onto the mainline FastRPC CDSP
- * channel. Non-CDSP domains are rejected cleanly with -ENODEV so existing
- * ADSP/SDSP paths on /dev/fastrpc-* remain untouched.
+ * channel (domain 3) and ADSP channel (domain 0, e.g. CamX sensorspd direct
+ * channel). MDSP/SDSP remain rejected with -ENODEV.
  */
 #include <linux/errno.h>
 #include <linux/fs.h>
@@ -34,23 +34,53 @@ struct vermeer_adsprpc_file {
 	u32 mode;
 };
 
-static DEFINE_MUTEX(vermeer_cdsp_lock);
+static DEFINE_MUTEX(vermeer_rpc_lock);
+static struct fastrpc_channel_ctx *vermeer_adsp_cctx;
 static struct fastrpc_channel_ctx *vermeer_cdsp_cctx;
+
+static struct fastrpc_channel_ctx **vermeer_adsprpc_domain_slot(u32 domain)
+{
+	switch (domain) {
+	case ADSPRPC_DOMAIN_ADSP:
+		return &vermeer_adsp_cctx;
+	case ADSPRPC_DOMAIN_CDSP:
+		return &vermeer_cdsp_cctx;
+	default:
+		return NULL;
+	}
+}
+
+void vermeer_adsprpc_adsp_probe(struct fastrpc_channel_ctx *cctx)
+{
+	mutex_lock(&vermeer_rpc_lock);
+	vermeer_adsp_cctx = cctx;
+	mutex_unlock(&vermeer_rpc_lock);
+	pr_info("vermeer-adsprpc: ADSP FastRPC channel attached\n");
+}
+
+void vermeer_adsprpc_adsp_remove(struct fastrpc_channel_ctx *cctx)
+{
+	mutex_lock(&vermeer_rpc_lock);
+	if (vermeer_adsp_cctx == cctx)
+		vermeer_adsp_cctx = NULL;
+	mutex_unlock(&vermeer_rpc_lock);
+	pr_info("vermeer-adsprpc: ADSP FastRPC channel detached\n");
+}
 
 void vermeer_adsprpc_cdsp_probe(struct fastrpc_channel_ctx *cctx)
 {
-	mutex_lock(&vermeer_cdsp_lock);
+	mutex_lock(&vermeer_rpc_lock);
 	vermeer_cdsp_cctx = cctx;
-	mutex_unlock(&vermeer_cdsp_lock);
+	mutex_unlock(&vermeer_rpc_lock);
 	pr_info("vermeer-adsprpc: CDSP FastRPC channel attached\n");
 }
 
 void vermeer_adsprpc_cdsp_remove(struct fastrpc_channel_ctx *cctx)
 {
-	mutex_lock(&vermeer_cdsp_lock);
+	mutex_lock(&vermeer_rpc_lock);
 	if (vermeer_cdsp_cctx == cctx)
 		vermeer_cdsp_cctx = NULL;
-	mutex_unlock(&vermeer_cdsp_lock);
+	mutex_unlock(&vermeer_rpc_lock);
 	pr_info("vermeer-adsprpc: CDSP FastRPC channel detached\n");
 }
 
@@ -60,11 +90,11 @@ void vermeer_adsprpc_snapshot(const char *phase, u32 seq)
 	struct vermeer_rpc_stats stats = {};
 	int ret = -EBUSY;
 
-	if (mutex_trylock(&vermeer_cdsp_lock)) {
+	if (mutex_trylock(&vermeer_rpc_lock)) {
 		ret = vermeer_cdsp_cctx ? 0 : -ENODEV;
 		if (!ret)
 			fastrpc_compat_snapshot(vermeer_cdsp_cctx, &stats);
-		mutex_unlock(&vermeer_cdsp_lock);
+		mutex_unlock(&vermeer_rpc_lock);
 	}
 	pr_info("K70CDSPRPC: seq=%u phase=%s ret=%d waiting=%u clients=%#x release=%u first=%#x/%#x\n",
 		seq, phase, ret, stats.waiting, stats.clients, stats.release,
@@ -72,24 +102,49 @@ void vermeer_adsprpc_snapshot(const char *phase, u32 seq)
 }
 #endif
 
-static bool vermeer_adsprpc_cdsp_present(void)
+static bool vermeer_adsprpc_domain_present(u32 domain)
 {
-	bool ready;
+	struct fastrpc_channel_ctx **slot;
+	bool ready = false;
 
-	mutex_lock(&vermeer_cdsp_lock);
-	ready = vermeer_cdsp_cctx &&
-		fastrpc_compat_channel_ready(vermeer_cdsp_cctx);
-	mutex_unlock(&vermeer_cdsp_lock);
+	slot = vermeer_adsprpc_domain_slot(domain);
+	if (!slot)
+		return false;
+
+	mutex_lock(&vermeer_rpc_lock);
+	ready = *slot && fastrpc_compat_channel_ready(*slot);
+	mutex_unlock(&vermeer_rpc_lock);
 	return ready;
+}
+
+static int vermeer_adsprpc_select_domain(struct vermeer_adsprpc_file *fctx,
+					 u32 domain)
+{
+	if (!adsprpc_domain_is_supported(domain) ||
+	    !vermeer_adsprpc_domain_present(domain))
+		return -ENODEV;
+
+	mutex_lock(&fctx->lock);
+	if ((fctx->domain_selected || fctx->fl) && fctx->domain != domain) {
+		mutex_unlock(&fctx->lock);
+		return -EINVAL;
+	}
+	fctx->domain = domain;
+	fctx->domain_selected = true;
+	mutex_unlock(&fctx->lock);
+	return 0;
 }
 
 static int vermeer_adsprpc_ensure_user(struct vermeer_adsprpc_file *fctx,
 				       struct fastrpc_user **out)
 {
+	struct fastrpc_channel_ctx **slot;
 	struct fastrpc_user *fl;
+	u32 domain;
 
 	mutex_lock(&fctx->lock);
-	if (fctx->domain_selected && !adsprpc_domain_is_cdsp(fctx->domain)) {
+	domain = fctx->domain_selected ? fctx->domain : ADSPRPC_DOMAIN_CDSP;
+	if (!adsprpc_domain_is_supported(domain)) {
 		mutex_unlock(&fctx->lock);
 		return -ENODEV;
 	}
@@ -99,21 +154,28 @@ static int vermeer_adsprpc_ensure_user(struct vermeer_adsprpc_file *fctx,
 		return 0;
 	}
 
-	mutex_lock(&vermeer_cdsp_lock);
-	if (!vermeer_cdsp_cctx ||
-	    !fastrpc_compat_channel_ready(vermeer_cdsp_cctx)) {
-		mutex_unlock(&vermeer_cdsp_lock);
+	slot = vermeer_adsprpc_domain_slot(domain);
+	if (!slot) {
 		mutex_unlock(&fctx->lock);
 		return -ENODEV;
 	}
-	fl = fastrpc_compat_open_user(vermeer_cdsp_cctx, fctx->secure);
-	mutex_unlock(&vermeer_cdsp_lock);
+
+	mutex_lock(&vermeer_rpc_lock);
+	if (!*slot || !fastrpc_compat_channel_ready(*slot)) {
+		mutex_unlock(&vermeer_rpc_lock);
+		mutex_unlock(&fctx->lock);
+		return -ENODEV;
+	}
+	fl = fastrpc_compat_open_user(*slot, fctx->secure);
+	mutex_unlock(&vermeer_rpc_lock);
 
 	if (IS_ERR(fl)) {
 		mutex_unlock(&fctx->lock);
 		return PTR_ERR(fl);
 	}
 
+	fctx->domain = domain;
+	fctx->domain_selected = true;
 	fctx->fl = fl;
 	*out = fl;
 	mutex_unlock(&fctx->lock);
@@ -446,16 +508,7 @@ static int vermeer_adsprpc_do_getinfo(struct vermeer_adsprpc_file *fctx,
 
 	if (copy_from_user(&domain, argp, sizeof(domain)))
 		return -EFAULT;
-	if (!adsprpc_domain_is_cdsp(domain))
-		return -ENODEV;
-	if (!vermeer_adsprpc_cdsp_present())
-		return -ENODEV;
-
-	mutex_lock(&fctx->lock);
-	fctx->domain = domain;
-	fctx->domain_selected = true;
-	mutex_unlock(&fctx->lock);
-	return 0;
+	return vermeer_adsprpc_select_domain(fctx, domain);
 }
 
 static int vermeer_adsprpc_do_get_dsp_cap(struct vermeer_adsprpc_file *fctx,
@@ -468,10 +521,12 @@ static int vermeer_adsprpc_do_get_dsp_cap(struct vermeer_adsprpc_file *fctx,
 
 	if (copy_from_user(&req, argp, sizeof(req)))
 		return -EFAULT;
-	if (!adsprpc_domain_is_cdsp(req.domain))
-		return -ENODEV;
 	if (req.attribute_id >= ADSPRPC_MAX_DSP_ATTRIBUTES)
 		return -EINVAL;
+
+	ret = vermeer_adsprpc_select_domain(fctx, req.domain);
+	if (ret)
+		return ret;
 
 	ret = vermeer_adsprpc_ensure_user(fctx, &fl);
 	if (ret)
@@ -498,8 +553,10 @@ static int vermeer_adsprpc_do_get_dsp_info(struct vermeer_adsprpc_file *fctx,
 
 	if (copy_from_user(&req, argp, sizeof(req)))
 		return -EFAULT;
-	if (!adsprpc_domain_is_cdsp(req.domain))
-		return -ENODEV;
+
+	ret = vermeer_adsprpc_select_domain(fctx, req.domain);
+	if (ret)
+		return ret;
 
 	ret = vermeer_adsprpc_ensure_user(fctx, &fl);
 	if (ret)

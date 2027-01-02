@@ -19,6 +19,8 @@ void fastrpc_compat_snapshot(struct fastrpc_channel_ctx *cctx, struct vermeer_rp
 void vermeer_adsprpc_snapshot(const char *phase, u32 seq);
 #endif
 
+void vermeer_adsprpc_adsp_probe(struct fastrpc_channel_ctx *cctx);
+void vermeer_adsprpc_adsp_remove(struct fastrpc_channel_ctx *cctx);
 void vermeer_adsprpc_cdsp_probe(struct fastrpc_channel_ctx *cctx);
 void vermeer_adsprpc_cdsp_remove(struct fastrpc_channel_ctx *cctx);
 
@@ -44,6 +46,14 @@ int fastrpc_compat_mem_unmap(struct fastrpc_user *fl,
 int fastrpc_compat_get_dsp_info(struct fastrpc_user *fl,
 				struct fastrpc_ioctl_capability *cap);
 #else
+static inline void vermeer_adsprpc_adsp_probe(struct fastrpc_channel_ctx *cctx)
+{
+}
+
+static inline void vermeer_adsprpc_adsp_remove(struct fastrpc_channel_ctx *cctx)
+{
+}
+
 static inline void vermeer_adsprpc_cdsp_probe(struct fastrpc_channel_ctx *cctx)
 {
 }

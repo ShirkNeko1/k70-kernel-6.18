@@ -2859,7 +2859,9 @@ static int fastrpc_rpmsg_probe(struct rpmsg_device *rpdev)
 	if (err)
 		goto err_deregister_fdev;
 
-	if (domain_id == CDSP_DOMAIN_ID)
+	if (domain_id == ADSP_DOMAIN_ID)
+		vermeer_adsprpc_adsp_probe(data);
+	else if (domain_id == CDSP_DOMAIN_ID)
 		vermeer_adsprpc_cdsp_probe(data);
 
 	return 0;
@@ -2901,7 +2903,9 @@ static void fastrpc_rpmsg_remove(struct rpmsg_device *rpdev)
 	struct fastrpc_user *user;
 	unsigned long flags;
 
-	if (cctx->domain_id == CDSP_DOMAIN_ID)
+	if (cctx->domain_id == ADSP_DOMAIN_ID)
+		vermeer_adsprpc_adsp_remove(cctx);
+	else if (cctx->domain_id == CDSP_DOMAIN_ID)
 		vermeer_adsprpc_cdsp_remove(cctx);
 
 	if (cctx->fdevice)

@@ -208,6 +208,11 @@ static inline bool adsprpc_domain_is_cdsp(__u32 domain)
 	return domain == ADSPRPC_DOMAIN_CDSP;
 }
 
+static inline bool adsprpc_domain_is_supported(__u32 domain)
+{
+	return domain == ADSPRPC_DOMAIN_ADSP || domain == ADSPRPC_DOMAIN_CDSP;
+}
+
 /*
  * Downstream uses filefd == -1 to mean "read ELF from user buffer init.file".
  * Mainline fastrpc_init_create_process() checks (filelen && filefd) and would

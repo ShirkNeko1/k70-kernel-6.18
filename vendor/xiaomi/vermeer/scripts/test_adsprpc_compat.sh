@@ -62,6 +62,13 @@ int main(void)
 	assert(!adsprpc_domain_is_cdsp(4));
 	assert(!adsprpc_domain_is_cdsp(UINT_MAX));
 
+	assert(adsprpc_domain_is_supported(ADSPRPC_DOMAIN_ADSP));
+	assert(!adsprpc_domain_is_supported(ADSPRPC_DOMAIN_MDSP));
+	assert(!adsprpc_domain_is_supported(ADSPRPC_DOMAIN_SDSP));
+	assert(adsprpc_domain_is_supported(ADSPRPC_DOMAIN_CDSP));
+	assert(!adsprpc_domain_is_supported(4));
+	assert(!adsprpc_domain_is_supported(UINT_MAX));
+
 	assert(adsprpc_sanitize_filefd(-1) == 0);
 	assert(adsprpc_sanitize_filefd(-9) == 0);
 	assert(adsprpc_sanitize_filefd(INT_MIN) == 0);
