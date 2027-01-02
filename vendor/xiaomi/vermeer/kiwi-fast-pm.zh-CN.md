@@ -72,11 +72,13 @@ args=(ROM_ZIP="$ROM" OUT_DIR=out/fast-v35 KBUILD_BUILD_VERSION=v35 VERMEER_KIWI_
 
 调试版在 `/sys/module/pcie_qcom_vermeer/parameters/enable_first` 提供 0600 布尔参数，默认 N。仅在 CNSS 选择快速挂起时按轮次锁存。普通 M3 保持 N，快速挂起 Y 且 enable_first 为 Y 才执行实验。该参数持续生效，系统自动重试也可能再次握手。测试结束时先关闭快速挂起，再关闭 enable_first。
 
-- PCI 和 L1SS 行按轮次和 BDF 区分根端口及端点。late 保存 PCI 状态前读取，err 非零时丢弃该设备快照。pos 为零表示没有缓存的 L1SS 能力位置。ltr 为能力位置和两项延迟的原始合并值，位置为零时不解释数值。比较双方 LNKCTL 的 ASPM 位、CLKPM、DEVCTL2 的 LTR 使能和两端 L1SS_CTL1 低四位。设置值不能证明链路已进入对应子状态。
+- PCI 和 L1SS 行按轮次和 BDF 区分根端口及端点。按 KiwiL1 的阶段查看 pre-wow 和 system-resume 快照，late 阶段只执行必要的 PCI 状态保存及交接检查。err 非零时丢弃该设备快照。pos 为零表示没有缓存的 L1SS 能力位置。ltr 为能力位置和两项延迟的原始合并值，位置为零时不解释数值。比较双方 LNKCTL 的 ASPM 位、CLKPM、DEVCTL2 的 LTR 使能和两端 L1SS_CTL1 低四位。设置值不能证明链路已进入对应子状态。
 - MHI 行在尝试转换后输出锁内取得的原 PM、设备状态及 pending、wake 计数。clock-count 行按 RC AUX、PHY AUX、RCHNG、PIPE 记录时钟框架总使能计数，包含共享用户，不能据此推断 CLKREQ# 电平。
 - probe=1 时保留通道、WoW、唤醒、寄存器有效性、L1 禁止位及 CLKREQ 覆盖检查。仅允许在 pre 采样还没有 L1SS 时继续。无论链路是否已进入 L1SS，都只做一次 ENABLE 和对应的 DISABLE，不发 SLEEP，不撤四路时钟，也不把这轮记为已验证交接。
 - ENABLE 被传输层接受后，即使超时或收到错误也尝试 DISABLE。两条命令之间不读 PARF、PCI 配置或 BAR。DISABLE 成功后才可采样 returned，不能凭它判断 LPASS 持有期间的瞬时状态。submitted=0 表示未提交，此时 disable=0 不表示收到 ACK。撤销未确认时 blocked=1，保留访问阻断，停止测试。传输或应答故障会禁止进一步交接。
 - 正常握手也主动返回 -EAGAIN，让父设备检查链路并执行挂起中止恢复。用 probe-only、两条命令的 sent 和 ret、CNSS resume 与 finish 联合判断。不要把这轮 noirq -11 当成真实休眠结果。
+
+排查 `reject_rc_ack` 时先按 KiwiFast 编号查找 WoW 行。这条路径已通过 PMO 的固件应答检查。`ack` 表示 RC0 本地是否接受本次交接，`valid` 表示票据、通道和唤醒检查通过，`wake_seen=1` 表示本轮已观察到待处理唤醒。结合相邻的 Pending Wakeup Sources 确认当时的唤醒源。若出现 `reject_pmo`，另查固件拒绝原因和等待超时日志。若仅在 arm 阶段返回 -11，检查 HIF 唤醒中断和 KiwiInitial 记录。
 
 ## v7 的独立 ASPM L1SS 实验
 

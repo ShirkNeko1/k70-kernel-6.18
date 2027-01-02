@@ -4,6 +4,12 @@
 
 这里按 Git 历史从新到旧索引修改过根目录中文指南的提交。日期取自提交作者。排查时先搜索错误原文或组件名，再用提交号查看当时的文档和实现。旧命令、默认值和实机结果只适用于相应版本。
 
+## `8ca2e2e65588` · Kiwi WoW 应答和 RC0 交接回滚
+
+OS4.0.2.0.XNKCNXM、Vermeer v2 的拔线日志中，三次 reject_rc_ack 均在固件应答后检测到 qcom_rx_wakelock。31e52f33d9ae 的唤醒锁存会拒绝本地交接。另一次 reject_pmo 由固件返回原因 7，对应 WMI_WOW_NON_ACK_REASON_ROAM。两次 arm 返回 -11 和一次 noirq 的 m3_idle 拒绝前均出现 HIF 唤醒中断。小米 5.15 WLAN 2edfe76d2940 同样对单播收包加锁并检查 WoW 拒绝。现有日志不能逐包确定唤醒来源，保留 2da5ca38e109 的逐包策略。
+
+调试版保留 pre-wow 和 system-resume 链路记录，移除 late 阶段额外的两端配置读取。WoW 日志区分本地接受、票据有效性和已锁存唤醒，迟到应答不再借用当前轮的接受状态。另在 DAL 挂起被拒绝时保存错误码，避免 TXRX 等回滚成功后向 PCI 返回成功。未观察到本轮命中 DAL 拒绝，未实测调整后的中止率。
+
 ## 未提交 · OS4.0.2.0 最小只读/元数据 SELinux 拒绝修复与排查结论
 
 - 修复（[overlay.py](vendor/xiaomi/vermeer/scripts/overlay.py) 在 `MAINLINE_SYSFS_GENFSCON` 增至 21 条并新增 6 条 `OS402_SEPOLICY_ALLOW` / `apply_os402_sepolicy_allow()`，同步补充 [verify_boot.py](vendor/xiaomi/vermeer/scripts/verify_boot.py) 与 [test_rom_layout.py](vendor/xiaomi/vermeer/scripts/test_rom_layout.py)）：
