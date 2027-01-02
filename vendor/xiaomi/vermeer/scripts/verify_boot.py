@@ -30,6 +30,7 @@ from overlay import (
     AOD_FIXED,
     AOD_SENSOR,
     CAMERA_EGL_FIXED_SHA256,
+    CAMERA_PROVIDER_RC,
     ASSETS,
     DIAGCOMMD_RC_PATH,
     DV_DECODER,
@@ -44,6 +45,7 @@ from overlay import (
     PERFSERVICE_RC,
     charger_monitor,
     disable_diagcommd,
+    fix_camera_provider_rc,
     fix_miui_ext_rc,
     fix_perfservice_rc,
     hdr_playback_codecs,
@@ -305,6 +307,10 @@ def verify_overlay_compat(overlay, out, kernel, vendor_image=None, allow_userdat
             source = vendor_image.with_name(name)
             if source.is_file() and read_vendor_file(overlay, "/" + name) != fixer(source.read_bytes()):
                 raise ValueError(f"Unexpected OS4 system_ext {name} overlay")
+        cam_rc = vendor_image.with_name(CAMERA_PROVIDER_RC)
+        if cam_rc.is_file() and read_vendor_file(overlay, "/" + CAMERA_PROVIDER_RC) != fix_camera_provider_rc(
+                cam_rc.read_bytes()):
+            raise ValueError(f"Unexpected OS4 odm {CAMERA_PROVIDER_RC} overlay")
         if (vendor_image.parent / 'system-init.rc').is_file():
             init = read_vendor_file(overlay, "/hevc-init.rc")
             check_data_scan(init.decode())

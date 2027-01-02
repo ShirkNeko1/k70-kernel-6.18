@@ -12,11 +12,13 @@ import overlay
 from overlay import (ANNO_WRITEBACK_BLOCK, DIAGCOMMD_DISABLED_RC, DIAGCOMMD_RC_SHA256,
                      FASTRPC_CDSP_FILE_CONTEXTS, FASTRPC_CDSP_UEVENTD,
                      MAINLINE_SYSFS_GENFSCON, MI_DISPLAY_SYSFS_GENFSCON,
+                     CAMERA_PROVIDER_ANCHOR, CAMERA_PROVIDER_HEAP_LINE,
                      MIUI_POST_BOOT_BLOCK, PERFSERVICE_SWAP_BLOCK,
                      USERDATA_COMPRESS_EXTS, USERDATA_COMPRESS_OPTIONS,
                      append_device_rules, apply_mainline_sysfs_genfscon,
                      apply_mi_display_genfscon, charger_monitor, configure_init,
-                     disable_diagcommd, fix_miui_ext_rc, fix_perfservice_rc, migt_init,
+                     disable_diagcommd, fix_camera_provider_rc, fix_miui_ext_rc,
+                     fix_perfservice_rc, migt_init,
                      preserve_boot_control, restore_ric, strip_anno_writeback, userdata_policy)
 from prepare_init_boot import first_stage_fstab
 
@@ -273,6 +275,26 @@ class RomLayoutTests(unittest.TestCase):
               mock.patch.object(overlay, 'PERFSERVICE_RC_SIZE', len(dup_perf))):
             with self.assertRaisesRegex(ValueError, 'extra perfservice'):
                 fix_perfservice_rc(dup_perf)
+
+        cam_rc = b'service vendor.camera-provider /odm/bin/hw/svc\n' + CAMERA_PROVIDER_ANCHOR + b'    class hal\n'
+        with (mock.patch.object(overlay, 'CAMERA_PROVIDER_RC_SHA256', hashlib.sha256(cam_rc).hexdigest()),
+              mock.patch.object(overlay, 'CAMERA_PROVIDER_RC_SIZE', len(cam_rc))):
+            self.assertEqual(
+                fix_camera_provider_rc(cam_rc),
+                b'service vendor.camera-provider /odm/bin/hw/svc\n'
+                + CAMERA_PROVIDER_ANCHOR + CAMERA_PROVIDER_HEAP_LINE + b'    class hal\n')
+        with self.assertRaisesRegex(ValueError, 'camera.provider-service_64.rc'):
+            fix_camera_provider_rc(cam_rc)
+        dup_cam = cam_rc + CAMERA_PROVIDER_HEAP_LINE
+        with (mock.patch.object(overlay, 'CAMERA_PROVIDER_RC_SHA256', hashlib.sha256(dup_cam).hexdigest()),
+              mock.patch.object(overlay, 'CAMERA_PROVIDER_RC_SIZE', len(dup_cam))):
+            with self.assertRaisesRegex(ValueError, 'existing ADSP_LISTENER_HEAP_ID'):
+                fix_camera_provider_rc(dup_cam)
+        bad_anchor = cam_rc + CAMERA_PROVIDER_ANCHOR
+        with (mock.patch.object(overlay, 'CAMERA_PROVIDER_RC_SHA256', hashlib.sha256(bad_anchor).hexdigest()),
+              mock.patch.object(overlay, 'CAMERA_PROVIDER_RC_SIZE', len(bad_anchor))):
+            with self.assertRaisesRegex(ValueError, 'user line'):
+                fix_camera_provider_rc(bad_anchor)
 
     def test_fastrpc_cdsp_and_mi_display_rules(self):
         ueventd = '/dev/fastrpc-adsp 0640 media system\n'

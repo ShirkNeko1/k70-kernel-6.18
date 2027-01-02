@@ -470,6 +470,12 @@ PERFSERVICE_SWAP_BLOCK = (
     b"    swapon_all /vendor/etc/fstab.default\n\n"
 )
 
+CAMERA_PROVIDER_RC = "vendor.qti.camera.provider-service_64.rc"
+CAMERA_PROVIDER_RC_SHA256 = "b4bb019f4b3344ef40369df2299360004b5c783316ec82ec7e1763876de73519"
+CAMERA_PROVIDER_RC_SIZE = 1013
+CAMERA_PROVIDER_ANCHOR = b"    user cameraserver\n"
+CAMERA_PROVIDER_HEAP_LINE = b"    setenv ADSP_LISTENER_HEAP_ID 25\n"
+
 
 def strip_anno_writeback(text):
     """Drop Xiaomi 5.15 memcg anno_writeback writes absent from ACK 6.18."""
@@ -516,6 +522,22 @@ def fix_perfservice_rc(data):
     if b"fstab.default" in result or b"swapon_all" in result:
         raise ValueError("Unexpected extra perfservice fstab.default reference")
     return result
+
+
+def fix_camera_provider_rc(data):
+    """Route ADSP FastRPC listener buffers through the system dma-buf heap."""
+    if (len(data) != CAMERA_PROVIDER_RC_SIZE or
+            hashlib.sha256(data).hexdigest() != CAMERA_PROVIDER_RC_SHA256):
+        raise ValueError("Unexpected OS4 odm vendor.qti.camera.provider-service_64.rc")
+    if b"ADSP_LISTENER_HEAP_ID" in data:
+        raise ValueError("Unexpected existing ADSP_LISTENER_HEAP_ID override")
+    if data.count(CAMERA_PROVIDER_ANCHOR) != 1:
+        raise ValueError("Unexpected camera provider user line")
+    return data.replace(
+        CAMERA_PROVIDER_ANCHOR,
+        CAMERA_PROVIDER_ANCHOR + CAMERA_PROVIDER_HEAP_LINE,
+        1,
+    )
 
 
 def configure_os402(root, read, props):
@@ -1265,6 +1287,17 @@ def main(out, aod, composer, displayfeature, wifi_hal, bt_shim, btaudio_fix, qc2
                     target.chmod(0o644)
                 else:
                     print(f"{label} omitted: no system_ext {name}", file=sys.stderr)
+            cam_rc = vendor_image.with_name(CAMERA_PROVIDER_RC)
+            if cam_rc.is_file():
+                target = root / CAMERA_PROVIDER_RC
+                # Inherit vendor_configs_file from vendor.qsap.sensors.rc.
+                subprocess.run(["cp", "-a", root / "vendor.qsap.sensors.rc", target], check=True)
+                target.write_bytes(fix_camera_provider_rc(cam_rc.read_bytes()))
+                os.chown(target, 0, 0)
+                target.chmod(0o644)
+            else:
+                print(f"OS4 ADSP listener heap override omitted: no odm {CAMERA_PROVIDER_RC}",
+                      file=sys.stderr)
             install_aod(root, aod)
             sensor = root / AOD_SENSOR.lstrip("/")
             subprocess.run(["cp", "-a", root / "com.qti.node.gpu.so", sensor], check=True)

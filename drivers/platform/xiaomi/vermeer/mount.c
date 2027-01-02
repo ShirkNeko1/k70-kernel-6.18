@@ -20,6 +20,7 @@
 #include <uapi/linux/mount.h>
 
 #define VERMEER_CIT_RC "/etc/init/vendor.xiaomi.sensor.citsensorservice@2.0-service.rc"
+#define VERMEER_CAM_PROVIDER_RC "/etc/init/vendor.qti.camera.provider-service_64.rc"
 #define VERMEER_FSTAB_IMAGE "vermeer-assets/vendor-overlay.erofs"
 bool vermeer_fw_ready;
 EXPORT_SYMBOL_GPL(vermeer_fw_ready);
@@ -254,6 +255,24 @@ static void vermeer_bind_hdr(void)
 	vermeer_bind_stock_file(VERMEER_FSTAB_MOUNT "/lib64/com.qti.chiusecaseselector.so",
 			      "/odm/lib64/com.qti.chiusecaseselector.so",
 			      "u:object_r:vendor_file:s0", 1654040, chi_selector);
+}
+
+static void vermeer_bind_camera_provider_rc(const char *odm_cit_rc)
+{
+#if IS_ENABLED(CONFIG_XIAOMI_VERMEER_ADSPRPC_COMPAT)
+	static const u8 stock_rc[SHA256_DIGEST_SIZE] = {
+		0xb4, 0xbb, 0x01, 0x9f, 0x4b, 0x33, 0x44, 0xef,
+		0x40, 0x36, 0x9d, 0xf2, 0x29, 0x93, 0x60, 0x00,
+		0x4b, 0x5c, 0x78, 0x33, 0x16, 0xec, 0x82, 0xec,
+		0x7e, 0x17, 0x63, 0x87, 0x6d, 0xe7, 0x35, 0x19,
+	};
+	const char *dst = !strcmp(odm_cit_rc, "/system/odm" VERMEER_CIT_RC) ?
+		"/system/odm" VERMEER_CAM_PROVIDER_RC :
+		"/odm" VERMEER_CAM_PROVIDER_RC;
+
+	vermeer_bind_stock_file(VERMEER_FSTAB_MOUNT "/vendor.qti.camera.provider-service_64.rc",
+				dst, "u:object_r:vendor_configs_file:s0", 1013, stock_rc);
+#endif
 }
 
 /* A different ODM policy may describe different devices or HALs. */
@@ -789,6 +808,7 @@ void vermeer_mount_complete(const char *kernel_dev, const char *target,
 					pr_emerg("VERMEER FSTAB: bound SNPE exception runtime rc=%d\n", rc);
 				}
 				vermeer_bind_hdr();
+				vermeer_bind_camera_provider_rc(odm_cit_rc);
 				if (!vermeer_check_exact_label(VERMEER_FSTAB_MOUNT "/lib64/libOpenCL.so", NULL)) {
 					int rc;
 
