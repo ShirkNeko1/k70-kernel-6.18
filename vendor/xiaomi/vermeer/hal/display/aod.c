@@ -629,6 +629,24 @@ static const void *subscribe_light(void *manager, void *events)
 	return NULL;
 }
 
+/* Prefer non-wakeup ALS to avoid steady-light wakeup storms (~33 Hz indoor
+ * flicker wakes SensorsHAL_WAKEUP and triggers userspace-abort during s2idle).
+ * Keep wakeup ALS only as a fallback when non-wakeup ALS cannot be registered.
+ */
+static bool subscribe_aod_lights(void *manager, void *looper, void *events,
+				 const void **light, const void **nonwake)
+{
+	const void *wake_ref = wakeup_light(manager);
+
+	*nonwake = subscribe_nonwake_light(manager, looper, wake_ref);
+	if (*nonwake) {
+		*light = NULL;
+		return true;
+	}
+	*light = subscribe_light(manager, events);
+	return *light != NULL;
+}
+
 static void *control(void *unused)
 {
 	void *looper = ALooper_prepare(0);
@@ -656,10 +674,8 @@ static void *control(void *unused)
 				queue = ASensorManager_createEventQueue(manager, looper, 0, samples, NULL);
 				if (!queue || ASensorEventQueue_registerSensor(queue, prox, 200000, 0))
 					break;
-				light = subscribe_light(manager, queue);
-				if (!light)
+				if (!subscribe_aod_lights(manager, looper, queue, &light, &nonwake))
 					break;
-				nonwake = subscribe_nonwake_light(manager, looper, light);
 			}
 		}
 		/* Keep proximity registered for the whole session. Restarting

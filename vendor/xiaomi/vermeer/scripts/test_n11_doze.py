@@ -91,7 +91,7 @@ static int ASensorEventQueue_registerSensor(void *q, const void *s, int period, 
     return fail == 2 || (fail == 1 && s == wake);
 }
 """ + source[source.index("static const void *wakeup_light("):
-             source.index("static void *control(")] + r"""
+             source.index("/* Prefer non-wakeup ALS")] + r"""
 int main(void)
 {
     count = 3;
@@ -110,6 +110,82 @@ int main(void)
 """
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp) / "light"
+            subprocess.run(["cc", "-Wall", "-Werror", "-O2", "-x", "c", "-",
+                            "-o", str(binary)], input=code, text=True, check=True)
+            subprocess.run([binary], check=True)
+
+    def test_aod_light_preference(self):
+        source = (HERE.parent / "hal/display/aod.c").read_text()
+        code = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <string.h>
+enum { LIGHT = 5, LIGHT_PERIOD_US = 20000 };
+static const char nonwake[] = "TCS3720ALSPRX Ambient Light Sensor Non-wakeup";
+static const char wake[] = "TCS3720ALSPRX Ambient Light Sensor Wakeup";
+static const void *const sensors[] = { wake, nonwake };
+static void *light_queue;
+static int dummy_q, dummy_wake_q;
+static int count, nonwake_fail, wake_fail, default_is_wake;
+static int nonwake_reg, wake_reg;
+static int ASensorManager_getSensorList(void *manager, const void *const **list)
+{
+    *list = sensors;
+    return count;
+}
+static int ASensor_getType(const void *s) { return LIGHT; }
+static const char *ASensor_getName(const void *s) { return s; }
+static const void *ASensorManager_getDefaultSensor(void *manager, int type)
+{
+    assert(type == LIGHT);
+    return default_is_wake ? wake : nonwake;
+}
+static void *ASensorManager_createEventQueue(void *m, void *l, int id, void *cb, void *d)
+{
+    return &dummy_q;
+}
+static int ASensorManager_destroyEventQueue(void *m, void *q) { return 0; }
+static int ASensorEventQueue_registerSensor(void *q, const void *s, int period, int latency)
+{
+    assert(period == 20000 && !latency);
+    if (q == &dummy_q) {
+        nonwake_reg++;
+        return nonwake_fail;
+    }
+    wake_reg++;
+    return wake_fail;
+}
+static int samples(int fd, int events, void *data) { return 1; }
+""" + source[source.index("static const void *find_light_by_name("):
+             source.index("static void *control(")] + r"""
+int main(void)
+{
+    const void *light = NULL, *nw = NULL;
+
+    count = 2;
+    assert(subscribe_aod_lights(NULL, NULL, &dummy_wake_q, &light, &nw));
+    assert(nw == nonwake && !light && nonwake_reg == 1 && wake_reg == 0);
+    assert(light_queue == &dummy_q);
+
+    light_queue = NULL; nonwake_reg = 0; wake_reg = 0; nonwake_fail = 1;
+    assert(subscribe_aod_lights(NULL, NULL, &dummy_wake_q, &light, &nw));
+    assert(!nw && light == wake && nonwake_reg == 1 && wake_reg == 1);
+    assert(!light_queue);
+
+    light_queue = NULL; nonwake_reg = 0; wake_reg = 0; nonwake_fail = 0;
+    count = 1; default_is_wake = 1;
+    assert(subscribe_aod_lights(NULL, NULL, &dummy_wake_q, &light, &nw));
+    assert(!nw && light == wake && nonwake_reg == 0 && wake_reg == 1);
+
+    light_queue = NULL; nonwake_reg = 0; wake_reg = 0; wake_fail = 1;
+    assert(!subscribe_aod_lights(NULL, NULL, &dummy_wake_q, &light, &nw));
+    assert(!nw && !light && wake_reg == 1);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "pref"
             subprocess.run(["cc", "-Wall", "-Werror", "-O2", "-x", "c", "-",
                             "-o", str(binary)], input=code, text=True, check=True)
             subprocess.run([binary], check=True)
