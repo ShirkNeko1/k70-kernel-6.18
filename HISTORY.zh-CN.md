@@ -4,7 +4,41 @@
 
 这里按 Git 历史从新到旧索引修改过根目录中文指南的提交。日期取自提交作者。排查时先搜索错误原文或组件名，再用提交号查看当时的文档和实现。旧命令、默认值和实机结果只适用于相应版本。
 
-## 未提交 · 空白 userdata 的首次初始化
+## 未提交 · OS4.0.2.0 最小只读/元数据 SELinux 拒绝修复与排查结论
+
+- 修复（[overlay.py](vendor/xiaomi/vermeer/scripts/overlay.py) 在 `MAINLINE_SYSFS_GENFSCON` 增至 21 条并新增 6 条 `OS402_SEPOLICY_ALLOW` / `apply_os402_sepolicy_allow()`，同步补充 [verify_boot.py](vendor/xiaomi/vermeer/scripts/verify_boot.py) 与 [test_rom_layout.py](vendor/xiaomi/vermeer/scripts/test_rom_layout.py)）：
+  - `mi_thermald`（上报 13x `search disp-DSI-0`，`camfix2` 基线 19x）：反汇编 OS4.0.2.0 `vendor.img:/bin/mi_thermald` 确认 `0x9f6e0` 与 `0x9fb68` 调用 `0xa5338()` 以 `fopen(..., "r")` 只读 `/sys/class/mi_display/disp-DSI-0/brightness_clone`（用于 `[dbv_brigntness %d]`，失败时返回 `0`）。原厂 `vendor_file_contexts:913` 将 `disp-DSI-[0-1]` 标为 `vendor_sysfs_displayfeature`，但 `vendor_sepolicy.cil` 漏授 `mi_thermald`（所属属性仅 `domain`、`mlstrustedsubject`）对该类型的只读权限。补齐 `dir (search)` 与 `file (read getattr open)`（不授写权限）。
+  - `vold`（上报 10x `getattr /dev/block/sdf7`，`camfix2` 基线 12x；`persist` 节点随枚举可能变为 `sde7`）：原厂 `vendor_file_contexts:747` 将 `1d84000.ufshc/by-name/persist` 标为 `vendor_persist_block_device`，`vendor_sepolicy.cil` 仅授 `fsck_33_0` 与 `vendor_init_33_0`；`plat_pub_versioned.cil` 无禁止 `vold_33_0` `getattr` 的 `neverallow`。仅补齐元数据权限 `(allow vold_33_0 vendor_persist_block_device (blk_file (getattr)))`。
+  - `vold` 写 `sysfs_memory/uevent`（上报 30x，`camfix2` 基线 30x）：实机核实 30/30 inode 均对应 `.../1d84000.ufshc/host0/target0:0:0/0:0:0:0/block/sda/uevent` 与 `sda1..sda29/uevent`；原厂 `vendor_sepolicy.cil:163` 将 `0:0:0:0` 标为 `sysfs_memory` 且仅覆写 `scsi_generic`，未覆写 `block`。在 `MAINLINE_SYSFS_GENFSCON` 新增 `(genfscon sysfs "/devices/platform/soc/1d84000.ufshc/host0/target0:0:0/0:0:0:0/block" (u object_r sysfs_devices_block ((s0) (s0))))`（`genfscon` 使用未带版本后缀的类型 `sysfs_devices_block`），保留 `0:0:0:0` 本身为 `sysfs_memory` 供 `hwinfo` 等读取 `device/{model,vendor}`。需注意原厂 `vendor_file_contexts:879-885` 将 `read_ahead_kb` 按固定盘符匹配（`0:0:0:0/block/sda/...`），当 SCSI 异步枚举将 `0:0:0:0` 分配为 `sdb` 时，`sdb/queue/read_ahead_kb` 会保持 `sysfs_devices_block` 而非 `vendor_sysfs_sd`。
+  - `init` 与 `swapboost_native`（`selinuxfix4` 实机复测捕获的 2 处回归）：上述 `block` 重标后，`init.qcom.rc:263` 写 `discard_max_bytes` 命中 1x `init -> sysfs_devices_block (file write)`，`swapboost_native` 读取 `block` 命中 1x `dir (search)`。补齐 `(allow init_33_0 sysfs_devices_block_33_0 (file (write)))` 以及 `swapboost_native` 对 `sysfs_devices_block_33_0` 的 `dir (search)` 与 `file (read getattr open)`（对应其原厂对 `sysfs_memory` 的只读授权）。
+  - 6.18 wakeup 节点（`camfix2` 基线 `system_suspend` 23x `sysfs` 只读拒绝，20 个 inode 全部位于 `pmic_glink.ucsi.0/wakeup` 与 `pmic_glink.power-supply.0/wakeup`）：在 `MAINLINE_SYSFS_GENFSCON` 新增 2 条 `sysfs_wakeup` 规则（共 19 条 `sysfs_wakeup`），与现网 `ucsi-source-psy` 节点一致。
+- 核实为 `neverallow`、原厂设计或待进一步追踪，本次未放宽策略：
+  - `cameraserver` `fowner`（上报 600x）：对比 ACK 基线 `5286e61c8c8e87c6ba1116c7b70bfe55185b71e4`，`security/`、`kernel/capability.c`、`fs/open.c`、`fs/attr.c`、`fs/namei.c` 均无改动；源于 `/system/etc/init/cameraserver.rc` 小米 `Camera_MemoryEnhance` 的 `capabilities SYS_NICE FOWNER`，而 `plat_sepolicy.cil` 仅授 `sys_nice`。实机 `camfix2`（382x，16 ms）、`selinuxfix4`（65x，4 ms）与 `selinuxfix5`（364x，seq `311..674`，12 ms）均严格出现在开机阶段单次连续突发，运行期与重启 `cameraserver` 均不复现。未追踪到具体系统调用前不盲授 `fowner`。
+  - `system_server` `find IQspmhal/default`（128x）与 `vendor_qti_poweroffalarm_app` `find IAlarm/default`（9x）：原厂 `vendor_hwservice_contexts` 仅登记 HIDL（后者服务为 `disabled`），无 AIDL 条目，不放行 `default_android_service`。
+  - `system_server`（51x+16x）、`zygote`（14x+12x）等读 `vendor_default_prop`：命中 `plat_pub_versioned.cil:10294` `neverallow base_typeattr_514_33_0 vendor_default_prop_33_0`。实机 `logcat` 含 `vendor.display.enable_optimal_refresh_rate`、`vendor.gpp.create_frc_extension` 与 Turnip `vendor.mesa.*` 等属性探测。
+  - `mi_ric`（32x+16x）、`ffu`（8x）、`vendor_timeservice_app`（10x）、`vendor_qtidataservices_app`（10x）读 `default_prop`：命中 `plat_pub_versioned.cil:10292` `neverallow base_typeattr_221_33_0 default_prop_33_0`。实证 `MI_RIC` 通过 `popen("getprop ...")` 读取 `ro.hardware`、`ro.product.mod_device`、`ro.vendor.build.version.incremental`、`ro.miui.region`、`vendor.mi_ric.dfq.ctrl` 与未登记于 `vendor_property_contexts` 的 `vendor.mi_ric.ddr_freq_monitor`；`ffu` 读取 `ro.board.platform` 与 `ro.product.product.name`。
+  - `hal_mtdservice_default` `dac_read_search` / `dac_override`（各 9x）：`mtd@1.3` 递归扫描属主混合的 `/mnt/vendor/persist`，属原厂行为，不授 DAC 绕过能力。
+  - `hal_misys_default` / `hal_camera_default` / `hal_miface_default` 读 `system_prop`（各 9x）：原厂仅授 `hal_camera_default` `exported_system_prop_33_0`，不全局开放 `system_prop_33_0`。
+  - `system_app` 读 `kernellog` / `hal_misys_default`（各 9x）：实机来自 `com.android.settings` 后台线程扫描 `/proc`，不扩大 `system_app` 权限。
+- 主机测试、策略校验与构建（基于 `k70-camfix` `427cff7bbdc9`）：
+  - `make -f build.mk check-vermeer` 通过（463 项通过、7 项跳过，185 项配置覆盖与 ACK 基线通过），`git diff --check` 通过。未运行 `check-board-off` 与无缓存冷编。
+  - 实机 `secilc` 联合 6 个拆分 CIL 文件编译至 `/dev/null`：第一轮（6 条规则）与第二轮（追加 `init_33_0` / `swapboost_native` 3 条规则）均返回 0，A/B `neverallow` 对比均无差异（`2109 == 2109`）。
+  - 在 `out/selinuxfix4-debug-sukisu` 复用 OS4.0.2.0 + `USERDATA_FSCOMPRESS=1` + `clvk` + `turnip` + `LTO=thin` + KASAN + SukiSU 参数增量构建 `selinuxfix5`（`6.18.70-android17-6-4k-vermeer-selinuxfix5`）：`Vendor EROFS` 60,784,640 B，`ram15` 余量 6,324,224 B；`verify-boot` 校验 185 个 SELinux 标签通过；`verify-modules` 校验 7 个 WLAN 模块 / 1102 CRC 与 22 个 EROFS 模块 / 3044 CRC 通过。
+- 实机验证（国行 `OS4.0.2.0.XNKCNXM`、B 槽、`Enforcing`）：
+  - 刷前双读备份 `camfix2` B 槽三分区至 `vermeer-backups/os402-before-selinuxfix4-b-20270102/`。`selinuxfix4`（启动计数 108）与 `selinuxfix5`（启动计数 109）均经 Recovery 完成 `VERMEER_DRY_RUN=1` 演练、刷入与三分区回读 SHA-256 校验一致（记录于 `vermeer-backups/os402-selinuxfix{4,5}-b-20270102/`）。
+  - `selinuxfix5` 启动健康检查：`sys.boot_completed=1`、`Enforcing`、`post_boot=1`、`mpctl=1`、`surfaceflinger` / `mi_thermald` / `cameraserver` 均 `running`、Wi-Fi 已连接、`modules=24`、`ksu=1`、`vold.has_compress=1`、`modules_ready=1`、`BOOTCTL_RC=0`、`UNLABELED_WAKEUP_COUNT=0`、无 KASAN/BUG/Oops/panic；`/data/tombstones` 维持 64 个文件（最新为 1970-01-01 旧记录）。
+  - 按 `audit` `seq` 去重的三方 AVC 对照（`camfix2` -> `selinuxfix4` -> `selinuxfix5`）：
+    - `mi_thermald -> vendor_sysfs_displayfeature (dir search)`: `19 -> 0 -> 0`（`file read/open/getattr` 均 `0`）
+    - `vold -> vendor_persist_block_device (blk_file getattr)`: `12 -> 0 -> 0`（本次启动 `persist -> sde7` 标签正确）
+    - `vold -> sysfs_memory (file write)`: `30 -> 0 -> 0`（`sysfs_devices_block file write` 均 `0`）
+    - `system_suspend -> sysfs (file read)`: `23 -> 0 -> 0`（`sysfs_wakeup file read` 均 `0`）
+    - `init -> sysfs_devices_block (file write)`: `0 -> 1 -> 0`（`sdb/queue/discard_max_bytes` 现为 `134217728`）
+    - `swapboost_native -> sysfs_devices_block (dir search)`: `0 -> 1 -> 0`（`file read/open/getattr` 均 `0`）
+    - `cameraserver -> cameraserver (capability fowner)`: `382 -> 65 -> 364`（启动突发未处理）
+    - 已触及域/类型无新增拒绝；整次启动相对 `camfix2` 仅见 1 条无关新增（`mediaserver -> vendor_turbosched_prop`，`NuPlayerRendere`）。本次启动 `mi_thermald` 另可见既有的 `dac_override`（5x）、`sysfs_cpu0maxfreq` 读与 `vendor.sys.thermal.bcl.boot_completed` 写拒绝，未在本次改动范围。
+  - 实机标签复核：`0:0:0:0` 保留 `sysfs_memory`，`0:0:0:0/block` 及本次枚举的 `sdb`、`sdb/uevent`、`sdb/sdb1/uevent`、`sdb/queue/discard_max_bytes`、`sdb/queue/read_ahead_kb` 均为 `sysfs_devices_block`；`pmic_glink.{ucsi,power-supply}.0/wakeup` 均为 `sysfs_wakeup`；`disp-DSI-0/brightness_clone` 为 `vendor_sysfs_displayfeature`。未覆盖开机期 `cameraserver` `fowner` 系统调用追踪、物理拍照回归与拔线长时待机。
+
+## `06d8d91de57b` · 空白 userdata 的首次初始化
 
 - 擦除并重建 metadata 后，Android 先前对空卷调用 `mountFstab`，找不到主密钥或备份后又请求 Recovery。新增第二阶段专用挂载表。仅在首阶段 userdata 仍受板级保护时独占只读检查 Skyward 清零区、首个检查点位置和末尾块，前后各检查一次密钥目录，不再提供无条件开启格式化的构建选项。
 - 通过模拟读请求覆盖两份超级块、检查点及末尾残留、异常长度、读错误、密钥目录异常和扫描期间新增密钥。首阶段挂载表保护和 Recovery 的擦除流程不变。

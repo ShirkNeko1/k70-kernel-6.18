@@ -352,6 +352,14 @@ MAINLINE_SYSFS_GENFSCON = (
     # (plus the board display node carrying the vermeer-aod wakeup source).
     '(genfscon sysfs "/devices/platform/pmic-glink/pmic_glink.ucsi.0/power_supply/'
     'ucsi-source-psy-pmic_glink.ucsi.01/wakeup" (u object_r sysfs_wakeup ((s0) (s0))))',
+    '(genfscon sysfs "/devices/platform/pmic-glink/pmic_glink.ucsi.0/wakeup" '
+    '(u object_r sysfs_wakeup ((s0) (s0))))',
+    '(genfscon sysfs "/devices/platform/pmic-glink/pmic_glink.power-supply.0/wakeup" '
+    '(u object_r sysfs_wakeup ((s0) (s0))))',
+    # Override stock 0:0:0:0 sysfs_memory prefix so sda block/partition nodes (e.g. uevent)
+    # get standard AOSP sysfs_devices_block labeling instead of blocking vold.
+    '(genfscon sysfs "/devices/platform/soc/1d84000.ufshc/host0/target0:0:0/0:0:0:0/block" '
+    '(u object_r sysfs_devices_block ((s0) (s0))))',
     '(genfscon sysfs "/devices/platform/cnss/wakeup" (u object_r sysfs_wakeup ((s0) (s0))))',
     '(genfscon sysfs "/devices/platform/fingerprint_goodix/wakeup" (u object_r sysfs_wakeup ((s0) (s0))))',
     '(genfscon sysfs "/devices/platform/gpio-keys/wakeup" (u object_r sysfs_wakeup ((s0) (s0))))',
@@ -386,7 +394,7 @@ def apply_mainline_sysfs_genfscon(policy_text):
     missing = [rule for rule in MAINLINE_SYSFS_GENFSCON if rule not in existing]
     if not missing:
         return policy_text
-    return policy_text.rstrip() + "\n\n; Mainline 6.18 power_supply and wakeup sysfs labels\n" + "\n".join(missing) + "\n"
+    return policy_text.rstrip() + "\n\n; Mainline 6.18 power_supply, wakeup, and UFS block sysfs labels\n" + "\n".join(missing) + "\n"
 
 
 MI_DISPLAY_SYSFS_GENFSCON = (
@@ -403,6 +411,29 @@ def apply_mi_display_genfscon(policy_text):
     if not missing:
         return policy_text
     return policy_text.rstrip() + "\n" + "\n".join(missing) + "\n"
+
+
+OS402_SEPOLICY_ALLOW = (
+    # Stock OS4.0.2.0 mi_thermald opens /sys/class/mi_display/disp-DSI-0/brightness_clone
+    # with fopen(..., "r"), but vendor_sepolicy.cil omits vendor_sysfs_displayfeature.
+    '(allow mi_thermald vendor_sysfs_displayfeature (dir (search)))',
+    '(allow mi_thermald vendor_sysfs_displayfeature (file (read getattr open)))',
+    # Allow vold metadata-only stat on /dev/block/platform/soc/1d84000.ufshc/by-name/persist.
+    '(allow vold_33_0 vendor_persist_block_device (blk_file (getattr)))',
+    # Preserve stock sysfs_memory access for init.qcom.rc (discard_max_bytes) and
+    # swapboost_native after relabeling .../0:0:0:0/block to sysfs_devices_block.
+    '(allow init_33_0 sysfs_devices_block_33_0 (file (write)))',
+    '(allow swapboost_native sysfs_devices_block_33_0 (dir (search)))',
+    '(allow swapboost_native sysfs_devices_block_33_0 (file (read getattr open)))',
+)
+
+
+def apply_os402_sepolicy_allow(policy_text):
+    existing = set(policy_text.splitlines())
+    missing = [rule for rule in OS402_SEPOLICY_ALLOW if rule not in existing]
+    if not missing:
+        return policy_text
+    return policy_text.rstrip() + "\n\n; OS4.0.2.0 minimal read-only/metadata SELinux fixes\n" + "\n".join(missing) + "\n"
 
 
 # Match stock OS4.0.2.0 ueventd.rc and vendor_file_contexts conventions for
@@ -568,8 +599,8 @@ def configure_os402(root, read, props):
     policy = root / "vendor_sepolicy.cil"
     base = policy.read_text()
     board_rules = base[base.index("; Link lifecycle, address assignment"):]
-    policy.write_text(apply_mi_display_genfscon(
-        apply_mainline_sysfs_genfscon(stock_cil + "\n" + board_rules)))
+    policy.write_text(apply_os402_sepolicy_allow(apply_mi_display_genfscon(
+        apply_mainline_sysfs_genfscon(stock_cil + "\n" + board_rules))))
 
     for name, marker in (("vendor_file_contexts", "# Vermeer 6.18 Route-B Graphics Stack"),
                          ("vendor_service_contexts", "# Vermeer 6.18 Route-B AIMapper")):

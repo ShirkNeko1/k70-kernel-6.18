@@ -12,11 +12,13 @@ import overlay
 from overlay import (ANNO_WRITEBACK_BLOCK, DIAGCOMMD_DISABLED_RC, DIAGCOMMD_RC_SHA256,
                      FASTRPC_CDSP_FILE_CONTEXTS, FASTRPC_CDSP_UEVENTD,
                      MAINLINE_SYSFS_GENFSCON, MI_DISPLAY_SYSFS_GENFSCON,
+                     OS402_SEPOLICY_ALLOW,
                      CAMERA_PROVIDER_ANCHOR, CAMERA_PROVIDER_HEAP_LINE,
                      MIUI_POST_BOOT_BLOCK, PERFSERVICE_SWAP_BLOCK,
                      USERDATA_COMPRESS_EXTS, USERDATA_COMPRESS_OPTIONS,
                      append_device_rules, apply_mainline_sysfs_genfscon,
-                     apply_mi_display_genfscon, charger_monitor, configure_init,
+                     apply_mi_display_genfscon, apply_os402_sepolicy_allow,
+                     charger_monitor, configure_init,
                      disable_diagcommd, fix_camera_provider_rc, fix_miui_ext_rc,
                      fix_perfservice_rc, migt_init,
                      preserve_boot_control, restore_ric, strip_anno_writeback, userdata_policy)
@@ -209,7 +211,7 @@ class RomLayoutTests(unittest.TestCase):
             self.assertEqual((root / 'vermeer-btlinux').read_bytes(), b'bluetooth')
 
     def test_mainline_sysfs_genfscon(self):
-        self.assertEqual(len(MAINLINE_SYSFS_GENFSCON), 18)
+        self.assertEqual(len(MAINLINE_SYSFS_GENFSCON), 21)
         for rule in MAINLINE_SYSFS_GENFSCON:
             self.assertTrue(rule.startswith('(genfscon sysfs "/devices/platform/'))
             self.assertNotIn('*', rule)
@@ -221,7 +223,10 @@ class RomLayoutTests(unittest.TestCase):
         ucsi = ('(genfscon sysfs "/devices/platform/pmic-glink/pmic_glink.ucsi.0/power_supply/'
                 'ucsi-source-psy-pmic_glink.ucsi.01" (u object_r vendor_sysfs_usb_supply ((s0) (s0))))')
         self.assertIn(ucsi, MAINLINE_SYSFS_GENFSCON)
-        self.assertEqual(sum('sysfs_wakeup' in rule for rule in MAINLINE_SYSFS_GENFSCON), 17)
+        ufs_block = ('(genfscon sysfs "/devices/platform/soc/1d84000.ufshc/host0/target0:0:0/'
+                     '0:0:0:0/block" (u object_r sysfs_devices_block ((s0) (s0))))')
+        self.assertIn(ufs_block, MAINLINE_SYSFS_GENFSCON)
+        self.assertEqual(sum('sysfs_wakeup' in rule for rule in MAINLINE_SYSFS_GENFSCON), 19)
 
     def test_strip_anno_writeback(self):
         before = 'on early-init\n    rmdir /dev/bootchart\n\n'
@@ -324,4 +329,20 @@ class RomLayoutTests(unittest.TestCase):
         policy = apply_mi_display_genfscon('; existing\n')
         self.assertEqual(apply_mi_display_genfscon(policy), policy)
         for rule in MI_DISPLAY_SYSFS_GENFSCON:
+            self.assertEqual(policy.splitlines().count(rule), 1)
+
+    def test_os402_sepolicy_allow(self):
+        self.assertEqual(len(OS402_SEPOLICY_ALLOW), 6)
+        init_write = '(allow init_33_0 sysfs_devices_block_33_0 (file (write)))'
+        for rule in OS402_SEPOLICY_ALLOW:
+            self.assertTrue(rule.startswith('(allow '))
+            self.assertNotIn('*', rule)
+            for forbidden in ('dac_override', 'dac_read_search', 'fowner',
+                              'default_prop', 'vendor_default_prop', 'default_android_service'):
+                self.assertNotIn(forbidden, rule)
+            if rule != init_write:
+                self.assertNotIn('write', rule)
+        policy = apply_os402_sepolicy_allow('; existing\n')
+        self.assertEqual(apply_os402_sepolicy_allow(policy), policy)
+        for rule in OS402_SEPOLICY_ALLOW:
             self.assertEqual(policy.splitlines().count(rule), 1)

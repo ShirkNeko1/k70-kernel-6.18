@@ -42,6 +42,7 @@ from overlay import (
     MI_DISPLAY_SYSFS_GENFSCON,
     MIUI_EXT_RC,
     NATIVE_DISPLAY_FIXED_SHA256,
+    OS402_SEPOLICY_ALLOW,
     PERFSERVICE_RC,
     charger_monitor,
     disable_diagcommd,
@@ -332,6 +333,9 @@ def verify_overlay_compat(overlay, out, kernel, vendor_image=None,
                          if rule not in policy]
         if missing_genfs:
             raise ValueError(f"Missing OS4 mainline sysfs genfscon rules: {missing_genfs[0]}")
+        missing_allow = [rule for rule in OS402_SEPOLICY_ALLOW if rule not in policy]
+        if missing_allow:
+            raise ValueError(f"Missing OS4 SELinux allow rules: {missing_allow[0]}")
     camx = subprocess.check_output(["dump.erofs", "--cat", "--path=/camxoverridesettings.txt", overlay])
     starts = [line for line in camx.splitlines() if line.startswith(b"numPCRsBeforeStreamOn=")]
     if starts != [b"numPCRsBeforeStreamOn=1"]:
