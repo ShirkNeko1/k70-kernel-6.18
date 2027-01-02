@@ -581,6 +581,20 @@ void vermeer_enable_writable_userdata(void)
 	vermeer_ice_note("userdata_unlock(rc=0); ");
 }
 
+/*
+ * Skyward discards userdata and writes a zero prefix before Android
+ * recreates it. Ignore only the board guard, never a real read-only flag.
+ * Android clears the guard separately after vendor fstab verification.
+ */
+bool vermeer_skyward_userdata(struct block_device *bdev)
+{
+	return READ_ONCE(vermeer_skyward_verified) &&
+	       bdev_is_partition(bdev) &&
+	       bdev_test_flag(bdev, BD_VERMEER_USERDATA) &&
+	       !bdev_test_flag(bdev, BD_READ_ONLY) &&
+	       !get_disk_ro(bdev->bd_disk);
+}
+
 static bool vermeer_protected_partition(struct block_device *bdev)
 {
 	const struct partition_meta_info *info = bdev->bd_meta_info;

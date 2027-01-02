@@ -41,7 +41,11 @@ static struct block_device partition = { &misc, false, 11 }, disk;
 #define SZ_4K 4096
 #define SZ_32K 32768
 #define SECTOR_SHIFT 9
-#define bdev_test_flag(b, flag) ((b)->protected)
+static bool partition_ro, disk_ro;
+#define BD_VERMEER_USERDATA 1
+#define BD_READ_ONLY 2
+#define bdev_test_flag(b, flag) ((flag) == BD_READ_ONLY ? partition_ro : (b)->protected)
+#define get_disk_ro(d) disk_ro
 #define bdev_is_partition(b) ((b) != &disk)
 #define bio_sectors(b) ((b)->bi_iter.bi_size >> 9)
 #define bio_op(b) ((b)->op)
@@ -66,6 +70,7 @@ sed -n '/^static bool vermeer_recovery_args(/,/^}/p
 /^#define VERMEER_VAB_SECTOR/p
 /^static bool vermeer_android_recovery(/,/^}/p
 /^static bool vermeer_android_merge(/,/^}/p
+/^bool vermeer_skyward_userdata(/,/^}/p
 /^static bool vermeer_protected_partition(/,/^}/p
 /^static bool bio_writes_vermeer_protected_partition(/,/^}/p' \
     drivers/platform/xiaomi/vermeer/storage.c
@@ -247,6 +252,24 @@ int main(void)
         b.bi_bdev = &partition;
         b.bi_iter.bi_sector = 0;
         partition.bd_meta_info = &data;
+        assert(vermeer_recovery);
+        /* Exercise the exception used by BLKDISCARD and the zero write. */
+        partition.protected = true;
+        assert(!vermeer_skyward_userdata(&partition));
+        vermeer_skyward_verified = true;
+        assert(vermeer_skyward_userdata(&partition));
+        partition_ro = true;
+        assert(!vermeer_skyward_userdata(&partition));
+        partition_ro = false;
+        disk_ro = true;
+        assert(!vermeer_skyward_userdata(&partition));
+        disk_ro = false;
+        disk.protected = true;
+        assert(!vermeer_skyward_userdata(&disk));
+        disk.protected = false;
+        partition.protected = false;
+        assert(!vermeer_skyward_userdata(&partition));
+        vermeer_skyward_verified = false;
         partition.protected = true;
         assert(bio_writes_vermeer_protected_partition(&b));
         b.op = REQ_OP_DISCARD;
@@ -270,6 +293,8 @@ int main(void)
         partition.protected = true;
         assert(bio_writes_vermeer_protected_partition(&b));
         partition.protected = false;
+        assert(!bio_writes_vermeer_protected_partition(&b));
+        b.op = REQ_OP_DISCARD;
         assert(!bio_writes_vermeer_protected_partition(&b));
 }
 C

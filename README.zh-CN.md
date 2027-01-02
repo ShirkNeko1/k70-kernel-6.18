@@ -124,7 +124,7 @@ make -f build.mk ROM_DIR= VENDOR_BOOT_BASE= OUT_DIR=out/standalone verify-boot v
 
 ### Recovery
 
-未通过 Skyward 配置核验的 Recovery 保持 userdata 写保护，挂载 vendor 不会解除保护。
+未通过 Skyward 配置核验的 Recovery 保持 userdata 写保护，挂载 vendor 不会解除保护。通过核验的 Skyward 可对 userdata 分区执行 `BLKDISCARD` 和普通写入，用于「不保留」时擦除并清零分区头。该授权按本次启动的 Recovery 环境生效，仍需具备设备写权限，不适用于整盘路径或显式只读设备。板级保护标记仍在，`blockdev --getro` 可返回 1。Android 在 vendor fstab 校验通过后按原流程解除板级保护。
 
 ### Skyward 0.7.0 · Vermeer
 

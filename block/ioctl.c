@@ -2,6 +2,7 @@
 #include <linux/capability.h>
 #include <linux/compat.h>
 #include <linux/blkdev.h>
+#include <linux/soc/qcom/vermeer_block.h>
 #include <linux/export.h>
 #include <linux/gfp.h>
 #include <linux/blkpg.h>
@@ -137,7 +138,7 @@ static int blk_ioctl_discard(struct block_device *bdev, blk_mode_t mode,
 
 	if (!(mode & BLK_OPEN_WRITE))
 		return -EBADF;
-	if (bdev_read_only(bdev))
+	if (bdev_read_only(bdev) && !vermeer_skyward_userdata(bdev))
 		return -EPERM;
 	err = blk_validate_byte_range(bdev, start, len);
 	if (err)

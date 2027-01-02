@@ -7,6 +7,7 @@
 #include <linux/init.h>
 #include <linux/mm.h>
 #include <linux/blkdev.h>
+#include <linux/soc/qcom/vermeer_block.h>
 #include <linux/blk-integrity.h>
 #include <linux/buffer_head.h>
 #include <linux/mpage.h>
@@ -793,7 +794,7 @@ static ssize_t blkdev_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	bool need_sync = false;
 	ssize_t ret;
 
-	if (bdev_read_only(bdev))
+	if (bdev_read_only(bdev) && !vermeer_skyward_userdata(bdev))
 		return -EPERM;
 
 	if (IS_SWAPFILE(bd_inode) && !is_hibernate_resume_dev(bd_inode->i_rdev))

@@ -39,8 +39,10 @@ static inline void vermeer_dm_resumed(struct mapped_device *md) { }
 void vermeer_protect_userdata(struct block_device *bdev);
 void vermeer_enable_writable_userdata(void);
 bool vermeer_block_write_denied(struct bio *bio);
+bool vermeer_skyward_userdata(struct block_device *bdev);
 #else
 static inline void vermeer_protect_userdata(struct block_device *bdev) { }
+static inline bool vermeer_skyward_userdata(struct block_device *bdev) { return false; }
 static inline bool vermeer_block_write_denied(struct bio *bio) { return false; }
 #endif
 

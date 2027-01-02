@@ -4,7 +4,11 @@
 
 这里按 Git 历史从新到旧索引修改过根目录中文指南的提交。日期取自提交作者。排查时先搜索错误原文或组件名，再用提交号查看当时的文档和实现。旧命令、默认值和实机结果只适用于相应版本。
 
-## 未提交 · Skyward 0.7 与 OS4 全量包
+## 未提交 · Skyward 恢复出厂设置
+
+- 已核验的 Skyward 在提交 bio 之前就被 userdata 的板级只读标记拦截，安全擦除不受支持后回退到普通丢弃时返回 EPERM。为分区丢弃和后续写零共用同一授权检查，保留显式只读、整盘和未核验 Recovery 的限制。用模拟块设备覆盖授权条件，未在真机擦除数据。
+
+## `efa233c83a1d` · Skyward 0.7 与 OS4 全量包
 
 - 增加 Vermeer 0.7 专用配置和 init 规则校验，避免与 Skyward 的服务发现重复启动 KeyMint 和 Boot HAL。移除 TWRP 专用写入例外、手动建卷工具和旧版 0.3 的服务注入。Recovery 挂载 vendor 不再解除 userdata 写保护。WLAN 及 OTA 脚本迁至 Skyward，vendor_boot 不再打包恢复环境脚本、清单或 BusyBox。
 - 全量包的 system_ext 约 849 MiB。提取启动脚本时原先套用 128 MiB 的小分区上限，现为该分区单独设定 2 GiB 上限并保留分区摘要核对。尚未真机验证。
