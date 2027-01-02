@@ -258,8 +258,18 @@ int __printf(2, 3) qmp_send(struct qmp *qmp, const char *fmt, ...)
 	readl(qmp->msgram + qmp->offset);
 	qmp_kick(qmp);
 
-	time_left = wait_event_interruptible_timeout(qmp->event,
-						     qmp_message_empty(qmp), HZ);
+	/*
+	 * Vermeer sends the Kiwi RF/BB handoff as consecutive messages.
+	 * A signal cannot cancel a posted request. Keep the single slot
+	 * serialized until the remote clears it or the original timeout.
+	 */
+	if (IS_ENABLED(CONFIG_XIAOMI_VERMEER) &&
+	    of_machine_is_compatible("xiaomi,vermeer") &&
+	    of_device_is_compatible(qmp->dev->of_node, "qcom,sm8550-aoss-qmp"))
+		time_left = wait_event_timeout(qmp->event, qmp_message_empty(qmp), HZ);
+	else
+		time_left = wait_event_interruptible_timeout(qmp->event,
+							     qmp_message_empty(qmp), HZ);
 	if (!time_left) {
 		dev_err(qmp->dev, "ucore did not ack channel\n");
 		ret = -ETIMEDOUT;

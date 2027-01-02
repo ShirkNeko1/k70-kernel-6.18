@@ -440,6 +440,64 @@ int main(void)
 }
 """)
 
+    def test_vermeer_qmp_posted_message(self):
+        src = (ROOT / 'drivers/soc/qcom/qcom_aoss.c').read_text()
+        start = src.index('int __printf(2, 3) qmp_send')
+        self.execute(r"""
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+#define QMP_MSG_LEN 64
+#define HZ 250
+#define __printf(x,y)
+typedef uint32_t u32;
+struct device { int of_node; };
+struct qmp { struct device *dev; void *msgram; int offset, tx_lock; };
+static int enabled, board, signal_pending, ack, waits, result;
+#define WARN_ON(x) (x)
+#define IS_ERR_OR_NULL(x) (!(x))
+#define IS_ENABLED(x) enabled
+#define of_machine_is_compatible(x) (board && !strcmp(x, "xiaomi,vermeer"))
+#define of_device_is_compatible(n,x) ((n) && !strcmp(x, "qcom,sm8550-aoss-qmp"))
+#define mutex_lock(p) assert(!(*(p))++)
+#define mutex_unlock(p) assert((*(p))-- == 1)
+#define trace_aoss_send(buf)
+#define trace_aoss_send_done(buf,ret) (result = (ret))
+#define __iowrite32_copy(dst,src,n) memcpy(dst,src,(n)*4)
+#define writel(v,p) (*(u32 *)(p) = (v))
+#define readl(p) ((void)*(volatile u32 *)(p))
+#define qmp_kick(q) assert((q)->tx_lock && *(u32 *)(q)->msgram == 64)
+#define dev_err(...)
+static bool qmp_message_empty(struct qmp *q) {
+    assert(q->tx_lock);
+    if (ack) *(u32 *)q->msgram = 0;
+    return *(u32 *)q->msgram == 0;
+}
+#define wait_event_timeout(e,c,t) (waits++, (c) ? (t) : 0)
+#define wait_event_interruptible_timeout(e,c,t) (signal_pending ? -EINTR : wait_event_timeout(e,c,t))
+""" + src[start:src.index('EXPORT_SYMBOL_GPL(qmp_send)', start)] + r"""
+int main(void) {
+    u32 ram[17] = {};
+    struct device dev = {};
+    struct qmp q = {&dev, ram};
+    ack = signal_pending = 1;
+    for (int flags = 0; flags < 8; flags++) {
+        enabled = flags & 1;
+        board = flags & 2;
+        dev.of_node = flags & 4;
+        waits = 0;
+        assert(!qmp_send(&q, "%s", "wlan_pdc"));
+        assert(!q.tx_lock && !result && (waits == (flags == 7)));
+        assert((ram[0] == 0) == (flags == 7));
+        ram[0] = 0;
+    }
+    ack = 0;
+    assert(qmp_send(&q, "wlan_pdc") == -ETIMEDOUT && result == -ETIMEDOUT);
+    assert(!q.tx_lock && !ram[0]);
+    return 0;
+}
+""")
+
     def test_vermeer_sleep_veto(self):
         src = (ROOT / 'drivers/soc/qcom/qcom_aoss.c').read_text()
         code = src[src.index('struct qmp_debugfs_entry {'):src.index('static ssize_t qmp_debugfs_write')]
